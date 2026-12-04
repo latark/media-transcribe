@@ -1,0 +1,181 @@
+# media-transcribe — устройство системы
+
+Проект от 04.12.2026. Решения владельца — `~/ai/pantheon/handoff/steno-transcribe/HANDOFF.md` (29.11–04.12),
+практики и источники — `~/ai/knowledge/inbox/research-2026-11-29-media-transcribe-practices.md`.
+
+## Что делает
+
+Ссылка (YouTube, Rutube, Telegram, GetCourse и др. из белого списка) или файл → расшифровка со временем каждого
+слова, кадры по выбранному режиму, описание записи. Работает в фоне, без кода подтверждения; управление — строка
+меню, CLI и Python-библиотека (её вызывает expert-corpus).
+
+Чего не делает: поиск, корпус, каталог, ссылки на цитаты, Яндекс Диск — это expert-corpus.
+
+## Главные решения (ADR в `docs/adr/`)
+
+| № | Решение |
+|---|---|
+| 0001 | Движок расшифровки — только Krisp; готовые субтитры площадки — до Krisp. Whisper и Gemini не используем, запасного движка нет. |
+| 0002 | Krisp: официальный Meeting API по максимуму (загрузка, статус, список, текст, `/me`). Скрытое API сайта — только время слов (`krisp.tree`) и корзина (`krisp.trash`), через мост. |
+| 0003 | Мост (browser-bridge в Chrome) вместо CDP-демона и заявок `browser.json`. |
+| 0004 | Очередь — SQLite (WAL), пишет только служба. CLI и приложение — через сокет. |
+| 0005 | Уведомления Mac шлёт приложение, а не служба. |
+| 0006 | Cookies YouTube — из отдельного профиля Chrome `YouTube` (аккаунт только для скачивания). |
+| 0007 | Репозиторий публичный на время разработки; в нём только синтетика. Пересмотр — при первой рабочей версии. |
+
+## Слои
+
+```
+src/media_transcribe/
+  core/       чистые функции: состояния задания, разбор ответов Krisp и дерева слов, проверка качества,
+              выбор кадров, нормализация ссылки и ключ дубля, разбор субтитров (VTT/json3) в слова.
+              Не импортирует subprocess, socket, urllib, sqlite3 (import-linter).
+  app/        служба: очередь, планировщик шагов, повторы, пауза, ежедневная проба Krisp, слежение за каналами.
+  adapters/   ytdlp, ffmpeg, krisp_api (официальный), bridge (мост: krisp.tree, krisp.trash), sites (ручной
+              запасной путь через сайты-скачиватели), store (SQLite), files, socket-сервер.
+  lib.py      публичный API для expert-corpus (раздел «Библиотека»).
+  cli.py      команда `media-transcribe`.
+app/          SwiftPM-пакет MediaTranscribeBar (строка меню).
+```
+
+Каждый адаптер описан `typing.Protocol` в `adapters/ports.py`, у каждого есть подделка в `tests/fakes.py`.
+Границы проверяет import-linter: `core` ← `app` ← `adapters`/`cli`/`lib`.
+
+## Задание
+
+Ключ дубля — `площадка:id` (`youtube:dQw4w9WgXcQ`, `file:<sha256>`), `UNIQUE` в базе. Повторная ссылка
+возвращает существующее задание.
+
+Состояния (таблица переходов — `core/states.py`, тест: всё достижимо, из `done`/`cancelled` выхода нет):
+
+```
+queued → probing → subtitles → fetching → audio → frames → uploading → transcribing → words → verifying
+       → cleaning → done
+любое рабочее → paused | failed(attempt) → (повтор того же шага) | dead
+любое → cancelled
+```
+
+- `subtitles`: есть ручные субтитры нужного языка → берём их, шаги `uploading…words` пропускаются. Авто-
+  субтитры YouTube — только с флагом `--subs auto` (качество ниже Krisp).
+- `frames` пропускается в режиме `none` и для аудио.
+- Каждый шаг идемпотентен: результат — файл в папке задания, запись атомарная (временный файл → `rename`);
+  шаг с готовым файлом пропускается. Смена состояния — последняя запись транзакции.
+- После падения службы всё `running` возвращается в начало своего шага.
+- Повторы: `min(cap, base·2^n)` с разбросом, потолок 5 попыток → `dead` с выводом всех попыток.
+- Системные ошибки — без повтора: **пауза всей очереди** + уведомление:
+  `SHAPE` (ответ Krisp/моста не той формы), `NOT_LOGGED_IN` (мост, YouTube), `KRISP_NO_SPACE` (403 на `/import`),
+  `DISK_FULL`, `NO_BRIDGE`.
+
+Папка задания: `~/Library/Application Support/media-transcribe/jobs/<id>/` —
+`meta.json`, `media.*`, `audio.mp3`, `subs.*`, `words.json`, `transcript.md`, `slides/`, `quality.json`, `*.log`.
+Готовый результат копируется в `~/Documents/media-transcribe/<ГГГГ-ММ-ДД>_<название>/` (или в папку, которую
+передал вызывающий через библиотеку).
+
+## Формат результата
+
+`words.json` — `{"engine": "krisp|subtitles", "language": "ru", "duration": сек, "speakers": {"0": "Имя"},
+"words": [{"w": "слово", "s": начало_сек, "e": конец_сек, "sp": "0"}]}`.
+`transcript.md` — абзацы по спикеру, метка `**Имя | ЧЧ:ММ:СС**` в начале каждого абзаца и не реже раза в 60 с.
+Формат `transcript.md` для expert-corpus не меняется на шаге выноса (раздел «Порядок работ»).
+
+## Krisp
+
+- Ключ — Связка ключей, служба `expert-corpus-krisp` (общий с expert-corpus; на экран не выводить).
+- Загрузка: журнал намерения до `POST /import` и id встречи после (`krisp-imports.jsonl`). При сбое между
+  ними — поиск встречи по имени в `/meetings/list`, потом повторная загрузка.
+- Имя встречи: `mt: <ключ> (<дата>)`.
+- Время слов — `krisp.tree {id}` через мост; проверка формы ответа (`core/krisp_tree.py`), иначе `SHAPE`.
+- Уборка: только встречи из своего журнала, только корзина (`krisp.trash`), и только после проверки качества
+  (`verifying`: слов на минуту в разумных пределах, длительность слов ≈ длительность звука ±3 %).
+  `/forever` и `/trash/empty` — никогда.
+- Ежедневная проба: `krisp.tree` на тестовой встрече (своя загрузка синтетического звука, id в настройках).
+  Не та форма → пауза очереди и уведомление.
+- Место: `storage_size` встреч из `/meetings/list` → строка меню; меньше 15 % свободно — предупреждение.
+
+## YouTube и yt-dlp
+
+- yt-dlp ставится в окружение проекта (`yt-dlp[default]`), служба раз в сутки обновляет до nightly.
+- Публичные ролики — гостем. Cookies — только если гость получил «Sign in to confirm» или ролик закрытый:
+  `--cookies-from-browser "chrome:YouTube"` (профиль `YouTube`). Первый раз
+  macOS спросит доступ к «Chrome Safe Storage» — «Разрешать всегда».
+- Паузы: `--sleep-requests 1 --sleep-interval 5 --max-sleep-interval 10`, загрузки по одной.
+- «Субтитры сначала»: `--skip-download --write-subs --sub-langs "ru.*,en.*" --dump-json` одним заходом.
+
+## Кадры
+
+Режим задаётся на задание (`--frames`), по умолчанию `slides`:
+
+| Режим | Что |
+|---|---|
+| `slides` | `-skip_frame nokey` + `select='gt(scene,0.3)'`, затем перцептивный хеш (dHash, расстояние ≤ 6) против дублей |
+| `screen` | запись экрана: порог сцены 0,1 и не реже кадра в 30 с, тот же dHash |
+| `interval` | кадр каждые N с (`--every 10`) |
+| `describe` | `slides` + текст с кадров (OCR через Apple Vision, `ocrmac`) в `slides/_ocr.txt` |
+| `none` | без кадров |
+
+Имя кадра — `slide_<ЧЧММСС>.jpg` (время кадра), как в expert-corpus.
+
+## Нагрузка
+
+LaunchAgent `com.latark.media-transcribe`: `ProcessType=Background`, `LowPriorityIO`, `Nice=10`,
+`KeepAlive={Crashed:true, SuccessfulExit:false}`. Одно тяжёлое действие за раз (загрузка — 1, ffmpeg — 1).
+ffmpeg — в своей группе процессов; отмена: `q` → ждать 5 с → `SIGTERM` группе → `SIGKILL`.
+Режим энергосбережения и `thermalState ≥ fair` — приложение шлёт `pause {reason:"power"}`, обратно — `resume`.
+Поллинга нет: статус Krisp — с нарастающим шагом 30 с → 5 мин.
+
+## Связь: сокет
+
+`~/Library/Application Support/media-transcribe/mt.sock` (папка 0700, сокет 0600). Протокол — NDJSON,
+`docs/reference/protocol.md`. У приложения своей логики нет: всё, что оно умеет, есть в CLI.
+
+## CLI
+
+```
+media-transcribe add <ссылка|файл> [--frames slides|screen|interval|describe|none] [--every N]
+                     [--subs manual|auto|off] [--title T] [--out DIR] [--now]
+media-transcribe status [--json] | pause [id] | resume [id] | cancel <id> | retry <id>
+media-transcribe watch add|list|remove <канал>      # слежение за каналами
+media-transcribe krisp space | probe
+media-transcribe serve                                # служба (её запускает launchd)
+media-transcribe install | uninstall                  # LaunchAgent
+```
+
+## Библиотека (для expert-corpus)
+
+`media_transcribe.lib` — синхронные функции без очереди, поведение как у нынешних функций expert-corpus:
+`download_video`, `download_telegram`, `download_via_site`, `probe`, `duration`, `has_video`, `make_audio`,
+`make_slides`, `sha256`, `youtube_meta`, `youtube_title`, `rutube_mirror`, `krisp` (модуль: `import_file`,
+`wait_transcript`, `fetch`, `transcript_markdown`, `words_markdown`, `own_meetings`, `trashed_meetings`, `me`),
+`lock` (бывший `comet.py`). expert-corpus подключает пакет зависимостью из git (`[tool.uv.sources]`).
+
+## Слежение за каналами
+
+`watch add <канал>`: раз в сутки `yt-dlp --flat-playlist` по каналу, новые ролики (не в базе и не в
+`--download-archive`) → в очередь с режимом кадров канала. Первый прогон только запоминает уже вышедшие.
+
+## Спикеры
+
+Krisp отдаёт номера спикеров. В `words.json` — `speakers`; переименование — `media-transcribe speakers <id>
+0=Имя` и в окне задания в приложении. Связь с `people.yaml` — дело expert-corpus.
+
+## Проверки и CI
+
+`make check`: `ruff format --check`, `ruff check` (E,F,B,I,UP,SIM,PL,RUF,S), `pyright --strict`, `lint-imports`,
+`pytest`, `swift format lint --strict`, `swift build`, `swift test`. CI (репозиторий публичный): Python —
+ubuntu, Swift — macOS. В тестах только синтетика: ни текстов курсов, ни ответов Krisp с личными встречами,
+ни cookies.
+
+## Порядок работ
+
+1. Каркас репозитория и этот документ (сделано 04.12).
+2. Вынос механики из expert-corpus **без изменения поведения**: код из `add.py` (скачивание, ffprobe, звук,
+   кадры), `krisp.py`, `sites.py`, `comet.py`, `tools/krisp_*.py`, `docs/krisp-api.md` → сюда; expert-corpus
+   импортирует из `media_transcribe.lib`. Проверка: все тесты expert-corpus зелёные, итог
+   `corpus verify-file ~/projects/brokerAssistantApp/app/apps/analyzer/knowledge/*.md` тот же.
+3. Очередь, служба, сокет, CLI (параллельно с 2 — на подделках адаптеров).
+4. Приложение в строке меню (параллельно — на протоколе).
+5. Режимы кадров и «субтитры сначала» (после 2).
+6. Krisp через официальный API + мост (`krisp.tree`, `krisp.trash`), проба, место; живая проверка корзины на
+   синтетической загрузке (после 2).
+7. Слежение за каналами, спикеры, место Krisp в меню (после 3–6).
+8. Пересмотр: делать ли репозиторий приватным (решение 30.11) — принести владельцу.
