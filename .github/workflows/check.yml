@@ -16,6 +16,7 @@ jobs:
       - uses: astral-sh/setup-uv@v10.3.3
         with:
           enable-cache: true
+      - run: sudo apt-get update -q && sudo apt-get install -y -q ffmpeg tesseract-ocr
       - run: uv sync --frozen
       - run: make py
   swift:
