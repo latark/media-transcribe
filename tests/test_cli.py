@@ -4,6 +4,7 @@ import asyncio
 import json
 import plistlib
 import shutil
+import sys
 import tempfile
 import threading
 from collections.abc import Iterator
@@ -16,8 +17,11 @@ from media_transcribe.adapters import launchagent
 from media_transcribe.adapters.socket_server import Server
 from media_transcribe.adapters.store import SQLiteStore
 from media_transcribe.app.paths import Paths
+from media_transcribe.app.ports import JSON
 from media_transcribe.app.service import Service
-from media_transcribe.cli import EXIT_ERROR, EXIT_NOT_RUNNING, main
+from media_transcribe.cli import EXIT_ERROR, EXIT_NOT_RUNNING, journal_listener, main
+
+MEETING = "0123456789abcdef0123456789abcdef"
 
 
 @pytest.fixture
@@ -39,8 +43,9 @@ def test_not_running(home: Path, capsys: pytest.CaptureFixture[str]) -> None:
 class Background:
     """Служба в отдельном потоке со своим циклом asyncio, как у launchd, но в тесте."""
 
-    def __init__(self, root: Path) -> None:
+    def __init__(self, root: Path, fakes: Fakes | None = None) -> None:
         self.paths = Paths.from_env()
+        self.fakes = fakes or Fakes()
         self.ready = threading.Event()
         self.loop = asyncio.new_event_loop()
         self.stop: asyncio.Event | None = None
@@ -50,7 +55,7 @@ class Background:
         async def go() -> None:
             self.stop = asyncio.Event()
             store = SQLiteStore(self.paths.db)
-            server = Server(Service(store, Fakes().ports, self.paths), self.paths)
+            server = Server(Service(store, self.fakes.ports, self.paths), self.paths)
             await server.start()
             self.ready.set()
             await self.stop.wait()
@@ -110,6 +115,65 @@ def test_plist(home: Path) -> None:
     assert data["Nice"] == 10
     assert data["KeepAlive"] == {"Crashed": True, "SuccessfulExit": False}
     assert data["RunAtLoad"] is True
-    assert data["StandardErrorPath"] == str(paths.log)
-    assert "/opt/homebrew/bin" in data["EnvironmentVariables"]["PATH"]
+    assert data["StandardErrorPath"] == data["StandardOutPath"] == str(paths.log)
+    assert data["WorkingDirectory"] == str(paths.home)
+    env = data["EnvironmentVariables"]
+    assert "/opt/homebrew/bin" in env["PATH"]
+    assert (env["MT_HOME"], env["MT_OUT"]) == (str(paths.home), str(paths.out_root))
     assert launchagent.plist_path(Path("/u")) == Path("/u/Library/LaunchAgents/com.latark.media-transcribe.plist")
+
+
+def test_plist_defaults_python_and_logs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Без подмен: python — тот, кем запущен install (`uv run` → .venv проекта), журнал — ~/Library/Logs."""
+    for name in ("MT_HOME", "MT_OUT", "MT_LOGS"):
+        monkeypatch.delenv(name, raising=False)
+    paths = Paths.from_env()
+    data = plistlib.loads(launchagent.plist_bytes(paths))
+    assert data["ProgramArguments"] == [sys.executable, "-m", "media_transcribe", "serve"]
+    assert Path(data["StandardOutPath"]) == Path.home() / "Library/Logs/media-transcribe/service.log"
+    assert Path(data["WorkingDirectory"]) == Path.home() / "Library/Application Support/media-transcribe"
+    assert Paths.from_env({"MT_LOGS": "/l"}).log == Path("/l/service.log")
+
+
+class Ops:
+    def __init__(self) -> None:
+        self.probed: list[str] = []
+
+    def probe(self, meeting_id: str) -> JSON:
+        self.probed.append(meeting_id)
+        return {"ok": True, "words": 3}
+
+    def space(self, limit_bytes: int | None) -> JSON:
+        return {"used_bytes": 2_500_000_000, "meetings": 4, "limit_bytes": limit_bytes}
+
+
+def test_krisp_probe_and_space(home: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    ops = Ops()
+    with Background(home, Fakes(krisp=ops)):
+        assert main(["krisp", "probe"]) == EXIT_ERROR  # тестовой встречи нет — проба не идёт
+        assert "--set" in capsys.readouterr().out
+        assert main(["status", "--json"]) == 0
+        assert json.loads(capsys.readouterr().out)["queue"]["krisp"]["last_probe"] is None
+        assert main(["krisp", "probe", "--set", "zz"]) == EXIT_ERROR
+        assert "BAD_REQUEST" in capsys.readouterr().err
+        assert main(["krisp", "probe", "--set", MEETING]) == 0
+        assert "в порядке" in capsys.readouterr().out
+        assert ops.probed == [MEETING]
+        assert main(["status", "--json"]) == 0
+        assert json.loads(capsys.readouterr().out)["queue"]["krisp"]["last_probe"]
+        assert main(["krisp", "space"]) == 0
+        assert capsys.readouterr().out.strip() == "Krisp: занято 2.50 ГБ из 10 ГБ, встреч 4"
+
+
+def test_journal_listener_prints_state_changes(capsys: pytest.CaptureFixture[str]) -> None:
+    on = journal_listener()
+    job = {"id": 1, "state": "fetching", "step": "fetching", "key": "youtube:x", "error": None}
+    on("job.updated", job)
+    on("job.updated", {**job, "step_progress": 0.5})  # ход шага — не строка журнала
+    on("job.updated", {**job, "state": "failed", "error": {"code": "NETWORK", "message": "обрыв"}})
+    on("alert", {"level": "critical", "code": "NO_BRIDGE", "title": "Очередь на паузе", "body": "мост"})
+    lines = capsys.readouterr().out.splitlines()
+    assert len(lines) == 3
+    assert lines[0].endswith("задание 1 fetching (шаг fetching) youtube:x")
+    assert lines[1].endswith("— NETWORK: обрыв")
+    assert "critical NO_BRIDGE" in lines[2]

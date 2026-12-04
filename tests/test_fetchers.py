@@ -1,0 +1,300 @@
+"""Составной `Fetcher` службы (adapters/fetchers.py): выбор по площадке, субтитры только у yt-dlp, коды ошибок.
+
+Внешних программ нет: yt-dlp — подмена запуска, ffprobe — подмена проверки, tg-read — подмена загрузки.
+"""
+
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import pytest
+from fakes import QuietCtx
+
+from media_transcribe.adapters import fetchers as fx
+from media_transcribe.adapters.ffmpeg import ProbeError
+from media_transcribe.app.ports import JSON, Probe, StepContext
+from media_transcribe.core import errors as E
+from media_transcribe.core.errors import MediaError, MTError
+
+YT = "https://www.youtube.com/watch?v=AbCdEfGhI_-"
+RUTUBE = "https://rutube.ru/video/0123456789abcdef0123456789abcdef/"
+TG = "https://t.me/somechannel/42"
+BOT = "ERROR: [youtube] x: Sign in to confirm you’re not a bot. Use --cookies-from-browser"
+
+
+@pytest.mark.parametrize(
+    ("source", "want"),
+    [
+        (YT, fx.YTDLP),
+        (RUTUBE, fx.YTDLP),
+        ("https://vk.com/video-1_2", fx.YTDLP),
+        ("https://school.getcourse.ru/lesson/1", fx.YTDLP),
+        ("https://example.org/v", fx.YTDLP),  # extra_hosts владельца — тоже yt-dlp
+        (TG, fx.TELEGRAM),
+        ("https://telegram.me/somechannel/42", fx.TELEGRAM),
+        ("/Users/x/Movies/rec.mp4", fx.FILE),
+    ],
+)
+def test_route(source: str, want: str) -> None:
+    assert fx.route(source) == want
+
+
+class Spy:
+    """Источник-подделка: запоминает, кого позвали."""
+
+    def __init__(self, name: str, calls: list[str]) -> None:
+        self.name = name
+        self.calls = calls
+
+    def probe(self, source: str, ctx: StepContext) -> Probe:
+        self.calls.append(f"{self.name}.probe")
+        return Probe(self.name, 1.0, True)
+
+    def fetch(self, source: str, dest_dir: Path, ctx: StepContext) -> Path:
+        self.calls.append(f"{self.name}.fetch")
+        return dest_dir / "media.mp4"
+
+    def subtitles(self, source: str, auto: bool, ctx: StepContext) -> JSON | None:
+        self.calls.append(f"{self.name}.subtitles")
+        return {"words": []}
+
+
+def composite(calls: list[str]) -> fx.MediaFetcher:
+    return fx.MediaFetcher(
+        ytdlp=Spy("ytdlp", calls), telegram=Spy("tg", calls), local=Spy("file", calls), subs=Spy("subs", calls)
+    )
+
+
+@pytest.mark.parametrize(("source", "who"), [(YT, "ytdlp"), (TG, "tg"), ("/x/rec.mp3", "file")])
+def test_composite_picks_by_route(source: str, who: str, tmp_path: Path) -> None:
+    calls: list[str] = []
+    f = composite(calls)
+    assert f.probe(source, QuietCtx()).title == who
+    f.fetch(source, tmp_path, QuietCtx())
+    assert calls == [f"{who}.probe", f"{who}.fetch"]
+
+
+def test_subtitles_only_for_ytdlp() -> None:
+    calls: list[str] = []
+    f = composite(calls)
+    assert f.subtitles(YT, False, QuietCtx()) == {"words": []}
+    assert f.subtitles(RUTUBE, True, QuietCtx()) == {"words": []}
+    assert f.subtitles(TG, False, QuietCtx()) is None
+    assert f.subtitles("/x/rec.mp3", False, QuietCtx()) is None
+    assert calls == ["subs.subtitles", "subs.subtitles"]
+
+
+def test_default_composite_has_real_sources(tmp_path: Path) -> None:
+    f = fx.MediaFetcher.default(tmp_path)
+    by = f._by_route  # pyright: ignore[reportPrivateUsage]
+    assert isinstance(by[fx.YTDLP], fx.YtDlpMedia)
+    assert isinstance(by[fx.TELEGRAM], fx.TelegramMedia)
+    assert isinstance(by[fx.FILE], fx.LocalMedia)
+
+
+class Raising(Spy):
+    def __init__(self, exc: BaseException) -> None:
+        super().__init__("x", [])
+        self.exc = exc
+
+    def probe(self, source: str, ctx: StepContext) -> Probe:
+        raise self.exc
+
+
+@pytest.mark.parametrize(
+    ("exc", "code"),
+    [
+        (MediaError("tg-read (код 1): обрыв"), E.NETWORK),
+        (MediaError("ERROR: Video unavailable"), E.UNAVAILABLE),
+        (ProbeError("no_audio"), E.UNAVAILABLE),
+        (OSError(28, "No space left on device"), E.DISK_FULL),
+        (MTError(E.NOT_FOUND, "нет файла"), E.NOT_FOUND),
+    ],
+)
+def test_composite_translates_errors(exc: BaseException, code: str) -> None:
+    f = fx.MediaFetcher(ytdlp=Raising(exc), telegram=Raising(exc), local=Raising(exc), subs=Spy("s", []))
+    for source in (YT, TG, "/x/a.mp3"):
+        with pytest.raises(MTError) as e:
+            f.probe(source, QuietCtx())
+        assert e.value.code == code
+
+
+# --- yt-dlp ---
+
+
+class Run:
+    def __init__(self, *replies: subprocess.CompletedProcess[str]) -> None:
+        self.replies = list(replies)
+        self.cmds: list[list[str]] = []
+
+    def __call__(self, cmd: list[str], ctx: StepContext, timeout: float) -> subprocess.CompletedProcess[str]:
+        self.cmds.append(cmd)
+        reply = self.replies.pop(0)
+        if "-P" in cmd and reply.returncode == 0:
+            out = Path(cmd[cmd.index("-P") + 1])
+            (out / "media.f137.mp4").write_bytes(b"x")  # обрывок слияния — не итог
+            (out / "media.mp4").write_bytes(b"video")
+        return reply
+
+
+def ok(stdout: str = "") -> subprocess.CompletedProcess[str]:
+    return subprocess.CompletedProcess([], 0, stdout, "")
+
+
+def fail(stderr: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.CompletedProcess([], 1, "", stderr)
+
+
+def checked(path: Path) -> dict[str, Any]:
+    return {"duration": 3.0, "video": True}
+
+
+def test_ytdlp_probe_reads_info() -> None:
+    run = Run(ok('[info] x\n{"title": "Ролик", "duration": 61.5, "vcodec": "none"}'))
+    p = fx.YtDlpMedia(run, checked).probe(YT, QuietCtx())
+    assert p == Probe("Ролик", 61.5, False)
+    assert run.cmds[0][-2:] == ["--", YT] and "-J" in run.cmds[0]
+    assert "--cookies-from-browser" not in run.cmds[0]
+
+
+def test_ytdlp_youtube_login_retry_with_cookies() -> None:
+    run = Run(fail(BOT), ok('{"title": "Т"}'))
+    assert fx.YtDlpMedia(run, checked).probe(YT, QuietCtx()).title == "Т"
+    assert "--cookies-from-browser" not in run.cmds[0]
+    assert run.cmds[1][run.cmds[1].index("--cookies-from-browser") + 1] == "chrome:YouTube"
+
+
+def test_ytdlp_cookies_only_for_youtube() -> None:
+    run = Run(fail(BOT))
+    with pytest.raises(MTError):
+        fx.YtDlpMedia(run, checked).probe(RUTUBE, QuietCtx())
+    assert len(run.cmds) == 1  # профиль YouTube для чужой площадки не открываем
+
+
+@pytest.mark.parametrize(
+    ("stderr", "code"),
+    [
+        ("ERROR: [youtube] x: Video unavailable", E.UNAVAILABLE),
+        ("ERROR: HTTP Error 429: Too Many Requests", E.NETWORK),
+        ("ERROR: что-то новое", E.INTERNAL),
+    ],
+)
+def test_ytdlp_errors_have_codes(stderr: str, code: str) -> None:
+    with pytest.raises(MTError) as e:
+        fx.YtDlpMedia(Run(fail(stderr)), checked).probe(YT, QuietCtx())
+    assert e.value.code == code
+
+
+def test_ytdlp_cookies_did_not_help_is_not_logged_in() -> None:
+    with pytest.raises(MTError) as e:
+        fx.YtDlpMedia(Run(fail(BOT), fail(BOT)), checked).probe(YT, QuietCtx())
+    assert e.value.code == E.NOT_LOGGED_IN
+
+
+def test_ytdlp_timeout_is_network() -> None:
+    def slow(cmd: list[str], ctx: StepContext, timeout: float) -> subprocess.CompletedProcess[str]:
+        raise subprocess.TimeoutExpired(cmd, timeout)
+
+    with pytest.raises(MTError) as e:
+        fx.YtDlpMedia(slow, checked).probe(YT, QuietCtx())
+    assert e.value.code == E.NETWORK
+
+
+def test_ytdlp_fetch_returns_media_and_checks_it(tmp_path: Path) -> None:
+    seen: list[Path] = []
+
+    def check(p: Path) -> dict[str, Any]:
+        seen.append(p)
+        return {}
+
+    run = Run(ok())
+    got = fx.YtDlpMedia(run, check).fetch(YT, tmp_path, QuietCtx())
+    assert got == tmp_path / "media.mp4" and seen == [got]
+    cmd = run.cmds[0]
+    assert cmd[cmd.index("-P") + 1] == str(tmp_path) and cmd[cmd.index("-o") + 1] == "media.%(ext)s"
+
+
+def test_ytdlp_fetch_bad_media_is_unavailable(tmp_path: Path) -> None:
+    def check(p: Path) -> dict[str, Any]:
+        raise ProbeError("container")
+
+    with pytest.raises(MTError) as e:
+        fx.YtDlpMedia(Run(ok()), check).fetch(YT, tmp_path, QuietCtx())
+    assert e.value.code == E.UNAVAILABLE
+
+
+def test_has_video() -> None:
+    assert fx.has_video({"vcodec": "avc1"}) is True
+    assert fx.has_video({"vcodec": "none"}) is False
+    assert fx.has_video({"formats": [{"vcodec": "none"}, {"vcodec": "none"}]}) is False
+    assert fx.has_video({"formats": [{"vcodec": "none"}, {"vcodec": "vp9"}]}) is True
+    assert fx.has_video({}) is True
+
+
+# --- Telegram ---
+
+
+def test_telegram_downloads_once_in_probe(tmp_path: Path) -> None:
+    downloads: list[str] = []
+
+    def download(url: str, work: Path) -> tuple[Path, dict[str, Any]]:
+        downloads.append(url)
+        media = work / "files" / "video.MP4"
+        media.parent.mkdir(parents=True)
+        media.write_bytes(b"tg video")
+        return media, {"title": "Пост канала"}
+
+    tg = fx.TelegramMedia(tmp_path / "cache", download, lambda p: {"duration": 7.0, "video": True})
+    assert tg.probe(TG, QuietCtx()) == Probe("Пост канала", 7.0, True)
+    dest = tmp_path / "job"
+    dest.mkdir()
+    got = tg.fetch(TG, dest, QuietCtx())
+    assert got == dest / "media.mp4" and got.read_bytes() == b"tg video"
+    assert downloads == [TG]
+    assert not any((tmp_path / "cache").iterdir())  # кэш поста убран
+    # кэша нет (служба перезапущена с уборкой) — качает заново
+    dest2 = tmp_path / "job2"
+    dest2.mkdir()
+    tg.fetch(TG, dest2, QuietCtx())
+    assert downloads == [TG, TG]
+
+
+def test_telegram_error_is_coded(tmp_path: Path) -> None:
+    def download(url: str, work: Path) -> tuple[Path, dict[str, Any]]:
+        raise MediaError("tg-read ничего не скачал")
+
+    f = fx.MediaFetcher.default(tmp_path)
+    f._by_route[fx.TELEGRAM] = fx.TelegramMedia(tmp_path, download)  # pyright: ignore[reportPrivateUsage]
+    with pytest.raises(MTError) as e:
+        f.probe(TG, QuietCtx())
+    assert e.value.code == E.NETWORK
+
+
+# --- файл ---
+
+
+def test_local_file(tmp_path: Path) -> None:
+    src = tmp_path / "Запись.M4A"
+    src.write_bytes(b"audio")
+    local = fx.LocalMedia(lambda p: {"duration": 5.0, "video": False})
+    assert local.probe(str(src), QuietCtx()) == Probe("Запись", 5.0, False)
+    dest = tmp_path / "job"
+    dest.mkdir()
+    got = local.fetch(str(src), dest, QuietCtx())
+    assert got == dest / "media.m4a" and got.read_bytes() == b"audio"
+    got.unlink()  # уборка службы не трогает исходник
+    assert src.read_bytes() == b"audio"
+
+
+def test_local_file_without_suffix_gets_one(tmp_path: Path) -> None:
+    src = tmp_path / "rec"
+    src.write_bytes(b"audio")
+    dest = tmp_path / "job"
+    dest.mkdir()
+    assert fx.LocalMedia(checked).fetch(str(src), dest, QuietCtx()).name == "media.bin"
+
+
+def test_local_file_missing_is_not_found(tmp_path: Path) -> None:
+    with pytest.raises(MTError) as e:
+        fx.LocalMedia(checked).probe(str(tmp_path / "нет.mp3"), QuietCtx())
+    assert e.value.code == E.NOT_FOUND

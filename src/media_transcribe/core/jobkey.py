@@ -81,6 +81,16 @@ def parse(target: str, extra_hosts: Iterable[str] = ()) -> Link:
     return Link(site, f"url:{url}", url)
 
 
+def site_of(url: str) -> str:
+    """Площадка ссылки — имя из `SITES` или `other`, без проверки белого списка: её делает `parse` при `add`, а
+    здесь площадка нужна, чтобы выбрать, кто скачивает (yt-dlp, Telegram)."""
+    host = _split(url.strip()).host
+    for site, domains in SITES.items():
+        if _host_in(host, domains):
+            return site
+    return "other"
+
+
 def result_folder_name(date: str, title: str) -> str:
     """Имя папки результата `<ГГГГ-ММ-ДД>_<название>`: без `/`, `:` и управляющих знаков, до 80 знаков."""
     clean = re.sub(r"[\x00-\x1f/\\:*?\"<>|]+", " ", title)

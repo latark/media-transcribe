@@ -198,5 +198,7 @@ class Store(Protocol):
 
     def setting(self, name: str) -> object: ...
 
+    def set_setting(self, name: str, value: object) -> None: ...
+
 
 type Clock = Callable[[], float]
