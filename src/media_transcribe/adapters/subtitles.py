@@ -20,6 +20,7 @@ from ..app.ports import JSON, StepContext
 from ..core import errors as E
 from ..core import subtitles as core
 from ..core.errors import MTError
+from . import proc
 
 SLEEP = ["--sleep-requests", "1", "--sleep-interval", "5", "--max-sleep-interval", "10"]
 COOKIES = ["--cookies-from-browser", "chrome:YouTube"]
@@ -107,11 +108,7 @@ def fetch_with_login_fallback(
     return run(command(url, out_dir, auto, cookies=True)), True
 
 
-def _run(cmd: list[str]) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(cmd, capture_output=True, text=True, timeout=TIMEOUT, check=False)
-
-
-def _info(stdout: str) -> dict[str, Any]:
+def parse_info(stdout: str) -> dict[str, Any]:
     for line in reversed(stdout.splitlines()):
         if line.startswith("{"):
             try:
@@ -164,19 +161,23 @@ def _duration(value: object) -> float | None:
 
 
 class YtDlpSubtitles:
-    """Реализует `Fetcher.subtitles` для YouTube и других площадок yt-dlp."""
+    """Реализует `Fetcher.subtitles` для YouTube и других площадок yt-dlp.
 
-    def __init__(self, run: Runner = _run) -> None:
+    По умолчанию yt-dlp идёт через `proc.run`: своя группа процессов, отмена и пауза задания останавливают его
+    (как ffmpeg кадров). `run` подменяют тесты."""
+
+    def __init__(self, run: Runner | None = None) -> None:
         self._run = run
 
     def subtitles(self, source: str, auto: bool, ctx: StepContext) -> JSON | None:
         ctx.progress(None, "Субтитры: ищу")
+        run: Runner = self._run or (lambda cmd: proc.run(cmd, ctx, timeout=TIMEOUT))
         with tempfile.TemporaryDirectory(prefix="subs-") as tmp:
             out_dir = Path(tmp)
             try:
-                done, cookies = fetch_with_login_fallback(source, out_dir, auto, self._run)
+                done, cookies = fetch_with_login_fallback(source, out_dir, auto, run)
             except subprocess.TimeoutExpired:
                 raise MTError(E.NETWORK, "yt-dlp: субтитры не получены за 10 минут") from None
             if done.returncode != 0:
                 raise failure(done.stderr + done.stdout, cookies)
-            return subtitles_to_words(_info(done.stdout), out_dir, "auto" if auto else "manual")
+            return subtitles_to_words(parse_info(done.stdout), out_dir, "auto" if auto else "manual")

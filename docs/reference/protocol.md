@@ -21,6 +21,7 @@
 | `open` | `{"job": id, "what": "transcript\|folder"}` | `{"path": "..."}` (открывает клиент) |
 | `speakers` | `{"job": id, "names": {"0": "Имя"}}` | `{}` |
 | `krisp_space` | `{}` | `{"used_bytes": int, "meetings": int, "limit_bytes"?: int}` (п. 12) |
+| `krisp_probe` | `{"meeting"?: "<32 hex>"}` | `queue.krisp` после пробы (п. 13) |
 | `youtube_login` | `{}` | `{"logged_in": bool, "profile": "YouTube"}` |
 | `subscribe` | `{}` | `{}` — дальше идут события |
 
@@ -95,4 +96,6 @@ Queue = {"paused": bool, "pause_reasons": [str], "running": int, "queued": int,
 13. **Проба Krisp** раз в сутки (тестовая встреча — настройка `krisp_probe_meeting`). Итог — в `queue.krisp`:
     `ok`, `last_probe`, при сбое `error`, при удаче `space`. Системная ошибка пробы (`SHAPE`, `NOT_LOGGED_IN`,
     `NO_BRIDGE`) ставит очередь на паузу с этим кодом в `pause_reasons` и шлёт `alert critical`; удачная проба
-    снимает только эти три причины. Без настройки проба не идёт: `krisp.skipped`, `last_probe: null`.
+    снимает только эти три причины. Без настройки проба не идёт: `krisp.skipped`, `last_probe: null`. Операция
+    `krisp_probe` проводит пробу сразу; с `meeting` сначала запоминает тестовую встречу (пустая строка — убрать
+    настройку), не id из 32 hex — `BAD_REQUEST`. Ответ — новое `queue.krisp`, следом событие `queue.updated`.

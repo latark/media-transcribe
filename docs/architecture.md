@@ -34,7 +34,9 @@ src/media_transcribe/
               за каналами; порты (`ports.py`), пути (`paths.py`).
   adapters/   ytdlp, ffmpeg, krisp_api (официальный), bridge (мост: krisp.tree, krisp.trash), sites (ручной
               запасной путь через сайты-скачиватели), telegram, lock (замок вкладки браузера), slide_frames,
-              store (SQLite), files, socket_server и socket_client, launchagent (plist службы).
+              store (SQLite), files, socket_server и socket_client, launchagent (plist службы); порты службы —
+              fetchers (yt-dlp, Telegram, файл), subtitles, audio, frames, krisp_steps; proc (внешняя программа
+              в своей группе процессов, слышит отмену).
   lib.py      публичный API для expert-corpus (раздел «Библиотека»).
   cli.py      команда `media-transcribe`.
 app/          SwiftPM-пакет MediaTranscribeBar (строка меню).
@@ -42,7 +44,21 @@ app/          SwiftPM-пакет MediaTranscribeBar (строка меню).
 
 Каждый адаптер описан `typing.Protocol` в `app/ports.py`, у каждого есть подделка в `tests/fakes.py`. Порты
 лежат в `app`, а не в `adapters`: их потребляет служба, а `app` не может импортировать `adapters` (контракт слоёв).
-Собирает службу из настоящих адаптеров `cli.py` (`serve`).
+Собирает службу из настоящих адаптеров `cli.real_ports(paths)` (`serve`):
+
+| Порт | Адаптер |
+|---|---|
+| `fetcher` | `fetchers.MediaFetcher`: путь — `LocalMedia` (ffprobe-проверка, жёсткая ссылка или копия); `t.me` — `TelegramMedia` (tg-read качает пост ещё на шаге сведений в `<MT_HOME>/cache/telegram/`); прочие ссылки — `YtDlpMedia` (`-J`, mp4 до 1080p, cookies `YouTube` только у YouTube и только после отказа гостю). Субтитры — `subtitles.YtDlpSubtitles`, только у ссылок yt-dlp; у файла и Telegram — нет. |
+| `audio` | `audio.FfmpegAudio`: параметры `make_audio` (`ffmpeg.AUDIO_ARGS`), но отмена останавливает ffmpeg; кусков по 2 ч служба не режет. |
+| `frames` | `frames.FfmpegFrames` |
+| `transcriber`, `cleaner`, `krisp` | `krisp_steps.from_home(paths.home)` |
+
+Сборка ничего не запускает и в сеть не ходит; ключ Krisp берётся из Связки при первом запросе к API (тест
+`tests/test_serve_e2e.py::test_real_ports_without_network_or_key`). Сайты-скачиватели (`sites.py`) служба не зовёт:
+это ручной путь владельца через `lib.download_via_site`. Внешние программы шага (yt-dlp, ffmpeg) идут через
+`adapters/proc.py` — своя группа процессов, отмена и пауза задания останавливают их (`SIGTERM` группе → 5 с →
+`SIGKILL`). Ошибки адаптеров переводятся в коды протокола (`adapters/errors.py`, `subtitles.failure`), `INTERNAL` —
+только когда код неизвестен.
 Границы проверяет import-linter: `core` ← `app` ← `adapters`/`cli`/`lib`.
 
 ## Задание
@@ -125,7 +141,8 @@ queued → probing → subtitles → fetching → audio → frames → uploading
   пройденной проверки качества. `/forever` и `/trash/empty` — никогда: в коде службы и моста таких слов нет
   (тест-страж `test_no_delete_forever_in_service_code`).
 - Ежедневная проба (`krisp_probe`): `krisp.tree` на тестовой встрече, id — в настройке `krisp_probe_meeting`
-  (своя загрузка синтетического звука). Системная ошибка → пауза очереди и `alert critical`; успех снимает только
+  (своя загрузка синтетического звука). Задаёт её `media-transcribe krisp probe --set <id>` (операция сокета
+  `krisp_probe`: настройку пишет служба, ADR 0004) и тут же проводит пробу; `--set ""` — убрать. Системная ошибка → пауза очереди и `alert critical`; успех снимает только
   паузы `SHAPE`/`NOT_LOGGED_IN`/`NO_BRIDGE`. Без настройки или без адаптера проба не идёт.
 - Место: сумма `storage_size` встреч (мост `krisp.list` — в мосте его ещё нет; официальный `/meetings` размера не
   отдаёт) → op `krisp_space`; лимит — настройка `krisp_limit_bytes` (по умолчанию 10 ГБ); меньше 15 % свободно —
@@ -196,7 +213,16 @@ ffmpeg — в своей группе процессов; отмена: `q` → 
 
 `~/Library/Application Support/media-transcribe/mt.sock` (папка 0700, сокет 0600; путь не длиннее 103 байт —
 `sun_path` в macOS 104 байта с нулём). `MT_HOME` переопределяет корень службы, `MT_OUT` — папку готовых
-результатов (тесты, вторая копия рядом с рабочей). Служба не запущена — CLI пишет, как её запустить, код 3.
+результатов (тесты, вторая копия рядом с рабочей), `MT_LOGS` — папку журнала. Служба не запущена — CLI пишет, как
+её запустить, код 3.
+
+Запуск службы — LaunchAgent (`media-transcribe install`, `adapters/launchagent.py`):
+`ProgramArguments = [<python>, "-m", "media_transcribe", "serve"]`, где python — тот, кем запущен `install`
+(`uv run media-transcribe install` в папке проекта → `.venv/bin/python` проекта); `WorkingDirectory` — корень
+службы; `EnvironmentVariables` — `PATH` с Homebrew, `MT_HOME`, `MT_OUT`, `PYTHONUNBUFFERED=1`. Журнал (stdout и
+stderr) — `~/Library/Logs/media-transcribe/service.log`, папку создаёт `install`. В журнал служба пишет запуск,
+остановку, смену состояния каждого задания (с кодом ошибки) и уведомления; подробный вывод каждой попытки — в
+таблице `attempts` базы.
 Протокол — NDJSON,
 `docs/reference/protocol.md`. У приложения своей логики нет: всё, что оно умеет, есть в CLI.
 
@@ -207,7 +233,8 @@ media-transcribe add <ссылка|файл> [--frames slides|screen|interval|de
                      [--subs manual|auto|off] [--title T] [--out DIR] [--now]
 media-transcribe status [--json] | pause [id] | resume [id] | cancel <id> | retry <id>
 media-transcribe watch add|list|remove <канал>      # слежение за каналами
-media-transcribe krisp space | probe
+media-transcribe krisp space                          # место в Krisp (мост krisp.list)
+media-transcribe krisp probe [--set <id встречи>]     # проба моста сейчас; --set — задать тестовую встречу
 media-transcribe serve                                # служба (её запускает launchd)
 media-transcribe install | uninstall                  # LaunchAgent
 ```

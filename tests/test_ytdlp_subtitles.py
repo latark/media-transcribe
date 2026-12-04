@@ -1,13 +1,16 @@
 """Субтитры через yt-dlp: команда, вход только по отказу, выбор дорожки. yt-dlp подменён синтетическим выводом."""
 
 import json
+import os
 import subprocess
+import time
 from pathlib import Path
 from typing import Any
 
 import pytest
 from fakes import QuietCtx
 
+from media_transcribe.adapters import proc
 from media_transcribe.adapters import subtitles as ad
 from media_transcribe.core.errors import NETWORK, NOT_LOGGED_IN, SHAPE, UNAVAILABLE, MTError
 
@@ -200,3 +203,61 @@ def test_timeout_is_network() -> None:
     with pytest.raises(MTError) as e:
         ad.YtDlpSubtitles(slow).subtitles("https://example.com/v", False, QuietCtx())
     assert e.value.code == NETWORK
+
+
+# --- отмена: настоящий процесс в своей группе (adapters/proc.py) ---
+
+SLOW_YTDLP = """#!/bin/sh
+sleep 60 &
+echo $! > "$FAKE_CHILD"
+sleep 60
+"""
+
+
+class CancelWhenStarted(QuietCtx):
+    """Отмена, как только поддельный yt-dlp запустил своего ребёнка (тот должен умереть вместе с группой)."""
+
+    def __init__(self, marker: Path) -> None:
+        super().__init__()
+        self.marker = marker
+        self.checks = 0
+
+    def cancelled(self) -> bool:
+        self.checks += 1
+        return self.marker.is_file() and self.marker.read_text().strip() != ""
+
+
+def _gone(pid: int, wait: float = 5.0) -> bool:
+    end = time.monotonic() + wait
+    while time.monotonic() < end:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def test_cancel_stops_ytdlp_group(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "yt-dlp").write_text(SLOW_YTDLP, encoding="utf-8")
+    (bin_dir / "yt-dlp").chmod(0o755)
+    marker = tmp_path / "child.pid"
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")
+    monkeypatch.setenv("FAKE_CHILD", str(marker))
+    monkeypatch.setattr(proc, "GRACE", 0.5)
+    ctx = CancelWhenStarted(marker)
+    started = time.monotonic()
+    with pytest.raises(MTError) as e:
+        ad.YtDlpSubtitles().subtitles("https://example.com/v", False, ctx)
+    assert time.monotonic() - started < 10  # не ждал 60 с и не ждал предела 600 с
+    assert e.value.code == "INTERNAL" and "отменено" in e.value.message
+    assert _gone(int(marker.read_text()))  # ребёнок yt-dlp (как ffmpeg слияния) убит вместе с группой
+
+
+def test_proc_timeout_and_output(tmp_path: Path) -> None:
+    done = proc.run(["sh", "-c", "echo вывод; echo ошибка >&2; exit 3"], QuietCtx(), timeout=10)
+    assert (done.returncode, done.stdout, done.stderr) == (3, "вывод\n", "ошибка\n")
+    with pytest.raises(subprocess.TimeoutExpired):
+        proc.run(["sleep", "30"], QuietCtx(), timeout=0.3)

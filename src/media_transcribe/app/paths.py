@@ -1,7 +1,8 @@
 """Пути службы (docs/architecture.md, «Задание», «Связь: сокет»).
 
 `MT_HOME` переопределяет корень (`~/Library/Application Support/media-transcribe`), `MT_OUT` — папку готовых
-результатов (`~/Documents/media-transcribe`); обе нужны тестам и запуску второй копии рядом с рабочей.
+результатов (`~/Documents/media-transcribe`); обе нужны тестам и запуску второй копии рядом с рабочей. Журнал
+службы (stdout и stderr под launchd) — `~/Library/Logs/media-transcribe/service.log`, `MT_LOGS` меняет папку.
 """
 
 import os
@@ -17,6 +18,7 @@ SOCKET_PATH_MAX = 103
 class Paths:
     home: Path
     out_root: Path
+    logs: Path | None = None  # None — ~/Library/Logs/media-transcribe
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> "Paths":
@@ -24,7 +26,8 @@ class Paths:
         user = Path.home()
         home = Path(e["MT_HOME"]) if e.get("MT_HOME") else user / "Library/Application Support/media-transcribe"
         out = Path(e["MT_OUT"]) if e.get("MT_OUT") else user / "Documents/media-transcribe"
-        return cls(home=home, out_root=out)
+        logs = Path(e["MT_LOGS"]) if e.get("MT_LOGS") else None
+        return cls(home=home, out_root=out, logs=logs)
 
     @property
     def db(self) -> Path:
@@ -40,7 +43,12 @@ class Paths:
 
     @property
     def log(self) -> Path:
-        return self.home / "service.log"
+        return (self.logs or Path.home() / "Library/Logs/media-transcribe") / "service.log"
+
+    @property
+    def cache(self) -> Path:
+        """Кэш шагов вне папок заданий (пост Telegram, скачанный на шаге сведений)."""
+        return self.home / "cache"
 
     def job_dir(self, job_id: int) -> Path:
         return self.jobs / str(job_id)

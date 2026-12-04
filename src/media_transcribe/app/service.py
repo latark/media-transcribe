@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from ..core import errors as E
-from ..core import jobkey, krisp_space, quality, retry, transcript
+from ..core import jobkey, krisp_space, krisp_tree, quality, retry, transcript
 from ..core.errors import MTError
 from ..core.states import FINAL, WORKING, State, next_state, transition
 from .paths import Paths
@@ -375,6 +375,18 @@ class Service:
         self._set_pause(remove=set(PROBE_CLEARS) & self._pause_reasons())
         return state
 
+    async def krisp_probe_now(self, meeting: str | None) -> JSON:
+        """Операция `krisp_probe`: задать тестовую встречу (`meeting`, 32 hex; пустая строка — убрать) и сразу
+        провести пробу. Итог — `queue.krisp`."""
+        if meeting is not None:
+            meeting = meeting.strip().lower()
+            if meeting and not krisp_tree.MEETING_ID.fullmatch(meeting):
+                raise MTError(E.BAD_REQUEST, "id тестовой встречи Krisp — 32 шестнадцатеричных знака")
+            self.store.set_setting(KRISP_PROBE_SETTING, meeting or None)
+        state = await self.krisp_probe()
+        self._emit("queue.updated", self.queue_view())
+        return state
+
     def _krisp_limit(self) -> int:
         raw = self.store.setting(KRISP_LIMIT_SETTING)
         if isinstance(raw, int) and not isinstance(raw, bool) and raw > 0:
@@ -398,7 +410,11 @@ class Service:
             if wait > 0:
                 await asyncio.sleep(min(wait, _IDLE_WAKE))
                 continue
-            await self.krisp_probe()
+            state = await self.krisp_probe()
+            if state.get("last_probe") is None:
+                # Тестовой встречи нет: проба пропущена, `last_probe` пуст и «пора» осталось бы навсегда — без этой
+                # паузы цикл крутился бы вхолостую. Задали встречу (`krisp_probe`) — проба идёт сразу там.
+                await asyncio.sleep(_IDLE_WAKE)
 
     # --- планировщик ---
 
