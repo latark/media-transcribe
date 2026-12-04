@@ -1,0 +1,202 @@
+"""Субтитры через yt-dlp: команда, вход только по отказу, выбор дорожки. yt-dlp подменён синтетическим выводом."""
+
+import json
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import pytest
+from fakes import QuietCtx
+
+from media_transcribe.adapters import subtitles as ad
+from media_transcribe.core.errors import NETWORK, NOT_LOGGED_IN, SHAPE, UNAVAILABLE, MTError
+
+VTT = "WEBVTT\n\n00:00:00.000 --> 00:00:02.000\nручной текст\n"
+AUTO = "WEBVTT\n\n00:00:00.000 --> 00:00:02.000\nавто текст\n"
+BOT = "ERROR: [youtube] abc: Sign in to confirm you’re not a bot. Use --cookies-from-browser"
+
+
+class FakeYtDlp:
+    """Подмена запуска: пишет файлы субтитров в папку из `-P` и отвечает JSON, как `--dump-json`."""
+
+    def __init__(self, *replies: subprocess.CompletedProcess[str], info: dict[str, object] | None = None) -> None:
+        self.replies = list(replies)
+        self.info = info or {}
+        self.calls: list[list[str]] = []
+        self.files: dict[str, str] = {}
+
+    def __call__(self, cmd: list[str]) -> subprocess.CompletedProcess[str]:
+        self.calls.append(cmd)
+        if self.replies:
+            return self.replies.pop(0)
+        out = Path(cmd[cmd.index("-P") + 1])
+        for name, text in self.files.items():
+            (out / name).write_text(text, encoding="utf-8")
+        return subprocess.CompletedProcess(cmd, 0, "[info] строка не JSON\n" + json.dumps(self.info), "")
+
+
+def fail(stderr: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.CompletedProcess([], 1, "", stderr)
+
+
+def info(manual: list[str], auto: list[str], duration: float = 12.0) -> dict[str, object]:
+    return {
+        "duration": duration,
+        "subtitles": {k: [{"ext": "vtt"}] for k in manual},
+        "automatic_captions": {k: [{"ext": "vtt"}] for k in auto},
+    }
+
+
+def spoken(data: dict[str, Any]) -> list[str]:
+    return [str(w["w"]) for w in data["words"]]
+
+
+def ask(f: FakeYtDlp, *, auto: bool = False) -> dict[str, Any] | None:
+    return ad.YtDlpSubtitles(f).subtitles("https://example.com/v", auto, QuietCtx())
+
+
+def test_manual_track_guest_run() -> None:
+    f = FakeYtDlp(info=info(["ru", "en"], []))
+    f.files = {"s.ru.vtt": VTT, "s.en.vtt": "WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nenglish\n"}
+    data = ask(f)
+    assert data is not None
+    assert data["engine"] == "subtitles"
+    assert data["language"] == "ru"
+    assert data["duration"] == 12.0
+    assert spoken(data) == ["ручной", "текст"]
+    assert len(f.calls) == 1
+    cmd = f.calls[0]
+    assert "--cookies-from-browser" not in cmd  # гость
+    assert "--write-auto-subs" not in cmd
+    assert cmd[cmd.index("--sub-format") + 1] == "vtt/json3"
+    assert cmd[cmd.index("--sub-langs") + 1] == "ru.*,en.*"
+    assert "--no-simulate" in cmd
+    assert cmd[cmd.index("--sleep-interval") + 1 :][:3] == ["5", "--max-sleep-interval", "10"]
+    assert cmd[cmd.index("--sleep-requests") + 1] == "1"
+    assert cmd[-2:] == ["--", "https://example.com/v"]
+
+
+def test_manual_beats_auto_when_both() -> None:
+    f = FakeYtDlp(info=info(["ru"], ["ru-orig"]))
+    f.files = {"s.ru.vtt": VTT, "s.ru-orig.vtt": AUTO}
+    data = ask(f, auto=True)
+    assert data is not None
+    assert spoken(data)[0] == "ручной"
+    assert "--write-auto-subs" in f.calls[0]
+
+
+def test_auto_track_only_with_auto_flag() -> None:
+    f = FakeYtDlp(info=info([], ["ru-orig"]))
+    f.files = {"s.ru-orig.vtt": AUTO}
+    assert ask(f, auto=False) is None
+    data = ask(f, auto=True)
+    assert data is not None
+    assert data["language"] == "ru"
+
+
+def test_no_subtitles_is_none() -> None:
+    assert ask(FakeYtDlp(info=info([], []))) is None
+
+
+def test_listed_but_file_missing_is_none() -> None:
+    assert ask(FakeYtDlp(info=info(["ru"], []))) is None
+
+
+def test_json3_file() -> None:
+    f = FakeYtDlp(info=info(["en"], []))
+    f.files = {
+        "s.en.json3": json.dumps({"events": [{"tStartMs": 0, "dDurationMs": 1000, "segs": [{"utf8": "hello"}]}]})
+    }
+    data = ask(f)
+    assert data is not None
+    assert data["language"] == "en"
+
+
+def test_no_json_in_output_is_shape() -> None:
+    f = FakeYtDlp(subprocess.CompletedProcess([], 0, "[info] мусор\n", ""))
+    with pytest.raises(MTError) as e:
+        ask(f)
+    assert e.value.code == SHAPE
+
+
+# --- вход: только после отказа ---
+
+
+def test_needs_login_markers() -> None:
+    assert ad.needs_login(BOT)
+    assert ad.needs_login("ERROR: [youtube] abc: Private video. Sign in if you've been granted access")
+    assert ad.needs_login(
+        "ERROR: [youtube] abc: This video is available to this channel's members only. Join this channel"
+    )
+    assert ad.needs_login("ERROR: Sign in to confirm your age")
+    assert not ad.needs_login("ERROR: HTTP Error 429: Too Many Requests")
+    assert not ad.needs_login("ERROR: [youtube] abc: Video unavailable")
+
+
+def test_bot_check_retries_once_with_cookies() -> None:
+    f = FakeYtDlp(fail(BOT), info=info(["ru"], []))
+    f.files = {"s.ru.vtt": VTT}
+    data = ask(f)
+    assert data is not None
+    assert len(f.calls) == 2
+    assert "--cookies-from-browser" not in f.calls[0]
+    second = f.calls[1]
+    assert second[second.index("--cookies-from-browser") + 1] == "chrome:YouTube"
+
+
+def test_bot_check_with_cookies_still_failing_is_not_logged_in() -> None:
+    f = FakeYtDlp(fail(BOT), fail(BOT))
+    with pytest.raises(MTError) as e:
+        ask(f)
+    assert e.value.code == NOT_LOGGED_IN
+    assert len(f.calls) == 2
+
+
+def test_private_video_with_cookies_is_unavailable() -> None:
+    private = "ERROR: [youtube] abc: Private video. Sign in if you've been granted access to this video"
+    f = FakeYtDlp(fail(private), fail("ERROR: [youtube] abc: Private video"))
+    with pytest.raises(MTError) as e:
+        ask(f)
+    assert e.value.code == UNAVAILABLE
+
+
+def test_other_failure_does_not_touch_cookies() -> None:
+    f = FakeYtDlp(fail("ERROR: unable to download video data: HTTP Error 429: Too Many Requests"))
+    with pytest.raises(MTError) as e:
+        ask(f)
+    assert e.value.code == NETWORK
+    assert len(f.calls) == 1
+    assert "--cookies-from-browser" not in f.calls[0]
+
+
+def test_unavailable_without_login() -> None:
+    f = FakeYtDlp(fail("ERROR: [youtube] abc: Video unavailable. This video has been removed by the uploader"))
+    with pytest.raises(MTError) as e:
+        ask(f)
+    assert e.value.code == UNAVAILABLE
+    assert len(f.calls) == 1
+
+
+def test_keychain_refusal_with_cookies_is_not_logged_in() -> None:
+    f = FakeYtDlp(fail(BOT), fail("ERROR: could not find chrome cookies database in ~/Library"))
+    with pytest.raises(MTError) as e:
+        ask(f)
+    assert e.value.code == NOT_LOGGED_IN
+
+
+def test_success_with_login_words_in_description_does_not_retry() -> None:
+    # в описании ролика бывает «Join this channel» — это не отказ, захода с cookies быть не должно
+    meta = info(["ru"], []) | {"description": "Join this channel to get access to perks. Private video? no"}
+    f = FakeYtDlp(info=meta)
+    f.files = {"s.ru.vtt": VTT}
+    assert ask(f) is not None
+    assert len(f.calls) == 1
+
+
+def test_timeout_is_network() -> None:
+    def slow(cmd: list[str]) -> subprocess.CompletedProcess[str]:
+        raise subprocess.TimeoutExpired(cmd, 1)
+
+    with pytest.raises(MTError) as e:
+        ad.YtDlpSubtitles(slow).subtitles("https://example.com/v", False, QuietCtx())
+    assert e.value.code == NETWORK

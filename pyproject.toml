@@ -8,6 +8,7 @@ dependencies = [
   "pyyaml>=6.0",  # people.yaml вызывающего в rutube_mirror
   "pillow>=13.0.0",  # кадры слайдов (adapters/slide_frames.py)
   "numpy>=2.5.4",
+  "ocrmac>=1.0.0; sys_platform == 'darwin'",  # режим кадров describe: OCR через Apple Vision
 ]
 
 [project.scripts]
