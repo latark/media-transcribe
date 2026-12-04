@@ -1,5 +1,37 @@
-"""Исключения пакета: от `MediaError` наследуют все ошибки адаптеров (скачивание, ffprobe, Krisp, сайты)."""
+"""Исключения пакета и коды ошибок протокола (docs/reference/protocol.md, «Коды ошибок»).
+
+От `MediaError` наследуют все ошибки адаптеров (скачивание, ffprobe, Krisp, сайты); `MTError` — ошибка с кодом
+протокола, её понимает служба.
+"""
+
+from typing import Final
 
 
 class MediaError(RuntimeError):
     """Базовая ошибка media-transcribe. expert-corpus ловит её под своим именем `AddError`."""
+
+
+VERSION: Final = "VERSION"
+BAD_REQUEST: Final = "BAD_REQUEST"
+NOT_FOUND: Final = "NOT_FOUND"
+DUPLICATE: Final = "DUPLICATE"
+NOT_ALLOWED: Final = "NOT_ALLOWED"
+UNSUPPORTED: Final = "UNSUPPORTED"
+SHAPE: Final = "SHAPE"
+NOT_LOGGED_IN: Final = "NOT_LOGGED_IN"
+KRISP_NO_SPACE: Final = "KRISP_NO_SPACE"
+DISK_FULL: Final = "DISK_FULL"
+NO_BRIDGE: Final = "NO_BRIDGE"
+NETWORK: Final = "NETWORK"
+UNAVAILABLE: Final = "UNAVAILABLE"
+QUALITY: Final = "QUALITY"
+INTERNAL: Final = "INTERNAL"
+
+
+class MTError(MediaError):
+    """Ошибка с кодом из протокола. Её бросают адаптеры, служба и разбор запросов."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(f"{code}: {message}")
+        self.code = code
+        self.message = message

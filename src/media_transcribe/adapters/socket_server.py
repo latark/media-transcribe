@@ -1,0 +1,322 @@
+"""Unix-сокет службы: NDJSON по docs/reference/protocol.md (v1).
+
+Соединение: клиент первым шлёт `hello`; старшая версия не та — ответ `VERSION` и закрытие. Дальше запросы с `id`;
+после `subscribe` в то же соединение идут события. Ответы и события пишет одна очередь соединения, поэтому
+порядок сохраняется. Папка службы 0700, сокет 0600; путь сокета не длиннее 103 байт (macOS).
+"""
+
+import asyncio
+import contextlib
+import json
+import os
+import socket
+from collections.abc import Awaitable, Callable
+from pathlib import Path
+from typing import Any, cast
+
+from .. import __version__
+from ..app.paths import Paths
+from ..app.ports import JSON, Options
+from ..app.service import Service
+from ..core import errors as E
+from ..core.errors import MTError
+
+PROTOCOL_VERSION = 1
+LINE_LIMIT = 1 << 20
+QUEUE_LIMIT = 1000
+
+type Handler = Callable[["_Conn", JSON], Awaitable[JSON]]
+
+
+class AlreadyRunning(RuntimeError):
+    """На сокете уже отвечает другая служба."""
+
+
+class _Conn:
+    def __init__(self, service: Service, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        self.service = service
+        self.reader = reader
+        self.writer = writer
+        self.out: asyncio.Queue[JSON | None] = asyncio.Queue(QUEUE_LIMIT)
+        self.unsubscribe: Callable[[], None] | None = None
+        self.greeted = False
+
+    def send(self, msg: JSON) -> None:
+        try:
+            self.out.put_nowait(msg)
+        except asyncio.QueueFull:
+            # Клиент не читает: отключаем, а не копим события без предела.
+            self.close()
+
+    def close(self) -> None:
+        if self.unsubscribe:
+            self.unsubscribe()
+            self.unsubscribe = None
+        with contextlib.suppress(asyncio.QueueFull):
+            self.out.put_nowait(None)
+
+    async def pump(self) -> None:
+        try:
+            while (msg := await self.out.get()) is not None:
+                self.writer.write(_encode(msg))
+                await self.writer.drain()
+        finally:
+            # Закрытие транспорта будит readline() концом потока: обработчик соединения тоже завершится.
+            self.writer.close()
+
+
+class Server:
+    def __init__(self, service: Service, paths: Paths) -> None:
+        self.service = service
+        self.paths = paths
+        self._conns: set[_Conn] = set()
+        self._server: asyncio.Server | None = None
+
+    async def start(self) -> None:
+        self.paths.ensure_home()
+        self.paths.check_socket_path()
+        sock = self.paths.socket
+        if sock.exists() or sock.is_symlink():
+            if _alive(sock):
+                raise AlreadyRunning(f"служба уже отвечает на {sock}")
+            sock.unlink()
+        old = os.umask(0o177)  # сокет сразу 0600, без окна между bind и chmod
+        try:
+            self._server = await asyncio.start_unix_server(self._handle, path=str(sock), limit=LINE_LIMIT)
+        finally:
+            os.umask(old)
+        sock.chmod(0o600)
+
+    async def stop(self) -> None:
+        for conn in list(self._conns):
+            conn.close()
+        if self._server is not None:
+            self._server.close()
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(self._server.wait_closed(), 5)
+        with contextlib.suppress(FileNotFoundError):
+            self.paths.socket.unlink()
+
+    async def _handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        conn = _Conn(self.service, reader, writer)
+        self._conns.add(conn)
+        pump = asyncio.create_task(conn.pump())
+        try:
+            while not pump.done():
+                try:
+                    line = await reader.readline()
+                except (ValueError, asyncio.LimitOverrunError):
+                    conn.send(_error(None, E.BAD_REQUEST, f"строка длиннее {LINE_LIMIT} байт"))
+                    break
+                if not line:
+                    break
+                if not await self._request(conn, line):
+                    break
+        except ConnectionError:
+            pass
+        finally:
+            self._conns.discard(conn)
+            conn.close()
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(pump, 5)
+            writer.close()
+            with contextlib.suppress(Exception):
+                await writer.wait_closed()
+
+    async def _request(self, conn: _Conn, line: bytes) -> bool:  # noqa: PLR0911 — выход на каждую ошибку разбора
+        """Обрабатывает строку; False — закрыть соединение."""
+        try:
+            msg = json.loads(line)
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            conn.send(_error(None, E.BAD_REQUEST, "строка — не JSON"))
+            return True
+        if not isinstance(msg, dict):
+            conn.send(_error(None, E.BAD_REQUEST, "сообщение — объект JSON"))
+            return True
+        m = cast(JSON, msg)
+        rid = m.get("id")
+        if not isinstance(rid, int) or isinstance(rid, bool):
+            conn.send(_error(None, E.BAD_REQUEST, "нет числового id"))
+            return True
+        op = m.get("op")
+        args = m.get("args", {})
+        if not isinstance(op, str) or not isinstance(args, dict):
+            conn.send(_error(rid, E.BAD_REQUEST, "нужны op (строка) и args (объект)"))
+            return True
+        a = cast(JSON, args)
+        if not conn.greeted and op != "hello":
+            conn.send(_error(rid, E.BAD_REQUEST, "первым сообщением — hello"))
+            return False
+        if op == "hello":
+            return self._hello(conn, rid, a)
+        handler = _HANDLERS.get(op)
+        if handler is None:
+            code = E.UNSUPPORTED if op in _LATER else E.BAD_REQUEST
+            conn.send(_error(rid, code, f"операция {op} не поддерживается"))
+            return True
+        try:
+            result = await handler(conn, a)
+        except MTError as err:
+            conn.send(_error(rid, err.code, err.message))
+        except Exception as exc:
+            conn.send(_error(rid, E.INTERNAL, repr(exc)))
+        else:
+            conn.send({"id": rid, "ok": True, "result": result})
+        return True
+
+    def _hello(self, conn: _Conn, rid: int, a: JSON) -> bool:
+        v = a.get("v")
+        if not isinstance(v, int | float) or isinstance(v, bool) or int(v) != PROTOCOL_VERSION:
+            conn.send(_error(rid, E.VERSION, f"служба говорит на v{PROTOCOL_VERSION}, клиент — {v!r}"))
+            return False
+        conn.greeted = True
+        conn.send({"id": rid, "ok": True, "result": {"v": PROTOCOL_VERSION, "server": __version__}})
+        return True
+
+
+async def serve(service: Service, paths: Paths, stop: asyncio.Event) -> None:
+    """Служба целиком: сокет и планировщик, пока не придёт `stop`."""
+    server = Server(service, paths)
+    await server.start()
+    try:
+        await service.run(stop)
+    finally:
+        await server.stop()
+
+
+def _alive(sock: Path) -> bool:
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(1)
+    try:
+        s.connect(str(sock))
+    except OSError:
+        return False
+    else:
+        return True
+    finally:
+        s.close()
+
+
+def _encode(msg: JSON) -> bytes:
+    # ensure_ascii=False и без отступов: в строке нет переводов строки (JSON их экранирует).
+    return json.dumps(msg, ensure_ascii=False, separators=(",", ":")).encode() + b"\n"
+
+
+def _error(rid: int | None, code: str, message: str) -> JSON:
+    return {"id": rid, "ok": False, "error": {"code": code, "message": message}}
+
+
+# --- разбор аргументов ---
+
+
+def _opt_str(a: JSON, name: str, allowed: frozenset[str] | None = None) -> str | None:
+    v = a.get(name)
+    if v is None:
+        return None
+    if not isinstance(v, str) or (allowed is not None and v not in allowed):
+        hint = f" (одно из {sorted(allowed)})" if allowed else ""
+        raise MTError(E.BAD_REQUEST, f"{name} — строка{hint}")
+    return v
+
+
+def _opt_int(a: JSON, name: str) -> int | None:
+    v = a.get(name)
+    if v is None:
+        return None
+    if not isinstance(v, int) or isinstance(v, bool):
+        raise MTError(E.BAD_REQUEST, f"{name} — целое число")
+    return v
+
+
+def _need_int(a: JSON, name: str) -> int:
+    v = _opt_int(a, name)
+    if v is None:
+        raise MTError(E.BAD_REQUEST, f"нужен {name}")
+    return v
+
+
+def _opt_bool(a: JSON, name: str) -> bool:
+    v = a.get(name, False)
+    if not isinstance(v, bool):
+        raise MTError(E.BAD_REQUEST, f"{name} — true или false")
+    return v
+
+
+# --- операции ---
+
+
+async def _add(c: _Conn, a: JSON) -> JSON:
+    target = _opt_str(a, "target")
+    if not target:
+        raise MTError(E.BAD_REQUEST, "нужен target")
+    opts = Options(
+        frames=_opt_str(a, "frames") or "slides",
+        every=_opt_int(a, "every"),
+        subs=_opt_str(a, "subs") or "manual",
+        title=_opt_str(a, "title"),
+        out=_opt_str(a, "out"),
+        now=_opt_bool(a, "now"),
+    )
+    job, existing = await c.service.add(target, opts)
+    return {"job": c.service.job_view(job), "existing": existing}
+
+
+async def _status(c: _Conn, a: JSON) -> JSON:
+    return c.service.status()
+
+
+async def _pause(c: _Conn, a: JSON) -> JSON:
+    c.service.pause(_opt_int(a, "job"), _opt_str(a, "reason"))
+    return {}
+
+
+async def _resume(c: _Conn, a: JSON) -> JSON:
+    c.service.resume(_opt_int(a, "job"), _opt_str(a, "reason"))
+    return {}
+
+
+async def _cancel(c: _Conn, a: JSON) -> JSON:
+    await c.service.cancel(_need_int(a, "job"), _opt_bool(a, "delete_files"))
+    return {}
+
+
+async def _retry(c: _Conn, a: JSON) -> JSON:
+    c.service.retry(_need_int(a, "job"))
+    return {}
+
+
+async def _open(c: _Conn, a: JSON) -> JSON:
+    return {"path": c.service.open_path(_need_int(a, "job"), _opt_str(a, "what") or "folder")}
+
+
+async def _speakers(c: _Conn, a: JSON) -> JSON:
+    names = a.get("names")
+    if not isinstance(names, dict):
+        raise MTError(E.BAD_REQUEST, "names — объект {номер: имя}")
+    raw = cast(dict[str, Any], names)
+    if not all(isinstance(v, str) for v in raw.values()):
+        raise MTError(E.BAD_REQUEST, "имена спикеров — строки")
+    c.service.speakers(_need_int(a, "job"), {k: str(v) for k, v in raw.items()})
+    return {}
+
+
+async def _subscribe(c: _Conn, a: JSON) -> JSON:
+    if c.unsubscribe is None:
+        c.unsubscribe = c.service.subscribe(lambda event, data: c.send({"event": event, "data": data}))
+    return {}
+
+
+_HANDLERS: dict[str, Handler] = {
+    "add": _add,
+    "status": _status,
+    "pause": _pause,
+    "resume": _resume,
+    "cancel": _cancel,
+    "retry": _retry,
+    "open": _open,
+    "speakers": _speakers,
+    "subscribe": _subscribe,
+}
+
+# Есть в протоколе, но службе пока нечем ответить (шаги 6–7 плана): UNSUPPORTED, а не BAD_REQUEST.
+_LATER = frozenset({"krisp_space", "youtube_login"})

@@ -1,0 +1,260 @@
+"""Очередь в SQLite (ADR 0004): WAL, пишет только служба, короткие транзакции, схема по `user_version`.
+
+Таблицы: `jobs` (ключ дубля уникален среди неотменённых заданий), `attempts` (вывод каждой попытки шага),
+`queue_state` (пауза очереди и её причины, проба Krisp), `settings` (настройки владельца). Значения
+`queue_state` и `settings` — JSON.
+"""
+
+import json
+import sqlite3
+from pathlib import Path
+from typing import Any
+
+from ..app.ports import Attempt, Job, NewJob
+from ..core.states import STEPS, State
+
+# Миграции по номеру `user_version`: элемент i переводит схему с версии i на i + 1.
+_MIGRATIONS: tuple[str, ...] = (
+    """
+    CREATE TABLE jobs (
+        id INTEGER PRIMARY KEY,
+        key TEXT NOT NULL,
+        source TEXT NOT NULL,
+        url TEXT,
+        title TEXT NOT NULL,
+        state TEXT NOT NULL,
+        step TEXT NOT NULL,
+        frames TEXT NOT NULL,
+        every INTEGER,
+        subs TEXT NOT NULL,
+        out TEXT,
+        now INTEGER NOT NULL DEFAULT 0,
+        attempt INTEGER NOT NULL DEFAULT 0,
+        error_code TEXT,
+        error_message TEXT,
+        next_try_at TEXT,
+        pause_reason TEXT,
+        result_dir TEXT,
+        created TEXT NOT NULL,
+        updated TEXT NOT NULL
+    );
+    -- Ключ дубля уникален среди живых заданий: отменённое не мешает добавить ссылку заново.
+    CREATE UNIQUE INDEX jobs_key_live ON jobs(key) WHERE state != 'cancelled';
+    CREATE INDEX jobs_state ON jobs(state);
+    CREATE TABLE attempts (
+        id INTEGER PRIMARY KEY,
+        job_id INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+        step TEXT NOT NULL,
+        attempt INTEGER NOT NULL,
+        started TEXT NOT NULL,
+        finished TEXT NOT NULL,
+        ok INTEGER NOT NULL,
+        code TEXT,
+        message TEXT,
+        output TEXT
+    );
+    CREATE INDEX attempts_job ON attempts(job_id);
+    CREATE TABLE queue_state (name TEXT PRIMARY KEY, value TEXT NOT NULL);
+    CREATE TABLE settings (name TEXT PRIMARY KEY, value TEXT NOT NULL);
+    """,
+)
+
+SCHEMA_VERSION = len(_MIGRATIONS)
+
+_JOB_FIELDS = frozenset(
+    {
+        "title",
+        "state",
+        "step",
+        "attempt",
+        "error_code",
+        "error_message",
+        "next_try_at",
+        "pause_reason",
+        "result_dir",
+        "now",
+    }
+)
+_ACTIVE = tuple(str(s) for s in (State.QUEUED, State.FAILED, *STEPS))
+
+
+class SQLiteStore:
+    """Реализация `app.ports.Store`. Соединение одно и живёт в потоке службы (цикл asyncio)."""
+
+    def __init__(self, path: Path) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self._db = sqlite3.connect(path, isolation_level=None, timeout=5.0)
+        self._db.row_factory = sqlite3.Row
+        self._db.execute("PRAGMA journal_mode=WAL")
+        self._db.execute("PRAGMA synchronous=NORMAL")
+        self._db.execute("PRAGMA foreign_keys=ON")
+        self._migrate()
+
+    def close(self) -> None:
+        self._db.close()
+
+    def schema_version(self) -> int:
+        return int(self._db.execute("PRAGMA user_version").fetchone()[0])
+
+    def _migrate(self) -> None:
+        version = self.schema_version()
+        if version > SCHEMA_VERSION:
+            raise RuntimeError(f"база новее программы: схема {version}, программа знает {SCHEMA_VERSION}")
+        for i in range(version, SCHEMA_VERSION):
+            # executescript сам завершает открытую транзакцию; миграция и номер версии — одним скриптом.
+            self._db.executescript(f"BEGIN IMMEDIATE;\n{_MIGRATIONS[i]}\nPRAGMA user_version={i + 1};\nCOMMIT;")
+
+    # --- задания ---
+
+    def add(self, new: NewJob, now: str) -> tuple[Job, bool]:
+        o = new.options
+        with self._tx():
+            row = self._db.execute("SELECT * FROM jobs WHERE key = ? AND state != 'cancelled'", (new.key,)).fetchone()
+            if row is not None:
+                return _job(row), True
+            cur = self._db.execute(
+                "INSERT INTO jobs (key, source, url, title, state, step, frames, every, subs, out, now, created,"
+                " updated) VALUES (?, ?, ?, ?, 'queued', 'queued', ?, ?, ?, ?, ?, ?, ?)",
+                (new.key, new.source, new.url, new.title, o.frames, o.every, o.subs, o.out, int(o.now), now, now),
+            )
+            row = self._db.execute("SELECT * FROM jobs WHERE id = ?", (cur.lastrowid,)).fetchone()
+        return _job(row), False
+
+    def get(self, job_id: int) -> Job | None:
+        row = self._db.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+        return None if row is None else _job(row)
+
+    def recent(self, limit: int) -> list[Job]:
+        rows = self._db.execute("SELECT * FROM jobs ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+        return [_job(r) for r in rows]
+
+    def active(self) -> list[Job]:
+        marks = ",".join("?" * len(_ACTIVE))
+        rows = self._db.execute(
+            f"SELECT * FROM jobs WHERE state IN ({marks}) ORDER BY now DESC, id ASC",  # noqa: S608 — только знаки «?»
+            _ACTIVE,
+        ).fetchall()
+        return [_job(r) for r in rows]
+
+    def update(self, job_id: int, expect: State, now: str, **fields: object) -> Job | None:
+        unknown = set(fields) - _JOB_FIELDS
+        if unknown:
+            raise ValueError(f"неизвестные поля задания: {sorted(unknown)}")
+        # Состояние — последним: в одной транзакции порядок не важен, но так видно намерение.
+        names = sorted(fields, key=lambda n: n == "state")
+        values = [_sql_value(fields[n]) for n in names]
+        sets = ", ".join(f"{n} = ?" for n in [*names, "updated"])
+        with self._tx():
+            cur = self._db.execute(
+                f"UPDATE jobs SET {sets} WHERE id = ? AND state = ?",  # noqa: S608 — имена из белого списка
+                (*values, now, job_id, str(expect)),
+            )
+            if cur.rowcount != 1:
+                return None
+            row = self._db.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+        return _job(row)
+
+    # --- попытки ---
+
+    def add_attempt(self, attempt: Attempt) -> None:
+        a = attempt
+        with self._tx():
+            self._db.execute(
+                "INSERT INTO attempts (job_id, step, attempt, started, finished, ok, code, message, output)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (a.job_id, str(a.step), a.attempt, a.started, a.finished, int(a.ok), a.code, a.message, a.output),
+            )
+
+    def attempts(self, job_id: int) -> list[Attempt]:
+        rows = self._db.execute("SELECT * FROM attempts WHERE job_id = ? ORDER BY id", (job_id,)).fetchall()
+        return [
+            Attempt(
+                job_id=r["job_id"],
+                step=State(r["step"]),
+                attempt=r["attempt"],
+                started=r["started"],
+                finished=r["finished"],
+                ok=bool(r["ok"]),
+                code=r["code"],
+                message=r["message"],
+                output=r["output"],
+            )
+            for r in rows
+        ]
+
+    # --- очередь и настройки ---
+
+    def queue_get(self, name: str) -> object:
+        return self._kv_get("queue_state", name)
+
+    def queue_set(self, name: str, value: object) -> None:
+        self._kv_set("queue_state", name, value)
+
+    def setting(self, name: str) -> object:
+        return self._kv_get("settings", name)
+
+    def set_setting(self, name: str, value: object) -> None:
+        """Пишет настройку. Зовёт только служба или установка при остановленной службе."""
+        self._kv_set("settings", name, value)
+
+    def _kv_get(self, table: str, name: str) -> object:
+        row = self._db.execute(f"SELECT value FROM {table} WHERE name = ?", (name,)).fetchone()  # noqa: S608
+        return None if row is None else json.loads(row[0])
+
+    def _kv_set(self, table: str, name: str, value: object) -> None:
+        with self._tx():
+            self._db.execute(
+                f"INSERT INTO {table} (name, value) VALUES (?, ?)"  # noqa: S608 — имя таблицы из кода
+                " ON CONFLICT(name) DO UPDATE SET value = excluded.value",
+                (name, json.dumps(value, ensure_ascii=False)),
+            )
+
+    def _tx(self) -> "_Tx":
+        return _Tx(self._db)
+
+
+class _Tx:
+    """Короткая транзакция записи: BEGIN IMMEDIATE … COMMIT, при исключении ROLLBACK."""
+
+    def __init__(self, db: sqlite3.Connection) -> None:
+        self._db = db
+
+    def __enter__(self) -> None:
+        self._db.execute("BEGIN IMMEDIATE")
+
+    def __exit__(self, exc_type: type[BaseException] | None, exc: BaseException | None, tb: object) -> None:
+        self._db.execute("ROLLBACK" if exc_type else "COMMIT")
+
+
+def _sql_value(v: object) -> object:
+    if isinstance(v, bool):
+        return int(v)
+    if isinstance(v, State):
+        return str(v)
+    return v
+
+
+def _job(r: Any) -> Job:
+    row: sqlite3.Row = r
+    return Job(
+        id=row["id"],
+        key=row["key"],
+        source=row["source"],
+        url=row["url"],
+        title=row["title"],
+        state=State(row["state"]),
+        step=State(row["step"]),
+        frames=row["frames"],
+        every=row["every"],
+        subs=row["subs"],
+        out=row["out"],
+        now=bool(row["now"]),
+        attempt=row["attempt"],
+        error_code=row["error_code"],
+        error_message=row["error_message"],
+        next_try_at=row["next_try_at"],
+        pause_reason=row["pause_reason"],
+        result_dir=row["result_dir"],
+        created=row["created"],
+        updated=row["updated"],
+    )

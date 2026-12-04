@@ -1,0 +1,155 @@
+"""Подделки портов службы (app/ports.py). Только синтетика: ни настоящих записей, ни ответов Krisp."""
+
+import threading
+import time
+from collections import Counter, defaultdict
+from pathlib import Path
+
+from media_transcribe.app.ports import JSON, Ports, Probe, StepContext
+
+RESOURCE = {
+    "probe": "net",
+    "subtitles": "net",
+    "fetch": "net",
+    "audio": "ffmpeg",
+    "frames": "ffmpeg",
+    "upload": "krisp",
+    "wait": "krisp",
+    "words": "krisp",
+    "trash": "krisp",
+}
+
+
+def synthetic_words(engine: str = "krisp") -> JSON:
+    return {
+        "engine": engine,
+        "language": "ru",
+        "duration": 3.0,
+        "speakers": {"0": "Спикер 1"},
+        "words": [
+            {"w": "раз", "s": 0.0, "e": 0.5, "sp": "0"},
+            {"w": "два", "s": 1.0, "e": 1.5, "sp": "0"},
+            {"w": "три", "s": 2.0, "e": 2.5, "sp": "0"},
+        ],
+    }
+
+
+class Fakes:
+    """Общее состояние подделок: счётчик вызовов, очередь сбоев на метод, замер одновременности по ресурсам."""
+
+    def __init__(
+        self,
+        *,
+        subs: JSON | None = None,
+        has_video: bool = True,
+        title: str = "Синтетическая лекция",
+        sleep: float = 0.0,
+    ) -> None:
+        self.subs = subs
+        self.has_video = has_video
+        self.title = title
+        self.sleep = sleep
+        self.calls: Counter[str] = Counter()
+        self.fail: defaultdict[str, list[BaseException]] = defaultdict(list)
+        self.uploaded: list[str] = []
+        self.trashed: list[str] = []
+        self._lock = threading.Lock()
+        self._active: Counter[str] = Counter()
+        self.max_active: Counter[str] = Counter()
+        self.max_total = 0
+
+    def hit(self, name: str) -> None:
+        res = RESOURCE[name]
+        with self._lock:
+            self.calls[name] += 1
+            self._active[res] += 1
+            self.max_active[res] = max(self.max_active[res], self._active[res])
+            self.max_total = max(self.max_total, self._active.total())
+            failure = self.fail[name].pop(0) if self.fail[name] else None
+        try:
+            if self.sleep:
+                time.sleep(self.sleep)
+            if failure is not None:
+                raise failure
+        finally:
+            with self._lock:
+                self._active[res] -= 1
+
+    @property
+    def ports(self) -> Ports:
+        return Ports(
+            fetcher=FakeFetcher(self),
+            audio=FakeAudio(self),
+            frames=FakeFrames(self),
+            transcriber=FakeTranscriber(self),
+            cleaner=FakeCleaner(self),
+        )
+
+
+class FakeFetcher:
+    def __init__(self, f: Fakes) -> None:
+        self.f = f
+
+    def probe(self, source: str, ctx: StepContext) -> Probe:
+        self.f.hit("probe")
+        return Probe(title=self.f.title, duration=3.0, has_video=self.f.has_video)
+
+    def subtitles(self, source: str, auto: bool, ctx: StepContext) -> JSON | None:
+        self.f.hit("subtitles")
+        return self.f.subs
+
+    def fetch(self, source: str, dest_dir: Path, ctx: StepContext) -> Path:
+        ctx.progress(0.5, "Скачиваю: половина")
+        out = dest_dir / "media.mp4"
+        out.write_bytes(b"synthetic media")
+        self.f.hit("fetch")
+        ctx.progress(1.0)
+        return out
+
+
+class FakeAudio:
+    def __init__(self, f: Fakes) -> None:
+        self.f = f
+
+    def extract(self, media: Path, dest: Path, ctx: StepContext) -> None:
+        assert media.is_file()
+        dest.write_bytes(b"synthetic audio")
+        self.f.hit("audio")
+
+
+class FakeFrames:
+    def __init__(self, f: Fakes) -> None:
+        self.f = f
+
+    def extract(self, media: Path, dest_dir: Path, mode: str, every: int | None, ctx: StepContext) -> None:
+        assert media.is_file()
+        (dest_dir / "slide_000010.jpg").write_bytes(b"synthetic frame")
+        self.f.hit("frames")
+
+
+class FakeTranscriber:
+    def __init__(self, f: Fakes) -> None:
+        self.f = f
+
+    def upload(self, audio: Path, name: str, ctx: StepContext) -> str:
+        assert audio.is_file()
+        self.f.hit("upload")
+        mid = f"meeting-{len(self.f.uploaded) + 1}"
+        self.f.uploaded.append(name)
+        return mid
+
+    def wait(self, meeting_id: str, ctx: StepContext) -> None:
+        self.f.hit("wait")
+
+    def words(self, meeting_id: str, ctx: StepContext) -> JSON:
+        self.f.hit("words")
+        return synthetic_words()
+
+
+class FakeCleaner:
+    def __init__(self, f: Fakes) -> None:
+        self.f = f
+
+    def trash(self, meeting_id: str, ctx: StepContext) -> None:
+        self.f.hit("trash")
+        self.f.trashed.append(meeting_id)

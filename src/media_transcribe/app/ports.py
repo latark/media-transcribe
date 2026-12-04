@@ -1,0 +1,189 @@
+"""Порты службы: протоколы шагов и хранилища, модель задания (docs/architecture.md, «Слои»).
+
+Порты лежат в `app`, а не в `adapters`: служба их потребляет, а слой `app` не может импортировать `adapters`
+(контракт import-linter). Настоящие адаптеры (`adapters/*.py`) реализуют эти протоколы, подделки —
+`tests/fakes.py`. Адаптер сообщает об ошибке `core.errors.MTError` с кодом из протокола; любое другое
+исключение служба считает `INTERNAL` (временная ошибка).
+
+Каждый шаг пишет результат во временный путь, который дала служба; переименование в итоговое имя делает служба.
+"""
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Protocol
+
+from ..core.states import State
+
+type JSON = dict[str, Any]
+
+
+@dataclass(frozen=True, slots=True)
+class Probe:
+    """Что известно о записи до скачивания."""
+
+    title: str
+    duration: float | None
+    has_video: bool
+
+
+class StepContext(Protocol):
+    """Связь шага со службой: ход шага и отмена."""
+
+    def progress(self, fraction: float | None, label: str | None = None) -> None:
+        """Доля 0..1 (None — неизвестна) и подпись для строки меню; можно звать из любого потока."""
+        ...
+
+    def cancelled(self) -> bool:
+        """Задание отменили или поставили на паузу: долгому шагу пора остановиться."""
+        ...
+
+
+class Fetcher(Protocol):
+    """Площадка или файл: сведения, субтитры, скачивание (yt-dlp, сайты, копия файла)."""
+
+    def probe(self, source: str, ctx: StepContext) -> Probe: ...
+
+    def subtitles(self, source: str, auto: bool, ctx: StepContext) -> JSON | None:
+        """Готовые субтитры площадки в формате `words.json` (engine="subtitles") или None, если их нет."""
+        ...
+
+    def fetch(self, source: str, dest_dir: Path, ctx: StepContext) -> Path:
+        """Скачивает запись в пустую папку `dest_dir` и возвращает путь к файлу `media.<расширение>` в ней."""
+        ...
+
+
+class Audio(Protocol):
+    def extract(self, media: Path, dest: Path, ctx: StepContext) -> None:
+        """Звук для Krisp (mp3, моно) в файл `dest`."""
+        ...
+
+
+class Frames(Protocol):
+    def extract(self, media: Path, dest_dir: Path, mode: str, every: int | None, ctx: StepContext) -> None:
+        """Кадры в пустую папку `dest_dir` (`slide_<ЧЧММСС>.jpg`) по режиму из «Кадры»."""
+        ...
+
+
+class Transcriber(Protocol):
+    """Krisp: загрузка, ожидание, слова."""
+
+    def upload(self, audio: Path, name: str, ctx: StepContext) -> str:
+        """Загружает звук встречей с именем `name` и возвращает id встречи (журнал загрузок — дело адаптера)."""
+        ...
+
+    def wait(self, meeting_id: str, ctx: StepContext) -> None:
+        """Ждёт готовой расшифровки (опрос с нарастающим шагом); готовая — возврат сразу."""
+        ...
+
+    def words(self, meeting_id: str, ctx: StepContext) -> JSON:
+        """Слова со временем в формате `words.json` (engine="krisp")."""
+        ...
+
+
+class Cleaner(Protocol):
+    def trash(self, meeting_id: str, ctx: StepContext) -> None:
+        """В корзину Krisp — только встречу из своего журнала; уже в корзине — не ошибка."""
+        ...
+
+
+@dataclass(frozen=True, slots=True)
+class Ports:
+    fetcher: Fetcher
+    audio: Audio
+    frames: Frames
+    transcriber: Transcriber
+    cleaner: Cleaner
+
+
+@dataclass(frozen=True, slots=True)
+class Options:
+    """Настройки задания из `add`."""
+
+    frames: str = "slides"
+    every: int | None = None
+    subs: str = "manual"
+    title: str | None = None
+    out: str | None = None
+    now: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class Job:
+    """Строка таблицы jobs. `step` — шаг, к которому задание вернётся из paused/failed/dead."""
+
+    id: int
+    key: str
+    source: str
+    url: str | None
+    title: str
+    state: State
+    step: State
+    frames: str
+    every: int | None
+    subs: str
+    out: str | None
+    now: bool
+    attempt: int
+    error_code: str | None
+    error_message: str | None
+    next_try_at: str | None
+    pause_reason: str | None
+    result_dir: str | None
+    created: str
+    updated: str
+
+
+@dataclass(frozen=True, slots=True)
+class NewJob:
+    key: str
+    source: str
+    url: str | None
+    title: str
+    options: Options
+
+
+@dataclass(frozen=True, slots=True)
+class Attempt:
+    job_id: int
+    step: State
+    attempt: int
+    started: str
+    finished: str
+    ok: bool
+    code: str | None
+    message: str | None
+    output: str | None
+
+
+class Store(Protocol):
+    """Хранилище очереди. Пишет только служба (ADR 0004); каждый метод — одна короткая транзакция."""
+
+    def add(self, new: NewJob, now: str) -> tuple[Job, bool]:
+        """Новое задание в `queued` или существующее живое (не отменённое) с тем же ключом; bool — «уже было»."""
+        ...
+
+    def get(self, job_id: int) -> Job | None: ...
+
+    def recent(self, limit: int) -> list[Job]: ...
+
+    def active(self) -> list[Job]:
+        """Задания в queued, шагах и failed — кандидаты планировщика."""
+        ...
+
+    def update(self, job_id: int, expect: State, now: str, **fields: object) -> Job | None:
+        """Меняет поля, если состояние всё ещё `expect` (иначе None). Поле `state` — последним в записи."""
+        ...
+
+    def add_attempt(self, attempt: Attempt) -> None: ...
+
+    def attempts(self, job_id: int) -> list[Attempt]: ...
+
+    def queue_get(self, name: str) -> object: ...
+
+    def queue_set(self, name: str, value: object) -> None: ...
+
+    def setting(self, name: str) -> object: ...
+
+
+type Clock = Callable[[], float]
