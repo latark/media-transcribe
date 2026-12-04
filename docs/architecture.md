@@ -169,6 +169,27 @@ media-transcribe install | uninstall                  # LaunchAgent
 `wait_transcript`, `fetch`, `transcript_markdown`, `words_markdown`, `own_meetings`, `trashed_meetings`, `me`),
 `lock` (бывший `comet.py`). expert-corpus подключает пакет зависимостью из git (`[tool.uv.sources]`).
 
+Где что лежит после шага 2 (перенесено 04.12 из expert-corpus, коммит `9e3a43c`):
+
+| Было в expert-corpus | Стало |
+|---|---|
+| `add.py`: `probe`, `ProbeError`, `duration`, `has_video`, `make_audio`, `make_slides`, лимиты | `adapters/ffmpeg.py` |
+| `legacy-pipeline/slides.py` | `adapters/slide_frames.py` (запускается `make_slides` отдельным процессом) |
+| `add.py`: `youtube_meta`, `youtube_title`, `_oembed`, `_ssl`, `rutube_mirror`, `download_video`, `norm_title`, `same_length` | `adapters/ytdlp.py` |
+| `add.py`: `download_telegram` | `adapters/telegram.py` |
+| `add.py`: `sha256` | `adapters/files.py` |
+| `krisp.py` | `adapters/krisp_api.py` |
+| `sites.py` | `adapters/sites.py` (единственное место с демоном CDP, тест `tests/test_no_cdp.py`) |
+| `comet.py` | `adapters/lock.py` |
+| `tools/krisp_trash.py`, `tools/krisp_words.py`, `docs/krisp-api.md` | те же пути здесь |
+
+Все ошибки пакета — подклассы `MediaError(RuntimeError)` (`core/errors.py`): `ProbeError`, `KrispError`,
+`SiteError`; скачивание бросает `MediaError` (в expert-corpus было `AddError`). Пути expert-corpus стали
+параметрами с прежними умолчаниями: журналы Krisp — `$EXPERT_CORPUS_DATA/state/krisp/` (как `DATA_DIR`),
+замок — `$EXPERT_CORPUS_CACHE/comet.lock`, `people.yaml` — параметр `people_file` у `rutube_mirror`, путь
+`tg-read` — параметр `tg_read`. `krisp_api`, `lock` и `common` — только стандартная библиотека: их грузят
+`tools/*.py` под `python3 -I`.
+
 ## Слежение за каналами
 
 `watch add <канал>`: раз в сутки `yt-dlp --flat-playlist` по каналу, новые ролики (не в базе и не в
@@ -193,6 +214,8 @@ ubuntu, Swift — macOS. В тестах только синтетика: ни �
    кадры), `krisp.py`, `sites.py`, `comet.py`, `tools/krisp_*.py`, `docs/krisp-api.md` → сюда; expert-corpus
    импортирует из `media_transcribe.lib`. Проверка: все тесты expert-corpus зелёные, итог
    `corpus verify-file ~/projects/brokerAssistantApp/app/apps/analyzer/knowledge/*.md` тот же.
+   Часть «сюда» сделана 04.12 (ветка `extract-mechanics`, таблица в разделе «Библиотека»); переключение
+   expert-corpus на пакет — следующий шаг.
 3. Очередь, служба, сокет, CLI (параллельно с 2 — на подделках адаптеров).
 4. Приложение в строке меню (параллельно — на протоколе).
 5. Режимы кадров и «субтитры сначала» (после 2).
