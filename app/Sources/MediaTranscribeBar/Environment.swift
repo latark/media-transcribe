@@ -1,0 +1,114 @@
+import AppKit
+import Foundation
+import MediaTranscribeKit
+import UserNotifications
+
+/// Ключи настроек (UserDefaults).
+enum SettingsKey {
+  static let notificationsEnabled = "notificationsEnabled"
+  static let showIcon = "showIcon"
+}
+
+/// Уведомления Mac. Работают только из .app с идентификатором пакета (ADR 0005).
+final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
+  static var isAvailable: Bool {
+    Bundle.main.bundleIdentifier != nil && Bundle.main.bundlePath.hasSuffix(".app")
+  }
+
+  override init() {
+    super.init()
+    if Self.isAvailable { UNUserNotificationCenter.current().delegate = self }
+  }
+
+  /// Спрашиваем разрешение в момент включения уведомлений, а не при запуске.
+  func requestAuthorization() async -> Bool {
+    guard Self.isAvailable else { return false }
+    let granted = try? await UNUserNotificationCenter.current().requestAuthorization(
+      options: [.alert, .sound])
+    return granted ?? false
+  }
+
+  func post(_ content: NotificationContent) async {
+    guard Self.isAvailable,
+      UserDefaults.standard.bool(forKey: SettingsKey.notificationsEnabled)
+    else { return }
+    let center = UNUserNotificationCenter.current()
+    let settings = await center.notificationSettings()
+    guard settings.authorizationStatus == .authorized else { return }
+    let c = UNMutableNotificationContent()
+    c.title = content.title
+    c.body = content.body
+    c.interruptionLevel = content.level == .passive ? .passive : .active
+    let request = UNNotificationRequest(identifier: content.identifier, content: c, trigger: nil)
+    try? await center.add(request)
+  }
+
+  // Приложение-аксессуар всегда «на переднем плане»: без этого баннер не покажется.
+  nonisolated func userNotificationCenter(
+    _ center: UNUserNotificationCenter, willPresent notification: UNNotification
+  ) async -> UNNotificationPresentationOptions {
+    [.banner, .list]
+  }
+}
+
+/// Следит за энергией и температурой и говорит модели, какая пауза нужна.
+final class EnergyMonitor {
+  private var tokens: [any NSObjectProtocol] = []
+  private let onChange: (PauseReason?) -> Void
+
+  init(onChange: @escaping (PauseReason?) -> Void) {
+    self.onChange = onChange
+    let center = NotificationCenter.default
+    let names: [Notification.Name] = [
+      .NSProcessInfoPowerStateDidChange, ProcessInfo.thermalStateDidChangeNotification,
+    ]
+    for name in names {
+      tokens.append(
+        center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+          MainActor.assumeIsolated { self?.evaluate() }
+        })
+    }
+  }
+
+  func evaluate() {
+    let info = ProcessInfo.processInfo
+    let thermal: ThermalLevel =
+      switch info.thermalState {
+      case .nominal: .nominal
+      case .fair: .fair
+      case .serious: .serious
+      case .critical: .critical
+      @unknown default: .critical
+      }
+    onChange(desiredEnergyPause(lowPower: info.isLowPowerModeEnabled, thermal: thermal))
+  }
+}
+
+/// Всё, что живёт столько же, сколько приложение.
+final class AppEnvironment {
+  let model: AppModel
+  let notifications = NotificationService()
+  private var energy: EnergyMonitor?
+
+  init() {
+    let client = ServiceClient(socketPath: MTPaths.socket())
+    model = AppModel(client: client)
+    model.onAlert = { [notifications] alert in
+      Task { await notifications.post(notificationContent(for: alert)) }
+    }
+    model.onJobsDone = { [notifications] jobs in
+      guard let content = doneSummary(jobs) else { return }
+      Task { await notifications.post(content) }
+    }
+    model.opener = { path, target in
+      let url = URL(fileURLWithPath: path)
+      switch target {
+      case .transcript: NSWorkspace.shared.open(url)
+      case .folder: NSWorkspace.shared.activateFileViewerSelecting([url])
+      }
+    }
+    energy = EnergyMonitor { [model] reason in model.setEnergy(desired: reason) }
+    model.start()
+    energy?.evaluate()
+  }
+}
