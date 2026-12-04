@@ -3,6 +3,12 @@
 Фоновый класс: `ProcessType=Background`, `LowPriorityIO`, `Nice=10`; перезапуск только после падения или
 выхода с ошибкой: `KeepAlive={Crashed: true, SuccessfulExit: false}`. Ключи launchd чувствительны к регистру,
 неизвестные он молча игнорирует — поэтому ключи проверяет тест.
+
+Запуск — `<python> -m media_transcribe serve`, где python — тот, кем запущен `install` (`sys.executable`): при
+`uv run media-transcribe install` из папки проекта это `.venv/bin/python` проекта, в нём пакет и yt-dlp.
+Рабочая папка — корень службы. stdout и stderr — `~/Library/Logs/media-transcribe/service.log`: папку launchd
+сам не создаёт, её создаёт `install`. `MT_HOME` и `MT_OUT` пишутся в окружение службы явно — служба работает с
+теми же папками, что видел `install`.
 """
 
 import os
@@ -34,7 +40,12 @@ def plist_data(paths: Paths, python: str | None = None) -> dict[str, object]:
         "WorkingDirectory": str(paths.home),
         "StandardOutPath": str(paths.log),
         "StandardErrorPath": str(paths.log),
-        "EnvironmentVariables": {"PATH": SERVICE_PATH},
+        "EnvironmentVariables": {
+            "PATH": SERVICE_PATH,
+            "MT_HOME": str(paths.home),
+            "MT_OUT": str(paths.out_root),
+            "PYTHONUNBUFFERED": "1",  # строки журнала службы — сразу в файл
+        },
     }
 
 
@@ -45,6 +56,7 @@ def plist_bytes(paths: Paths, python: str | None = None) -> bytes:
 def install(paths: Paths) -> Path:
     """Пишет plist и загружает службу в сеанс пользователя (`launchctl bootstrap`)."""
     paths.ensure_home()
+    paths.log.parent.mkdir(parents=True, exist_ok=True)
     dest = plist_path()
     dest.parent.mkdir(parents=True, exist_ok=True)
     part = dest.with_name(dest.name + ".part")

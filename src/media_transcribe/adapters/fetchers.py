@@ -1,0 +1,281 @@
+"""Порт `Fetcher` службы: кто ведёт источник — yt-dlp, Telegram или локальный файл (docs/architecture.md, «Связь»).
+
+Выбор по источнику задания (`route`): путь (не ссылка) — локальный файл; ссылка Telegram (`t.me`) — tg-read;
+любая другая разрешённая ссылка (YouTube, Rutube, VK, GetCourse, `extra_hosts`) — yt-dlp. Готовые субтитры
+ищутся только у ссылок yt-dlp: у файла и поста Telegram их нет (`subtitles` → None, дальше Krisp).
+
+Сайты-скачиватели (`adapters/sites.py`, демон CDP) служба не зовёт никогда: это ручной запасной путь владельца
+(`media_transcribe.lib.download_via_site`), а не автоматический.
+
+- yt-dlp: сведения — `-J --skip-download`, скачивание — mp4 до 1080p (`ytdlp.VIDEO_FORMAT`) в `media.<ext>`,
+  паузы между запросами (`subtitles.SLEEP`). Гостем; отказ «нужен вход» у YouTube — один повтор с cookies профиля
+  Chrome `YouTube` (как субтитры). Программа идёт через `proc.run`: отмена задания её останавливает.
+- Telegram: tg-read качает вложение поста ещё на шаге сведений (название и длительность иначе не узнать) в
+  кэш службы `<MT_HOME>/cache/telegram/<хеш ссылки>/`; шаг скачивания переносит файл оттуда. Кэша нет (служба
+  перезапускалась с уборкой, папку удалили) — скачивает заново.
+- Файл: жёсткая ссылка (тот же диск) или копия в папку задания; ключ дубля по sha256 считает служба при `add`.
+- Скачанное проходит проверку медиа (`ffmpeg.probe`: размер, контейнер, звук, длительность) — иначе
+  `UNAVAILABLE`.
+
+Ошибки — `MTError` с кодом протокола: yt-dlp — по его выводу (`subtitles.failure`), остальное — через
+`errors.translated()` (`MediaError` → `NETWORK`/`UNAVAILABLE`/`NOT_LOGGED_IN`, `ProbeError` → `UNAVAILABLE`,
+нет места на диске → `DISK_FULL`).
+"""
+
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any, Protocol, cast
+
+from ..app.ports import JSON, Probe, StepContext
+from ..core import errors as E
+from ..core import jobkey
+from ..core.errors import MTError
+from . import ffmpeg, proc, subtitles, telegram, ytdlp
+from .errors import translated
+
+YTDLP, TELEGRAM, FILE = "yt-dlp", "telegram", "file"
+PROBE_TIMEOUT = 300.0
+FETCH_TIMEOUT = 6 * 3600.0
+_LEFTOVERS = (".part", ".ytdl", ".json", ".temp")
+
+type Run = Callable[[list[str], StepContext, float], subprocess.CompletedProcess[str]]
+type Check = Callable[[Path], dict[str, Any]]
+type TgDownload = Callable[[str, Path], tuple[Path, dict[str, Any]]]
+
+
+def route(source: str) -> str:
+    """Кто ведёт источник: `file` (путь), `telegram` (ссылка t.me) или `yt-dlp` (прочие ссылки)."""
+    if not jobkey.is_url(source):
+        return FILE
+    return TELEGRAM if jobkey.site_of(source) == "telegram" else YTDLP
+
+
+def _run_default(cmd: list[str], ctx: StepContext, timeout: float) -> subprocess.CompletedProcess[str]:
+    return proc.run(cmd, ctx, timeout=timeout)
+
+
+def _number(value: object) -> float | None:
+    return float(value) if isinstance(value, int | float) and not isinstance(value, bool) else None
+
+
+def has_video(info: dict[str, Any]) -> bool:
+    """Есть ли картинка по описанию yt-dlp: `vcodec` выбранного формата, иначе — у любого формата; неизвестно —
+    да (кадры сами проверят дорожку)."""
+    v = info.get("vcodec")
+    if isinstance(v, str):
+        return v != "none"
+    formats = info.get("formats")
+    if isinstance(formats, list):
+        codecs = [cast(dict[str, Any], f).get("vcodec") for f in cast(list[object], formats) if isinstance(f, dict)]
+        known = [c for c in codecs if isinstance(c, str)]
+        if known:
+            return any(c != "none" for c in known)
+    return True
+
+
+class Source(Protocol):
+    def probe(self, source: str, ctx: StepContext) -> Probe: ...
+
+    def fetch(self, source: str, dest_dir: Path, ctx: StepContext) -> Path: ...
+
+
+class SubtitleSource(Protocol):
+    def subtitles(self, source: str, auto: bool, ctx: StepContext) -> JSON | None: ...
+
+
+# --- yt-dlp ---
+
+
+def probe_command(url: str, cookies: bool) -> list[str]:
+    cmd = ["yt-dlp", "--ignore-config", "--no-cache-dir", "--no-playlist", "--no-warnings", "--skip-download", "-J"]
+    return [*cmd, *subtitles.SLEEP, *(subtitles.COOKIES if cookies else []), "--", url]
+
+
+def fetch_command(url: str, dest_dir: Path, cookies: bool) -> list[str]:
+    cmd = ["yt-dlp", "--ignore-config", "--no-cache-dir", "--no-playlist", "--no-progress", "--no-warnings"]
+    cmd += ["-f", ytdlp.VIDEO_FORMAT, "--merge-output-format", "mp4", *subtitles.SLEEP]
+    cmd += ["-P", str(dest_dir), "-o", "media.%(ext)s"]
+    return [*cmd, *(subtitles.COOKIES if cookies else []), "--", url]
+
+
+class YtDlpMedia:
+    """Сведения и скачивание ссылок, которые ведёт yt-dlp."""
+
+    def __init__(self, run: Run = _run_default, check: Check = ffmpeg.probe) -> None:
+        self._run = run
+        self._check = check
+
+    def _call(
+        self, url: str, build: Callable[[bool], list[str]], ctx: StepContext, timeout: float
+    ) -> subprocess.CompletedProcess[str]:
+        """Гостем; YouTube ответил «нужен вход» — один повтор с cookies профиля `YouTube`. Ошибка — `MTError`."""
+        cookies = False
+        try:
+            done = self._run(build(False), ctx, timeout)
+            if (
+                done.returncode != 0
+                and jobkey.site_of(url) == "youtube"
+                and subtitles.needs_login(done.stderr + done.stdout)
+            ):
+                cookies = True
+                done = self._run(build(True), ctx, timeout)
+        except subprocess.TimeoutExpired:
+            raise MTError(E.NETWORK, f"yt-dlp: нет итога за {timeout / 60:g} мин") from None
+        if done.returncode != 0:
+            raise subtitles.failure(done.stderr + done.stdout, cookies)
+        return done
+
+    def probe(self, source: str, ctx: StepContext) -> Probe:
+        ctx.progress(None, "Сведения о записи")
+        info = subtitles.parse_info(self._call(source, lambda c: probe_command(source, c), ctx, PROBE_TIMEOUT).stdout)
+        title = info.get("title")
+        return Probe(
+            title=title if isinstance(title, str) and title else source,
+            duration=_number(info.get("duration")),
+            has_video=has_video(info),
+        )
+
+    def fetch(self, source: str, dest_dir: Path, ctx: StepContext) -> Path:
+        ctx.progress(None, "Скачиваю")
+        self._call(source, lambda c: fetch_command(source, dest_dir, c), ctx, FETCH_TIMEOUT)
+        got = [
+            p
+            for p in dest_dir.glob("media.*")
+            if p.is_file() and not p.name.endswith(_LEFTOVERS) and ".f" not in p.stem
+        ]
+        if not got:
+            raise MTError(E.INTERNAL, "yt-dlp закончил без ошибки, но файла media.* нет")
+        media = max(got, key=lambda p: p.stat().st_size)
+        with translated():
+            self._check(media)
+        return media
+
+
+# --- Telegram ---
+
+
+class TelegramMedia:
+    """Вложение поста через tg-read; скачивание — на шаге сведений, в кэш службы."""
+
+    def __init__(
+        self, cache: Path, download: TgDownload = telegram.download_telegram, check: Check = ffmpeg.probe
+    ) -> None:
+        self.cache = cache
+        self._download = download
+        self._check = check
+
+    def _dir(self, url: str) -> Path:
+        return self.cache / hashlib.sha256(url.encode()).hexdigest()[:24]
+
+    def _get(self, url: str, ctx: StepContext) -> tuple[Path, str | None]:
+        """Файл поста из кэша или свежая загрузка в кэш; второе — название поста."""
+        d = self._dir(url)
+        saved = d / "probe.json"
+        try:
+            data = cast(dict[str, Any], json.loads(saved.read_text(encoding="utf-8")))
+        except (OSError, ValueError, TypeError):
+            data = {}  # кэша нет или он битый — качаем заново
+        media = d / str(data.get("media"))
+        if data.get("media") and media.is_file():
+            title = data.get("title")
+            return media, title if isinstance(title, str) else None
+        shutil.rmtree(d, ignore_errors=True)  # недокачанное прошлой попыткой
+        d.mkdir(parents=True)
+        ctx.progress(None, "Telegram: скачиваю пост")
+        with translated():
+            media, meta = self._download(url, d)
+        title = meta.get("title")
+        name = title if isinstance(title, str) and title else None
+        rel = str(media.relative_to(d))
+        part = saved.with_name("probe.json.part")
+        part.write_text(json.dumps({"media": rel, "title": name}, ensure_ascii=False), encoding="utf-8")
+        part.replace(saved)
+        return media, name
+
+    def probe(self, source: str, ctx: StepContext) -> Probe:
+        media, title = self._get(source, ctx)
+        with translated():
+            info = self._check(media)
+        return Probe(title=title or source, duration=_number(info.get("duration")), has_video=bool(info.get("video")))
+
+    def fetch(self, source: str, dest_dir: Path, ctx: StepContext) -> Path:
+        media, _ = self._get(source, ctx)
+        target = dest_dir / f"media{media.suffix.lower()}"
+        with translated():
+            shutil.move(media, target)
+        shutil.rmtree(self._dir(source), ignore_errors=True)
+        return target
+
+
+# --- локальный файл ---
+
+
+class LocalMedia:
+    """Файл с диска владельца: проверка ffprobe, затем жёсткая ссылка или копия в папку задания."""
+
+    def __init__(self, check: Check = ffmpeg.probe) -> None:
+        self._check = check
+
+    @staticmethod
+    def _need(source: str) -> Path:
+        path = Path(source)
+        if not path.is_file():
+            raise MTError(E.NOT_FOUND, f"нет файла {path}")
+        return path
+
+    def probe(self, source: str, ctx: StepContext) -> Probe:
+        path = self._need(source)
+        with translated():
+            info = self._check(path)
+        return Probe(title=path.stem, duration=_number(info.get("duration")), has_video=bool(info.get("video")))
+
+    def fetch(self, source: str, dest_dir: Path, ctx: StepContext) -> Path:
+        path = self._need(source)
+        target = dest_dir / f"media{path.suffix.lower() or '.bin'}"
+        ctx.progress(None, "Копирую файл")
+        with translated():
+            try:
+                os.link(path, target)  # тот же диск: мгновенно и без второй копии
+            except OSError:
+                shutil.copy2(path, target)
+        return target
+
+
+# --- составной порт ---
+
+
+class MediaFetcher:
+    """Порт `Fetcher`: источник → yt-dlp, Telegram или файл (`route`); субтитры — только у ссылок yt-dlp."""
+
+    def __init__(self, *, ytdlp: Source, telegram: Source, local: Source, subs: SubtitleSource) -> None:
+        self._by_route: dict[str, Source] = {YTDLP: ytdlp, TELEGRAM: telegram, FILE: local}
+        self._subs = subs
+
+    @classmethod
+    def default(cls, cache: Path) -> "MediaFetcher":
+        """Настоящие программы: yt-dlp, tg-read, ffprobe. Ничего не запускает, пока нет шага."""
+        return cls(
+            ytdlp=YtDlpMedia(),
+            telegram=TelegramMedia(cache / "telegram"),
+            local=LocalMedia(),
+            subs=subtitles.YtDlpSubtitles(),
+        )
+
+    def probe(self, source: str, ctx: StepContext) -> Probe:
+        with translated():
+            return self._by_route[route(source)].probe(source, ctx)
+
+    def subtitles(self, source: str, auto: bool, ctx: StepContext) -> JSON | None:
+        if route(source) != YTDLP:
+            return None
+        with translated():
+            return self._subs.subtitles(source, auto, ctx)
+
+    def fetch(self, source: str, dest_dir: Path, ctx: StepContext) -> Path:
+        with translated():
+            return self._by_route[route(source)].fetch(source, dest_dir, ctx)

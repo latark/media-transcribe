@@ -21,6 +21,7 @@ FORMATS = {"mov", "mp4", "m4a", "matroska", "webm", "mp3", "ogg", "wav", "flac",
 KRISP_CHUNK = (
     7200  # Krisp не берёт длинные записи («Recording exceeds maximum duration» на 4 ч 06 мин, 2 ч 08 мин — берёт)
 )
+AUDIO_ARGS = ("-vn", "-ac", "1", "-b:a", "64k")  # звук для Krisp: mp3 64 кбит/с, моно; его же берёт служба
 SLIDES_SCRIPT = Path(__file__).with_name("slide_frames.py")  # кадры слайдов: отдельный процесс, Pillow и numpy
 
 
@@ -115,7 +116,7 @@ def make_audio(media: Path, work: Path, total: float | None = None, log: Log = l
     if not audio.exists():
         log("звук для Krisp (mp3 64 кбит/с, моно)")
         subprocess.run(
-            ["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", str(media), "-vn", "-ac", "1", "-b:a", "64k", str(audio)],
+            ["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", str(media), *AUDIO_ARGS, str(audio)],
             check=True,
             capture_output=True,
             timeout=3 * 3600,
