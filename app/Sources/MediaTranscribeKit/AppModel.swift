@@ -1,0 +1,269 @@
+import Foundation
+import Observation
+
+public enum ConnectionState: Sendable, Equatable {
+  case connecting
+  case connected
+  /// Службы нет или связь оборвалась; клиент переподключается сам.
+  case disconnected
+  case versionMismatch(String)
+}
+
+public enum OpenTarget: String, Sendable {
+  case transcript
+  case folder
+}
+
+/// Состояние приложения: очередь, задания и действия пользователя. Своей логики очереди нет —
+/// всё, что умеет приложение, есть в CLI (docs/architecture.md, «Связь: сокет»).
+@Observable
+public final class AppModel {
+  public private(set) var connection: ConnectionState = .connecting
+  public private(set) var queue: Queue?
+  public private(set) var jobs: [Job] = []
+  public private(set) var krispSpace: KrispSpace?
+  /// Последняя ошибка действия пользователя — показывается в окне.
+  public var lastError: String?
+  /// Сообщение после успешного `add` (например, «Уже в очереди»).
+  public var lastNotice: String?
+
+  /// Уведомление службы `alert`.
+  @ObservationIgnored public var onAlert: ((Alert) -> Void)?
+  /// Пачка готовых заданий: одно сводное уведомление.
+  @ObservationIgnored public var onJobsDone: (([Job]) -> Void)?
+  /// Открыть путь на стороне клиента (`open` возвращает путь, открывает приложение).
+  @ObservationIgnored public var opener: ((String, OpenTarget) -> Void)?
+
+  @ObservationIgnored private let client: ServiceClient
+  @ObservationIgnored private let doneBatchDelay: Duration
+  @ObservationIgnored private var pump: Task<Void, Never>?
+  @ObservationIgnored private var pendingDone: [Job] = []
+  @ObservationIgnored private var flushTask: Task<Void, Never>?
+  @ObservationIgnored private var lastProbe: String?
+  /// Что мы сами поставили из-за энергии: на переподключении сверяем с очередью.
+  @ObservationIgnored private var energyApplied: PauseReason?
+  @ObservationIgnored private var energyDesired: PauseReason?
+
+  public init(client: ServiceClient, doneBatchDelay: Duration = .seconds(3)) {
+    self.client = client
+    self.doneBatchDelay = doneBatchDelay
+  }
+
+  public var iconState: IconState {
+    iconState(connected: connection == .connected, queue: queue, jobs: jobs)
+  }
+
+  private func iconState(connected: Bool, queue: Queue?, jobs: [Job]) -> IconState {
+    MediaTranscribeKit.iconState(connected: connected, queue: queue, jobs: jobs)
+  }
+
+  /// Задания для списка: отменённые не показываем.
+  public var visibleJobs: [Job] { jobs.filter { $0.state != JobState.cancelled } }
+
+  public func start() {
+    guard pump == nil else { return }
+    client.start()
+    pump = Task {
+      for await event in client.events { self.handle(event) }
+    }
+  }
+
+  public func stop() {
+    client.stop()
+    pump?.cancel()
+    pump = nil
+  }
+
+  // MARK: События
+
+  private func handle(_ event: ClientEvent) {
+    switch event {
+    case .connected:
+      connection = .connected
+      Task { await self.bootstrap() }
+    case .disconnected:
+      if connection != .disconnected {
+        connection = .disconnected
+      }
+      energyApplied = nil
+    case .versionMismatch(let message):
+      connection = .versionMismatch(message)
+    case .server(let event):
+      handle(server: event)
+    }
+  }
+
+  private func handle(server event: ServerEvent) {
+    switch event {
+    case .jobUpdated(let job): upsert(job)
+    case .queueUpdated(let queue): apply(queue: queue)
+    case .alert(let alert): onAlert?(alert)
+    case .unknown: break
+    }
+  }
+
+  /// После `hello`: подписка, затем снимок. Подписка первой — между снимком и событиями нет дыры.
+  private func bootstrap() async {
+    do {
+      try await client.request("subscribe")
+      let status: StatusResult = try await client.request("status").decoded()
+      apply(queue: status.queue)
+      apply(snapshot: status.jobs)
+      await refreshKrispSpace()
+    } catch {
+      report(error)
+    }
+  }
+
+  private func apply(queue: Queue) {
+    let probeChanged = queue.krisp.lastProbe != lastProbe
+    lastProbe = queue.krisp.lastProbe
+    self.queue = queue
+    syncEnergy()
+    if probeChanged && connection == .connected {
+      Task { await self.refreshKrispSpace() }
+    }
+  }
+
+  private func apply(snapshot: [Job]) {
+    let old = Dictionary(uniqueKeysWithValues: jobs.map { ($0.id, $0) })
+    for job in snapshot { noteDone(old: old[job.id], new: job) }
+    jobs = Array(snapshot.sorted { $0.id > $1.id }.prefix(50))
+  }
+
+  private func upsert(_ job: Job) {
+    let old = jobs.first { $0.id == job.id }
+    noteDone(old: old, new: job)
+    if let index = jobs.firstIndex(where: { $0.id == job.id }) {
+      jobs[index] = job
+    } else {
+      jobs.append(job)
+      jobs.sort { $0.id > $1.id }
+      if jobs.count > 50 { jobs.removeLast(jobs.count - 50) }
+    }
+  }
+
+  /// Задание стало `done` на наших глазах — в пачку для сводного уведомления.
+  private func noteDone(old: Job?, new: Job) {
+    guard let old, old.state != JobState.done, new.state == JobState.done else { return }
+    pendingDone.append(new)
+    flushTask?.cancel()
+    flushTask = Task { [doneBatchDelay] in
+      try? await Task.sleep(for: doneBatchDelay)
+      if Task.isCancelled { return }
+      self.flushDone()
+    }
+  }
+
+  private func flushDone() {
+    let batch = pendingDone
+    pendingDone = []
+    if !batch.isEmpty { onJobsDone?(batch) }
+  }
+
+  private func report(_ error: any Error) {
+    if let e = error as? ServiceError {
+      lastError = e.message
+    } else if let e = error as? ClientError, e == .timeout {
+      lastError = "Служба не ответила вовремя"
+    } else if error is ClientError {
+      lastError = "Нет связи со службой"
+    } else {
+      lastError = "Не удалось выполнить действие: \(error.localizedDescription)"
+    }
+  }
+
+  // MARK: Действия пользователя
+
+  /// Добавить ссылку или файл. `every` — шаг в секундах для режима `interval`.
+  public func add(target: String, frames: FramesMode, every: Int? = nil) async -> Bool {
+    let trimmed = target.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return false }
+    var args: JSONValue = ["target": .string(trimmed), "frames": .string(frames.rawValue)]
+    if frames == .interval, let every, case .object(var o) = args {
+      o["every"] = .int(every)
+      args = .object(o)
+    }
+    do {
+      let result: AddResult = try await client.request("add", args).decoded()
+      lastError = nil
+      lastNotice = result.existing ? "Уже в очереди: \(result.job.title)" : nil
+      upsert(result.job)
+      return true
+    } catch {
+      report(error)
+      return false
+    }
+  }
+
+  private func simple(_ op: String, _ args: JSONValue) async {
+    do {
+      try await client.request(op, args)
+      lastError = nil
+    } catch {
+      report(error)
+    }
+  }
+
+  public func pauseQueue() async { await simple("pause", ["reason": .string("user")]) }
+
+  /// Кнопка «Продолжить» у очереди: без `reason` служба снимает все причины (ручное решение).
+  public func resumeQueue() async { await simple("resume", [:]) }
+
+  public func pause(job: Job) async { await simple("pause", ["job": .int(job.id)]) }
+  public func resume(job: Job) async { await simple("resume", ["job": .int(job.id)]) }
+  public func retry(job: Job) async { await simple("retry", ["job": .int(job.id)]) }
+
+  /// Отмена: файлы шагов удаляются (пользователя об этом предупреждает окно до вызова).
+  public func cancel(job: Job) async {
+    await simple("cancel", ["job": .int(job.id), "delete_files": .bool(true)])
+  }
+
+  public func open(job: Job, _ target: OpenTarget) async {
+    do {
+      let what = target == .transcript ? "transcript" : "folder"
+      let result: OpenResult = try await client.request(
+        "open", ["job": .int(job.id), "what": .string(what)]
+      ).decoded()
+      lastError = nil
+      opener?(result.path, target)
+    } catch {
+      report(error)
+    }
+  }
+
+  public func refreshKrispSpace() async {
+    if let space: KrispSpace = try? await client.request("krisp_space").decoded() {
+      krispSpace = space
+    }
+  }
+
+  // MARK: Энергия
+
+  /// Приложение сообщило, какая энергетическая пауза нужна сейчас (`desiredEnergyPause`).
+  public func setEnergy(desired: PauseReason?) {
+    energyDesired = desired
+    syncEnergy()
+  }
+
+  private func syncEnergy() {
+    guard connection == .connected else { return }
+    // Источник правды — очередь: если служба перезапускалась, наша причина могла пропасть.
+    if let queue {
+      energyApplied =
+        queue.pauseReasons.contains(PauseReason.thermal.rawValue)
+        ? .thermal : (queue.pauseReasons.contains(PauseReason.power.rawValue) ? .power : nil)
+    }
+    let actions = energyActions(applied: energyApplied, desired: energyDesired)
+    guard !actions.isEmpty else { return }
+    energyApplied = energyDesired
+    Task {
+      for action in actions {
+        switch action {
+        case .pause(let r): await self.simple("pause", ["reason": .string(r.rawValue)])
+        case .resume(let r): await self.simple("resume", ["reason": .string(r.rawValue)])
+        }
+      }
+    }
+  }
+}
