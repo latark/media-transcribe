@@ -115,7 +115,19 @@ queued → probing → subtitles → fetching → audio → frames → uploading
   `--cookies-from-browser "chrome:YouTube"` (профиль `YouTube`). Первый раз
   macOS спросит доступ к «Chrome Safe Storage» — «Разрешать всегда».
 - Паузы: `--sleep-requests 1 --sleep-interval 5 --max-sleep-interval 10`, загрузки по одной.
-- «Субтитры сначала»: `--skip-download --write-subs --sub-langs "ru.*,en.*" --dump-json` одним заходом.
+- «Субтитры сначала» (`adapters/subtitles.py`, класс `YtDlpSubtitles` — порт `Fetcher.subtitles`): один заход
+  `--skip-download --write-subs [--write-auto-subs] --sub-langs "ru.*,en.*" --sub-format "vtt/json3"
+  --dump-json --no-simulate` (без `--no-simulate` `--dump-json` не даёт записать файлы). `--write-auto-subs` — только
+  при `--subs auto`: иначе yt-dlp зря качает лишнюю дорожку и лишний раз ходит в сеть.
+- Дорожка (`core/subtitles.py`, `pick_track`): ручные ru → ручные en → (только `subs=auto`) авто ru → авто en;
+  `subs=off` — не искать. У авто-субтитров YouTube в списке есть машинные переводы (`ru` у английского ролика):
+  если есть `*-orig`, берутся только они. Авто-VTT YouTube «нарастает» — повторы убираются (`dedupe_rolling`).
+  Файл не скачался при том, что дорожка в списке, — как «субтитров нет» (дальше Krisp).
+- Вход (`fetch_with_login_fallback`): сначала гостем; только отказ с «Sign in to confirm», «Private video»,
+  «members-only», «Join this channel» (при ненулевом коде выхода) — один повторный заход с
+  `--cookies-from-browser "chrome:YouTube"`. Cookies всё равно не помогли или профиль не открылся —
+  `NOT_LOGGED_IN` (пауза очереди); закрытый ролик при входе — `UNAVAILABLE`; 429, 5xx, обрыв — `NETWORK`.
+  Браузер не открывается, CDP и мост не используются.
 
 ## Кадры
 
@@ -125,11 +137,24 @@ queued → probing → subtitles → fetching → audio → frames → uploading
 |---|---|
 | `slides` | `-skip_frame nokey` + `select='gt(scene,0.3)'`, затем перцептивный хеш (dHash, расстояние ≤ 6) против дублей |
 | `screen` | запись экрана: порог сцены 0,1 и не реже кадра в 30 с, тот же dHash |
-| `interval` | кадр каждые N с (`--every 10`) |
+| `interval` | кадр каждые N с (`--every 10`), без отбора дублей |
 | `describe` | `slides` + текст с кадров (OCR через Apple Vision, `ocrmac`) в `slides/_ocr.txt` |
 | `none` | без кадров |
 
-Имя кадра — `slide_<ЧЧММСС>.jpg` (время кадра), как в expert-corpus.
+Имя кадра — `slide_<ЧЧММСС>.jpg` (время кадра), как в expert-corpus. Две секунды совпали — второй кадр получает
+следующую свободную секунду.
+
+Правила — `core/frames.py` (режим → `Plan`, фильтр ffmpeg, dHash), запуск — `adapters/frames.py` (`FfmpegFrames`,
+порт `Frames`). Уточнения:
+
+- Первый кадр берётся всегда (у него нет предыдущего, оценка сцены нулевая). Время кадра — из `showinfo`.
+- dHash — 9×8 пикселей яркости, 64 бита; кадр сравнивается с последним *оставленным*, а не с предыдущим:
+  медленно меняющийся экран набирает расстояние и даёт новый кадр, слайд на 5 минут — один.
+- `screen` не использует `-skip_frame nokey` (у записи экрана ключевые кадры редки) и ищет сцену на 2 кадрах в
+  секунду; «не реже раза в 30 с» работает вместе с dHash: кадр, похожий на оставленный, отбрасывается.
+- `describe` без `ocrmac` — `BAD_REQUEST` до запуска ffmpeg («только macOS», `ocrmac` — зависимость только для
+  darwin). Формат `_ocr.txt` — как у старого `make_slides`: `--- <кадр> [ЧЧ:ММ:СС] ---` и текст.
+- ffmpeg идёт в своей группе процессов; отмена — по схеме из «Нагрузки».
 
 ## Нагрузка
 
