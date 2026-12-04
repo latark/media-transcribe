@@ -10,6 +10,10 @@
 - Ошибка шага: временная → `failed` и повтор через `core.retry.delay`, после потолка — `dead`; системная → шаг
   остаётся, вся очередь на паузе с причиной — кодом ошибки — и событие `alert`; постоянная → сразу `dead`.
 - Вся работа с базой и событиями — в потоке цикла asyncio; сами шаги — в потоках (`asyncio.to_thread`).
+- Запись длиннее предела Krisp режется на куски (`core/chunks.py`, план — `audio.json`); каждый кусок — своя
+  встреча (`krisp.json`, список `meetings`), слова кусков склеиваются со сдвигом времени (docs/architecture.md,
+  «Krisp: куски»). Шаги Krisp идут по кускам и записывают итог каждого куска сразу: повтор после сбоя на втором
+  куске первый не трогает.
 """
 
 import asyncio
@@ -29,8 +33,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
 
+from ..core import chunks, jobkey, krisp_space, krisp_tree, quality, retry, transcript
 from ..core import errors as E
-from ..core import jobkey, krisp_space, krisp_tree, quality, retry, transcript
 from ..core.errors import MTError
 from ..core.states import FINAL, WORKING, State, next_state, transition
 from .paths import Paths
@@ -135,6 +139,7 @@ class Service:
         clock: Callable[[], float] = time.time,
         rand: Callable[[], float] = random.random,
         policy: RetryPolicy | None = None,
+        krisp_chunk: float = chunks.KRISP_CHUNK,
     ) -> None:
         self.store = store
         self.ports = ports
@@ -142,6 +147,7 @@ class Service:
         self._clock = clock
         self._rand = rand
         self._policy = policy or RetryPolicy()
+        self._krisp_chunk = krisp_chunk  # предел куска для Krisp, с; тесты ставят секунды
         self._running: dict[int, _Run] = {}
         self._delete_after: set[int] = set()
         self._listeners: list[Listener] = []
@@ -642,6 +648,26 @@ class Service:
             part = d / "audio.mp3.part"
             self.ports.audio.extract(_need_media(d), part, run)
             part.replace(d / "audio.mp3")
+        if (d / "audio.json").is_file():
+            return
+        # План кусков и конец речи — из тишины в звуке (core/chunks.py); короткая запись — один кусок, сам audio.mp3.
+        found = self.ports.audio.silences(d / "audio.mp3", run)
+        pieces = chunks.pieces(found.duration, found.spans, self._krisp_chunk)
+        if len(pieces) == 1:
+            pieces[0]["file"] = "audio.mp3"
+        for i, p in enumerate(pieces if len(pieces) > 1 else []):
+            if p["silent"]:
+                continue  # кусок без речи в Krisp не уходит: расшифровка пустой записи не появится
+            name = f"audio_{p['n']}.mp3"
+            if not (d / name).is_file():
+                run.progress(i / len(pieces), f"Режу звук: кусок {p['n']} из {len(pieces)}")
+                part = d / f"{name}.part"
+                self.ports.audio.cut(d / "audio.mp3", p["start"], p["end"], part, run)
+                part.replace(d / name)
+            p["file"] = name
+        speech = chunks.speech_end(found.spans, 0.0, found.duration)
+        _write_json(d / "audio.json", {"duration": found.duration, "speech_end": speech,
+                                       "limit": self._krisp_chunk, "pieces": pieces})  # fmt: skip
 
     def _frames(self, job: Job, d: Path, run: _Run) -> None:
         if not (d / "slides").is_dir():
@@ -650,27 +676,60 @@ class Service:
             tmp.replace(d / "slides")
 
     def _uploading(self, job: Job, d: Path, run: _Run) -> None:
-        if not (d / "krisp.json").is_file():
-            name = f"mt: {job.key} ({job.created[:10]})"
-            mid = self.ports.transcriber.upload(d / "audio.mp3", name, run)
-            _write_json(d / "krisp.json", {"meeting_id": mid, "trashed": False})
+        pieces = _pieces(d)
+        live = [p for p in pieces if p.get("file")]
+        meetings = _meetings(d)
+        done = {int(m["n"]) for m in meetings}
+        for i, p in enumerate(live):
+            n = int(p["n"])
+            if n in done:
+                continue  # кусок уже загружен: его встреча в krisp.json
+            name = chunks.meeting_name(job.key, job.created[:10], n, len(pieces))
+            mid = self.ports.transcriber.upload(d / str(p["file"]), name, _PieceCtx(run, i, len(live), S.UPLOADING))
+            meetings.append({"n": n, "start": p["start"], "meeting_id": mid, "trashed": False})
+            _write_meetings(d, len(pieces), meetings)  # сразу: сбой на следующем куске этот не повторит
+        if not meetings:
+            raise MTError(E.INTERNAL, "в записи нет кусков с речью — загружать в Krisp нечего")
 
     def _transcribing(self, job: Job, d: Path, run: _Run) -> None:
         # Своего файла нет: ожидание идемпотентно, готовая встреча возвращается сразу.
-        self.ports.transcriber.wait(_meeting(d), run)
+        meetings = _meetings(d)
+        for i, m in enumerate(meetings):
+            self.ports.transcriber.wait(str(m["meeting_id"]), _PieceCtx(run, i, len(meetings), S.TRANSCRIBING))
 
     def _words(self, job: Job, d: Path, run: _Run) -> None:
-        if not (d / "words.json").is_file():
-            _write_json(d / "words.json", {**self.ports.transcriber.words(_meeting(d), run), "engine": "krisp"})
+        if (d / "words.json").is_file():
+            return
+        meetings = _meetings(d)
+        total = len(_pieces(d))
+        parts: list[tuple[int, float, JSON]] = []
+        for i, m in enumerate(meetings):
+            n = int(m["n"])
+            cache = d / f"words_{n}.json"  # слова куска: повтор после сбоя на следующем не читает их заново
+            if cache.is_file():
+                data = _read_json(cache)
+            else:
+                ctx = _PieceCtx(run, i, len(meetings), S.WORDS)
+                data = self.ports.transcriber.words(str(m["meeting_id"]), ctx)
+                if total > 1:
+                    _write_json(cache, data)
+            parts.append((n, float(m.get("start") or 0.0), data))
+        _write_json(d / "words.json", chunks.merge(parts, total))
 
     def _verifying(self, job: Job, d: Path, run: _Run) -> None:
         # Проверка качества (core/quality.py) — до уборки: в корзину Krisp встреча уходит только после неё.
         words = _read_json(d / "words.json")
         if not (d / "quality.json").is_file():
+            # Длительность и конец речи — из audio.json (ffprobe и silencedetect звука); его нет (субтитры, старое
+            # задание) — длительность из сведений о записи, конец речи — конец звука.
+            plan = _read_json(d / "audio.json") if (d / "audio.json").is_file() else {}
             meta = _read_json(d / "meta.json") if (d / "meta.json").is_file() else {}
-            audio = meta.get("duration")
-            seconds = float(audio) if isinstance(audio, (int, float)) and not isinstance(audio, bool) else None
-            _write_json(d / "quality.json", quality.check(words, seconds))
+            seconds = _num(plan.get("duration")) or _num(meta.get("duration"))
+            pieces = [
+                quality.Piece(float(p["start"]), float(p["end"]), float(p["speech_end"]))
+                for p in cast(list[JSON], plan.get("pieces") or [])
+            ]
+            _write_json(d / "quality.json", quality.check(words, seconds, _num(plan.get("speech_end")), pieces))
         if not (d / "transcript.md").is_file():
             _write_text(d / "transcript.md", transcript.markdown(words))
 
@@ -678,13 +737,16 @@ class Service:
         return _Outcome(S.CLEANING, result_dir=str(self._clean(job, d, run)))
 
     def _clean(self, job: Job, d: Path, run: _Run) -> Path:
-        krisp = d / "krisp.json"
-        if krisp.is_file():
-            data = _read_json(krisp)
-            if not data.get("trashed"):
-                _need_quality(d)  # страж: без пройденной проверки встречу не трогаем
-                self.ports.cleaner.trash(str(data["meeting_id"]), run)
-                _write_json(krisp, {**data, "trashed": True})
+        if (d / "krisp.json").is_file():
+            meetings = _meetings(d)
+            total = len(_pieces(d))
+            for i, m in enumerate(meetings):
+                if m.get("trashed"):
+                    continue
+                _need_quality(d)  # страж: без пройденной проверки встречи не трогаем
+                self.ports.cleaner.trash(str(m["meeting_id"]), _PieceCtx(run, i, len(meetings), S.CLEANING))
+                m["trashed"] = True
+                _write_meetings(d, total, meetings)  # каждая встреча — сразу: повтор не зовёт корзину заново
         out = Path(job.out) if job.out else self.paths.out_root / jobkey.result_folder_name(job.created[:10], job.title)
         out.mkdir(parents=True, exist_ok=True)
         for name in ("words.json", "transcript.md", "meta.json", "quality.json"):
@@ -693,7 +755,7 @@ class Service:
         if (d / "slides").is_dir():
             shutil.copytree(d / "slides", out / "slides", dirs_exist_ok=True)
         # Медиа больше не нужно: качество проверено, результат скопирован (решение 29.11).
-        for f in [*d.glob("media.*"), d / "audio.mp3"]:
+        for f in [*d.glob("media.*"), d / "audio.mp3", *d.glob("audio_*.mp3")]:
             if f.is_file():
                 f.unlink()
         return out
@@ -817,5 +879,47 @@ def _need_media(d: Path) -> Path:
     return m
 
 
-def _meeting(d: Path) -> str:
-    return str(_read_json(d / "krisp.json")["meeting_id"])
+def _num(v: object) -> float | None:
+    return float(v) if isinstance(v, int | float) and not isinstance(v, bool) else None
+
+
+def _pieces(d: Path) -> list[JSON]:
+    """Куски из `audio.json`; его нет (задание прошло шаг звука до кусков) — один кусок, весь `audio.mp3`."""
+    if not (d / "audio.json").is_file():
+        return [{"n": 1, "start": 0.0, "file": "audio.mp3"}]
+    return cast(list[JSON], _read_json(d / "audio.json")["pieces"])
+
+
+def _meetings(d: Path) -> list[JSON]:
+    """Встречи кусков из `krisp.json` (`n`, `start`, `meeting_id`, `trashed`). Старый вид — одна встреча
+    `{"meeting_id", "trashed"}` — читается как кусок 1."""
+    if not (d / "krisp.json").is_file():
+        return []
+    data = _read_json(d / "krisp.json")
+    if "meetings" not in data:
+        return [{"n": 1, "start": 0.0, "meeting_id": data["meeting_id"], "trashed": bool(data.get("trashed"))}]
+    return cast(list[JSON], data["meetings"])
+
+
+def _write_meetings(d: Path, pieces: int, meetings: list[JSON]) -> None:
+    _write_json(d / "krisp.json", {"pieces": pieces, "meetings": meetings})
+
+
+@dataclass(slots=True)
+class _PieceCtx:
+    """Ход шага по кускам: доля шага = (готовые куски + доля текущего) / всего; в подписи — номер куска."""
+
+    run: _Run
+    index: int
+    total: int
+    step: State
+
+    def progress(self, fraction: float | None, label: str | None = None) -> None:
+        if self.total <= 1:
+            self.run.progress(fraction, label)
+            return
+        share = (self.index + (fraction or 0.0)) / self.total
+        self.run.progress(share, f"{label or LABELS[self.step]}: кусок {self.index + 1} из {self.total}")
+
+    def cancelled(self) -> bool:
+        return self.run.cancelled()

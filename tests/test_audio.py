@@ -19,6 +19,16 @@ def test_command_same_args_as_make_audio() -> None:
     assert cmd[-3:] == ["-f", "mp3", "/j/audio.mp3.part"]  # во временный .part: формат по имени не угадать
 
 
+def test_cut_and_silence_commands() -> None:
+    """Кусок — без перекодирования (`-c copy`) и в mp3 явно (пишется во временный .part); паузы — silencedetect."""
+    cmd = audio.cut_command(Path("/j/audio.mp3"), 3.5, 7.1, Path("/j/audio_2.mp3.part"))
+    assert cmd[cmd.index("-c") + 1] == "copy"
+    assert cmd[cmd.index("-ss") + 1] == "3.500" and cmd[cmd.index("-t") + 1] == "3.600"
+    assert cmd[-3:] == ["-f", "mp3", "/j/audio_2.mp3.part"]
+    sil = audio.silence_command(Path("/j/audio.mp3"))
+    assert sil[sil.index("-af") + 1] == f"silencedetect=noise={audio.NOISE}:d={audio.MIN_PAUSE}"
+
+
 def fake_ffmpeg(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: str) -> None:
     d = tmp_path / "bin"
     d.mkdir()

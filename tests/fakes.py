@@ -3,15 +3,18 @@
 import threading
 import time
 from collections import Counter, defaultdict
+from collections.abc import Callable
 from pathlib import Path
 
-from media_transcribe.app.ports import JSON, KrispOps, Ports, Probe, StepContext
+from media_transcribe.app.ports import JSON, KrispOps, Ports, Probe, Silences, StepContext
 
 RESOURCE = {
     "probe": "net",
     "subtitles": "net",
     "fetch": "net",
     "audio": "ffmpeg",
+    "silences": "ffmpeg",
+    "cut": "ffmpeg",
     "frames": "ffmpeg",
     "upload": "krisp",
     "wait": "krisp",
@@ -25,11 +28,11 @@ def synthetic_words(engine: str = "krisp") -> JSON:
         "engine": engine,
         "language": "ru",
         "duration": 3.0,
-        "speakers": {"0": "Спикер 1"},
+        "speakers": {"1": "Спикер 1"},
         "words": [
-            {"w": "раз", "s": 0.0, "e": 0.5, "sp": "0"},
-            {"w": "два", "s": 1.0, "e": 1.5, "sp": "0"},
-            {"w": "три", "s": 2.0, "e": 2.5, "sp": "0"},
+            {"w": "раз", "s": 0.0, "e": 0.5, "sp": "1"},
+            {"w": "два", "s": 1.0, "e": 1.5, "sp": "1"},
+            {"w": "три", "s": 2.0, "e": 2.5, "sp": "1"},
         ],
     }
 
@@ -46,15 +49,22 @@ class Fakes:
         sleep: float = 0.0,
         words: JSON | None = None,
         krisp: KrispOps | None = None,
+        audio_seconds: float = 3.0,
+        silences: tuple[tuple[float, float], ...] = (),
+        words_for: Callable[[str], JSON] | None = None,
     ) -> None:
         self.subs = subs
         self.words = words  # ответ Transcriber.words; нет — synthetic_words()
         self.krisp = krisp
+        self.audio_seconds = audio_seconds  # длительность звука и тишина в нём — ответ Audio.silences
+        self.silences = silences
+        self.words_for = words_for  # слова по id встречи (куски); нет — self.words
+        self.cuts: list[tuple[float, float]] = []
         self.has_video = has_video
         self.title = title
         self.sleep = sleep
         self.calls: Counter[str] = Counter()
-        self.fail: defaultdict[str, list[BaseException]] = defaultdict(list)
+        self.fail: defaultdict[str, list[BaseException | None]] = defaultdict(list)  # None — этот вызов без сбоя
         self.uploaded: list[str] = []
         self.trashed: list[str] = []
         self._lock = threading.Lock()
@@ -121,6 +131,17 @@ class FakeAudio:
         dest.write_bytes(b"synthetic audio")
         self.f.hit("audio")
 
+    def silences(self, audio: Path, ctx: StepContext) -> Silences:
+        assert audio.is_file()
+        self.f.hit("silences")
+        return Silences(self.f.audio_seconds, self.f.silences)
+
+    def cut(self, audio: Path, start: float, end: float, dest: Path, ctx: StepContext) -> None:
+        assert audio.is_file()
+        self.f.hit("cut")
+        dest.write_bytes(f"synthetic piece {start}-{end}".encode())
+        self.f.cuts.append((start, end))
+
 
 class FakeFrames:
     def __init__(self, f: Fakes) -> None:
@@ -138,6 +159,7 @@ class FakeTranscriber:
 
     def upload(self, audio: Path, name: str, ctx: StepContext) -> str:
         assert audio.is_file()
+        ctx.progress(1.0, "Загружаю в Krisp")
         self.f.hit("upload")
         mid = f"meeting-{len(self.f.uploaded) + 1}"
         self.f.uploaded.append(name)
@@ -148,6 +170,8 @@ class FakeTranscriber:
 
     def words(self, meeting_id: str, ctx: StepContext) -> JSON:
         self.f.hit("words")
+        if self.f.words_for is not None:
+            return self.f.words_for(meeting_id)
         return self.f.words if self.f.words is not None else synthetic_words()
 
 
