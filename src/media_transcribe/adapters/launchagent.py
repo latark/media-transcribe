@@ -68,4 +68,4 @@ def _domain() -> str:
 
 
 def _launchctl(*args: str, check: bool) -> None:
-    subprocess.run(["/bin/launchctl", *args], check=check, capture_output=True, text=True)  # noqa: S603
+    subprocess.run(["/bin/launchctl", *args], check=check, capture_output=True, text=True)
