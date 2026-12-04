@@ -20,7 +20,7 @@
 | `retry` | `{"job": id}` | `{}` |
 | `open` | `{"job": id, "what": "transcript\|folder"}` | `{"path": "..."}` (открывает клиент) |
 | `speakers` | `{"job": id, "names": {"0": "Имя"}}` | `{}` |
-| `krisp_space` | `{}` | `{"used_bytes", "limit_bytes"?, "meetings"}` |
+| `krisp_space` | `{}` | `{"used_bytes": int, "meetings": int, "limit_bytes"?: int}` (п. 12) |
 | `youtube_login` | `{}` | `{"logged_in": bool, "profile": "YouTube"}` |
 | `subscribe` | `{}` | `{}` — дальше идут события |
 
@@ -40,7 +40,8 @@ Job   = {"id": int, "key": "youtube:abc", "title": str, "url": str|null, "state"
          "step_label": str, "frames": str, "attempt": int, "error": {"code","message"}|null,
          "created": ISO, "updated": ISO, "out_dir": str|null, "step": str, "now": bool}
 Queue = {"paused": bool, "pause_reasons": [str], "running": int, "queued": int,
-         "krisp": {"ok": bool, "last_probe": ISO|null}, "youtube": {"logged_in": bool|null}}
+         "krisp": {"ok": bool, "last_probe": ISO|null, "error"?: {"code","message"}, "space"?: {…},
+                   "space_error"?: {"code","message"}, "skipped"?: str}, "youtube": {"logged_in": bool|null}}
 ```
 
 `state` — из `docs/architecture.md` («Задание»). `step_progress` известен для загрузки и ffmpeg, иначе `null`
@@ -86,3 +87,12 @@ Queue = {"paused": bool, "pause_reasons": [str], "running": int, "queued": int,
 10. **`youtube.logged_in: null`** — вход ещё не проверяли; строка состояния пишет «не проверен». `krisp_space`
     приложение запрашивает после `status` и при каждом изменении `krisp.last_probe`.
 11. **Даты** (`created`, `updated`, `last_probe`) — ISO 8601, доли секунды допустимы.
+12. **`krisp_space`.** `used_bytes` — сумма `storage_size` всех встреч аккаунта, `meetings` — их число,
+    `limit_bytes` — настройка службы `krisp_limit_bytes` (по умолчанию 10 ГБ). Свободно — `limit_bytes −
+    used_bytes`; меньше 15 % — служба сама шлёт `alert warning` с кодом `KRISP_NO_SPACE` после пробы. Служба без
+    адаптера Krisp отвечает `UNSUPPORTED`; ответ моста не той формы — `SHAPE`, моста нет — `NO_BRIDGE` (ошибкой
+    ответа, очередь этот запрос на паузу не ставит).
+13. **Проба Krisp** раз в сутки (тестовая встреча — настройка `krisp_probe_meeting`). Итог — в `queue.krisp`:
+    `ok`, `last_probe`, при сбое `error`, при удаче `space`. Системная ошибка пробы (`SHAPE`, `NOT_LOGGED_IN`,
+    `NO_BRIDGE`) ставит очередь на паузу с этим кодом в `pause_reasons` и шлёт `alert critical`; удачная проба
+    снимает только эти три причины. Без настройки проба не идёт: `krisp.skipped`, `last_probe: null`.

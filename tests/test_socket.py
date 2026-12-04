@@ -57,11 +57,13 @@ class Conn:
 
 
 @asynccontextmanager
-async def running(root: Path, *, workers: bool = False) -> AsyncGenerator[tuple[Paths, Service]]:
+async def running(
+    root: Path, *, workers: bool = False, fakes: Fakes | None = None
+) -> AsyncGenerator[tuple[Paths, Service]]:
     paths = Paths(home=root / "home", out_root=root / "out")
     paths.ensure_home()
     store = SQLiteStore(paths.db)
-    service = Service(store, Fakes().ports, paths)
+    service = Service(store, (fakes or Fakes()).ports, paths)
     server = Server(service, paths)
     await server.start()
     stop = asyncio.Event()
@@ -148,6 +150,26 @@ def test_protocol_errors(short_root: Path) -> None:
             assert (await c.request("pause", {}))["ok"]
             assert (await c.request("status"))["result"]["queue"]["pause_reasons"] == ["user"]
             assert (await c.request("resume", {}))["ok"]
+
+    asyncio.run(go())
+
+
+class _Space:
+    def probe(self, meeting_id: str) -> Msg:
+        return {"ok": True}
+
+    def space(self, limit_bytes: int | None) -> Msg:
+        return {"used_bytes": 123, "meetings": 1, "limit_bytes": limit_bytes}
+
+
+def test_krisp_space(short_root: Path) -> None:
+    async def go() -> None:
+        async with running(short_root, fakes=Fakes(krisp=_Space())) as (paths, _):
+            c = await connect(paths)
+            await c.request("hello", {"v": 1})
+            res = await c.request("krisp_space")
+            assert res["ok"]
+            assert res["result"] == {"used_bytes": 123, "meetings": 1, "limit_bytes": 10 * 1000**3}
 
     asyncio.run(go())
 

@@ -1,0 +1,112 @@
+"""Клиент «Моста» (browser-bridge, `~/projects/other/browser-bridge`): операции `krisp.tree` и `krisp.trash`.
+
+ADR 0003: браузер — только через мост, без демона CDP. Мост — расширение в обычном Chrome владельца и хост
+native messaging; хост слушает unix-сокет `<BRIDGE_DIR>/<браузер>.sock` (по умолчанию
+`~/.local/state/browser-bridge/chrome.sock`). Протокол — тот же, что у `client/bridge.py` моста: строка JSON
+`{"id", "op", "args", "timeoutMs"}` → строка `{"id", "ok", "result" | "error", "code"?}`. Свой код вместо
+импорта `client/bridge.py`: мост — отдельный репозиторий, а пакет ставится зависимостью из git.
+
+Ошибки — `MTError` с кодом протокола (`core.retry.bridge_code`): нет сокета или хоста — `NO_BRIDGE`, нет входа в
+Krisp — `NOT_LOGGED_IN`, ответ не той формы — `SHAPE` (все три — системные: служба ставит очередь на паузу и
+шлёт уведомление), нет встречи — `UNAVAILABLE`, отказ моста трогать встречу — `NOT_ALLOWED`, сбой HTTP и нет
+ответа — `NETWORK`, прочее — `INTERNAL`.
+
+Браузер — `BRIDGE_BROWSER` или `chrome` (основной браузер владельца с 04.12.2026; Comet выведен из работы).
+"""
+
+import json
+import os
+import socket
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any, cast
+
+from ..core import errors as E
+from ..core import retry
+from ..core.errors import MTError
+
+type JSON = dict[str, Any]
+type Transport = Callable[[str, JSON, float], object]
+
+DEFAULT_TIMEOUT = 180.0
+READ_LIMIT = 64 << 20  # дерево встречи ~40 КБ на 5 мин записи; 64 МБ — с большим запасом на 10 ч
+
+
+def socket_dir() -> Path:
+    return Path(os.environ.get("BRIDGE_DIR") or Path.home() / ".local" / "state" / "browser-bridge")
+
+
+def browser() -> str:
+    return os.environ.get("BRIDGE_BROWSER") or "chrome"
+
+
+def socket_call(op: str, args: JSON, timeout: float, *, sock_path: Path | None = None) -> object:
+    """Один запрос к хосту моста по unix-сокету; ответ `result` или `MTError`."""
+    path = sock_path or socket_dir() / f"{browser()}.sock"
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(timeout + 5)
+    try:
+        try:
+            s.connect(str(path))
+        except OSError as exc:
+            raise MTError(
+                E.NO_BRIDGE, f"мост не запущен ({path.name}): расширение «Мост» не загружено или Chrome закрыт"
+            ) from exc
+        req = {"id": 1, "op": op, "args": args, "timeoutMs": int(timeout * 1000)}
+        s.sendall((json.dumps(req, ensure_ascii=False) + "\n").encode())
+        buf = bytearray()
+        while b"\n" not in buf:
+            chunk = s.recv(1 << 20)
+            if not chunk:
+                raise MTError(E.NETWORK, f"мост закрыл соединение без ответа на {op}")
+            buf += chunk
+            if len(buf) > READ_LIMIT:
+                raise MTError(E.SHAPE, f"ответ моста на {op} длиннее {READ_LIMIT} байт")
+    except TimeoutError as exc:
+        raise MTError(E.NETWORK, f"мост: нет ответа на {op} за {timeout:.0f} с") from exc
+    except MTError:
+        raise
+    except OSError as exc:
+        raise MTError(E.NETWORK, f"мост: обрыв связи на {op} ({exc.__class__.__name__})") from exc
+    finally:
+        s.close()
+    try:
+        res = json.loads(buf[: buf.index(b"\n")])
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise MTError(E.SHAPE, f"мост: ответ на {op} — не JSON") from exc
+    if not isinstance(res, dict):
+        raise MTError(E.SHAPE, f"мост: ответ на {op} — не объект")
+    r = cast(JSON, res)
+    if r.get("ok") is True:
+        return r.get("result")
+    code = r.get("code")
+    message = str(r.get("error") or "ошибка")[:300]
+    raise MTError(retry.bridge_code(code if isinstance(code, str) else None), f"мост {op}: {message}")
+
+
+class Bridge:
+    """Операции Krisp через мост. `transport` подменяют тесты (подделка моста)."""
+
+    def __init__(self, transport: Transport | None = None, timeout: float = DEFAULT_TIMEOUT) -> None:
+        self._transport: Transport = transport or socket_call
+        self._timeout = timeout
+
+    def call(self, op: str, args: JSON) -> object:
+        return self._transport(op, args, self._timeout)
+
+    def krisp_tree(self, meeting_id: str) -> JSON:
+        """Ответ `krisp.tree` — объект (форму внутри проверяет `core.krisp_tree`)."""
+        res = self.call("krisp.tree", {"id": meeting_id})
+        if not isinstance(res, dict):
+            raise MTError(E.SHAPE, "мост krisp.tree: ответ — не объект")
+        return cast(JSON, res)
+
+    def krisp_trash(self, meeting_id: str, name: str) -> JSON:
+        """В корзину Krisp (не навсегда): `{trashed, already, hard_delete_at}` или `{gone: true}`."""
+        res = self.call("krisp.trash", {"id": meeting_id, "name": name})
+        if not isinstance(res, dict):
+            raise MTError(E.SHAPE, "мост krisp.trash: ответ — не объект")
+        r = cast(JSON, res)
+        if r.get("gone") is True or r.get("trashed") is True:
+            return r
+        raise MTError(E.SHAPE, "мост krisp.trash: в ответе нет trashed или gone")
