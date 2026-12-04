@@ -1,0 +1,290 @@
+import Foundation
+import Network
+
+/// Пауза перед повторным подключением: растёт вдвое до потолка.
+public nonisolated struct Backoff: Sendable, Equatable {
+  public var initial: Double
+  public var maximum: Double
+
+  public init(initial: Double = 0.5, maximum: Double = 30) {
+    self.initial = initial
+    self.maximum = maximum
+  }
+
+  /// `attempt` считается с нуля: первая неудача — `initial`.
+  public func delay(attempt: Int) -> Double {
+    min(maximum, initial * pow(2, Double(min(max(attempt, 0), 30))))
+  }
+}
+
+public nonisolated enum ClientError: Error, Equatable {
+  case notConnected
+  case disconnected
+  case timeout
+  case noSocket
+  case connectionFailed(String)
+}
+
+public nonisolated enum ClientEvent: Sendable, Equatable {
+  /// Соединение есть, `hello` принят.
+  case connected(serverVersion: String)
+  /// Соединения нет (служба не запущена или оборвалась); клиент сам переподключится.
+  case disconnected
+  /// Служба закрыла соединение с `VERSION`: версии протокола несовместимы.
+  case versionMismatch(String)
+  case server(ServerEvent)
+}
+
+/// Одно соединение по unix-сокету. Строки NDJSON режем сами: Network.framework потока не делит.
+final class Connection {
+  private let nw: NWConnection
+  private var buffer = Data()
+  private var readyContinuation: CheckedContinuation<Void, any Error>?
+  private var closeWaiters: [CheckedContinuation<Void, Never>] = []
+  private(set) var isClosed = false
+  var onLine: ((Data) -> Void)?
+
+  /// Строка без перевода строки не может быть длиннее: защита от мусора вместо протокола.
+  static let maxLine = 16 * 1024 * 1024
+
+  init(path: String) {
+    nw = NWConnection(to: .unix(path: path), using: .tcp)
+  }
+
+  func connect() async throws {
+    try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, any Error>) in
+      readyContinuation = cont
+      nw.stateUpdateHandler = { [weak self] state in
+        MainActor.assumeIsolated { self?.handle(state) }
+      }
+      nw.start(queue: .main)
+    }
+  }
+
+  private func handle(_ state: NWConnection.State) {
+    switch state {
+    case .ready:
+      readyContinuation?.resume()
+      readyContinuation = nil
+      receive()
+    case .waiting(let error), .failed(let error):
+      // Без сокета NWConnection не падает, а «ждёт путь»: для нас это отказ.
+      fail(ClientError.connectionFailed(String(describing: error)))
+    case .cancelled:
+      fail(ClientError.disconnected)
+    default:
+      break
+    }
+  }
+
+  private func fail(_ error: ClientError) {
+    if let cont = readyContinuation {
+      readyContinuation = nil
+      cont.resume(throwing: error)
+    }
+    close()
+  }
+
+  private func receive() {
+    nw.receive(minimumIncompleteLength: 1, maximumLength: 65536) {
+      [weak self] data, _, isComplete, error in
+      MainActor.assumeIsolated {
+        guard let self, !self.isClosed else { return }
+        if let data { self.append(data) }
+        if error != nil || isComplete {
+          self.close()
+        } else {
+          self.receive()
+        }
+      }
+    }
+  }
+
+  private func append(_ data: Data) {
+    buffer.append(data)
+    while let index = buffer.firstIndex(of: 0x0A) {
+      let line = Data(buffer[buffer.startIndex..<index])
+      buffer.removeSubrange(buffer.startIndex...index)
+      if !line.isEmpty { onLine?(line) }
+      if isClosed { return }
+    }
+    if buffer.count > Self.maxLine { close() }
+  }
+
+  func send(_ line: Data) {
+    guard !isClosed else { return }
+    nw.send(
+      content: line + Data([0x0A]),
+      completion: .contentProcessed { [weak self] error in
+        if error != nil { MainActor.assumeIsolated { self?.close() } }
+      })
+  }
+
+  func close() {
+    guard !isClosed else { return }
+    isClosed = true
+    nw.stateUpdateHandler = nil
+    nw.cancel()
+    if let cont = readyContinuation {
+      readyContinuation = nil
+      cont.resume(throwing: ClientError.disconnected)
+    }
+    let waiters = closeWaiters
+    closeWaiters = []
+    for w in waiters { w.resume() }
+  }
+
+  func waitClosed() async {
+    if isClosed { return }
+    await withCheckedContinuation { closeWaiters.append($0) }
+  }
+}
+
+/// Клиент службы: одно постоянное соединение, запрос-ответ по `id`, события, переподключение.
+public final class ServiceClient {
+  /// События клиента и службы по порядку прихода.
+  public let events: AsyncStream<ClientEvent>
+  private let continuation: AsyncStream<ClientEvent>.Continuation
+  private let socketPath: String
+  private let clientName: String
+  private let backoff: Backoff
+  private let requestTimeout: Duration
+
+  private var runTask: Task<Void, Never>?
+  private var connection: Connection?
+  private var handshaken = false
+  private var nextID = 1
+  private var attempt = 0
+  private var pending: [Int: CheckedContinuation<Response, any Error>] = [:]
+  private var timeouts: [Int: Task<Void, Never>] = [:]
+
+  public init(
+    socketPath: String, clientName: String = "bar", backoff: Backoff = Backoff(),
+    requestTimeout: Duration = .seconds(10)
+  ) {
+    self.socketPath = socketPath
+    self.clientName = clientName
+    self.backoff = backoff
+    self.requestTimeout = requestTimeout
+    (events, continuation) = AsyncStream.makeStream()
+  }
+
+  public var isConnected: Bool { handshaken }
+
+  public func start() {
+    guard runTask == nil else { return }
+    runTask = Task { await self.loop() }
+  }
+
+  public func stop() {
+    runTask?.cancel()
+    runTask = nil
+    connection?.close()
+    continuation.finish()
+  }
+
+  private func loop() async {
+    while !Task.isCancelled {
+      await runOnce()
+      if Task.isCancelled { break }
+      continuation.yield(.disconnected)
+      let seconds = backoff.delay(attempt: attempt)
+      attempt += 1
+      try? await Task.sleep(for: .seconds(seconds))
+    }
+  }
+
+  /// Одно соединение от подключения до обрыва.
+  private func runOnce() async {
+    guard FileManager.default.fileExists(atPath: socketPath) else { return }
+    let conn = Connection(path: socketPath)
+    connection = conn
+    defer {
+      handshaken = false
+      connection = nil
+      conn.close()
+      failAllPending(ClientError.disconnected)
+    }
+    do { try await conn.connect() } catch { return }
+    conn.onLine = { [weak self] line in self?.handle(line: line) }
+    let hello = Task {
+      do {
+        let result = try await self.rawRequest(
+          conn, "hello", ["v": .int(1), "client": .string(self.clientName)])
+        self.handshaken = true
+        self.attempt = 0
+        let server = result?["server"]?.stringValue ?? ""
+        self.continuation.yield(.connected(serverVersion: server))
+      } catch let error as ServiceError {
+        if error.code == "VERSION" {
+          self.continuation.yield(.versionMismatch(error.message))
+        }
+        conn.close()
+      } catch {
+        conn.close()
+      }
+    }
+    await conn.waitClosed()
+    hello.cancel()
+  }
+
+  private func handle(line: Data) {
+    guard let incoming = try? decodeLine(line) else { return }
+    switch incoming {
+    case .event(let event):
+      continuation.yield(.server(event))
+    case .response(let response):
+      timeouts.removeValue(forKey: response.id)?.cancel()
+      pending.removeValue(forKey: response.id)?.resume(returning: response)
+    }
+  }
+
+  private func failAllPending(_ error: ClientError) {
+    let all = pending
+    pending = [:]
+    for t in timeouts.values { t.cancel() }
+    timeouts = [:]
+    for cont in all.values { cont.resume(throwing: error) }
+  }
+
+  private func rawRequest(_ conn: Connection, _ op: String, _ args: JSONValue) async throws
+    -> JSONValue?
+  {
+    let id = nextID
+    nextID += 1
+    let data = try encodeRequest(id: id, op: op, args: args)
+    let response = try await withCheckedThrowingContinuation {
+      (cont: CheckedContinuation<Response, any Error>) in
+      pending[id] = cont
+      timeouts[id] = Task { [requestTimeout] in
+        try? await Task.sleep(for: requestTimeout)
+        if Task.isCancelled { return }
+        self.timeouts[id] = nil
+        self.pending.removeValue(forKey: id)?.resume(throwing: ClientError.timeout)
+      }
+      conn.send(data)
+    }
+    if response.ok { return response.result }
+    throw response.error ?? ServiceError(code: "INTERNAL", message: "ответ без описания ошибки")
+  }
+
+  /// Запрос службе. Бросает `ServiceError` (ответ `ok:false`), `ClientError` (нет связи, таймаут).
+  @discardableResult
+  public func request(_ op: String, _ args: JSONValue = .object([:])) async throws -> JSONValue {
+    guard handshaken, let conn = connection else { throw ClientError.notConnected }
+    return try await rawRequest(conn, op, args) ?? .object([:])
+  }
+}
+
+extension JSONValue {
+  nonisolated fileprivate var objectValue: [String: JSONValue] {
+    if case .object(let o) = self { return o }
+    return [:]
+  }
+}
+
+extension JSONValue: ExpressibleByDictionaryLiteral {
+  public nonisolated init(dictionaryLiteral elements: (String, JSONValue)...) {
+    self = .object(Dictionary(uniqueKeysWithValues: elements))
+  }
+}
