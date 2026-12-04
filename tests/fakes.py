@@ -153,3 +153,17 @@ class FakeCleaner:
     def trash(self, meeting_id: str, ctx: StepContext) -> None:
         self.f.hit("trash")
         self.f.trashed.append(meeting_id)
+
+
+class QuietCtx:
+    """Контекст шага без службы: ход шага запоминается, отмена — по флагу."""
+
+    def __init__(self, *, cancelled: bool = False) -> None:
+        self.stop = cancelled
+        self.labels: list[str | None] = []
+
+    def progress(self, fraction: float | None, label: str | None = None) -> None:
+        self.labels.append(label)
+
+    def cancelled(self) -> bool:
+        return self.stop
