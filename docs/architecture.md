@@ -30,21 +30,27 @@ src/media_transcribe/
   core/       чистые функции: состояния задания, разбор ответов Krisp и дерева слов, проверка качества,
               выбор кадров, нормализация ссылки и ключ дубля, разбор субтитров (VTT/json3) в слова.
               Не импортирует subprocess, socket, urllib, sqlite3 (import-linter).
-  app/        служба: очередь, планировщик шагов, повторы, пауза, ежедневная проба Krisp, слежение за каналами.
+  app/        служба (`service.py`): очередь, планировщик шагов, повторы, пауза, ежедневная проба Krisp, слежение
+              за каналами; порты (`ports.py`), пути (`paths.py`).
   adapters/   ytdlp, ffmpeg, krisp_api (официальный), bridge (мост: krisp.tree, krisp.trash), sites (ручной
-              запасной путь через сайты-скачиватели), store (SQLite), files, socket-сервер.
+              запасной путь через сайты-скачиватели), store (SQLite), socket_server и socket_client,
+              launchagent (plist службы).
   lib.py      публичный API для expert-corpus (раздел «Библиотека»).
   cli.py      команда `media-transcribe`.
 app/          SwiftPM-пакет MediaTranscribeBar (строка меню).
 ```
 
-Каждый адаптер описан `typing.Protocol` в `adapters/ports.py`, у каждого есть подделка в `tests/fakes.py`.
+Каждый адаптер описан `typing.Protocol` в `app/ports.py`, у каждого есть подделка в `tests/fakes.py`. Порты
+лежат в `app`, а не в `adapters`: их потребляет служба, а `app` не может импортировать `adapters` (контракт слоёв).
+Собирает службу из настоящих адаптеров `cli.py` (`serve`).
 Границы проверяет import-linter: `core` ← `app` ← `adapters`/`cli`/`lib`.
 
 ## Задание
 
-Ключ дубля — `площадка:id` (`youtube:dQw4w9WgXcQ`, `file:<sha256>`), `UNIQUE` в базе. Повторная ссылка
-возвращает существующее задание.
+Ключ дубля — `площадка:id` (`youtube:dQw4w9WgXcQ`, `rutube:<id>`, `telegram:<канал>/<пост>`, `vk:<id>`,
+`file:<sha256>`; прочие разрешённые площадки — `url:<нормализованная ссылка>`), уникален в базе среди неотменённых
+заданий. Повторная ссылка возвращает существующее задание; отменённое не мешает поставить ссылку заново. Площадки —
+белый список `core/jobkey.py` плюс настройка `extra_hosts`; остальное — `NOT_ALLOWED`.
 
 Состояния (таблица переходов — `core/states.py`, тест: всё достижимо, из `done`/`cancelled` выхода нет):
 
@@ -52,22 +58,32 @@ app/          SwiftPM-пакет MediaTranscribeBar (строка меню).
 queued → probing → subtitles → fetching → audio → frames → uploading → transcribing → words → verifying
        → cleaning → done
 любое рабочее → paused | failed(attempt) → (повтор того же шага) | dead
-любое → cancelled
+любое, кроме done → cancelled
 ```
+
+`paused`, `failed` и `dead` помнят свой шаг (поле `step`); `resume` и `retry` возвращают задание в начало этого
+шага, а не в начало очереди.
 
 - `subtitles`: есть ручные субтитры нужного языка → берём их, шаги `uploading…words` пропускаются. Авто-
   субтитры YouTube — только с флагом `--subs auto` (качество ниже Krisp).
 - `frames` пропускается в режиме `none` и для аудио.
 - Каждый шаг идемпотентен: результат — файл в папке задания, запись атомарная (временный файл → `rename`);
   шаг с готовым файлом пропускается. Смена состояния — последняя запись транзакции.
-- После падения службы всё `running` возвращается в начало своего шага.
-- Повторы: `min(cap, base·2^n)` с разбросом, потолок 5 попыток → `dead` с выводом всех попыток.
-- Системные ошибки — без повтора: **пауза всей очереди** + уведомление:
+- В базе у рабочего задания — шаг, который оно делает или сделает следующим; что выполняется сейчас, знает
+  только память службы. Поэтому после падения задание просто начинает свой шаг заново, а незаконченные
+  временные файлы (`*.part`) убираются при старте.
+- Повторы: `min(cap, base·2^n)` с разбросом, потолок 5 попыток → `dead` с выводом всех попыток (таблица
+  `attempts`). Временные ошибки: `NETWORK` (сеть, 429, 5xx), `INTERNAL` и неизвестные коды.
+- Постоянные ошибки — сразу `dead`, без повторов: `UNAVAILABLE` (запись удалена или закрыта), `QUALITY` (не
+  прошла проверку), `BAD_REQUEST`, `NOT_ALLOWED`, `NOT_FOUND`.
+- Системные ошибки — без повтора: **пауза всей очереди** (причина паузы — код ошибки) + `alert critical`:
   `SHAPE` (ответ Krisp/моста не той формы), `NOT_LOGGED_IN` (мост, YouTube), `KRISP_NO_SPACE` (403 на `/import`),
-  `DISK_FULL`, `NO_BRIDGE`.
+  `DISK_FULL` (и любой `ENOSPC`), `NO_BRIDGE`. Шаг не засчитывается: после `resume` задание продолжит его.
 
 Папка задания: `~/Library/Application Support/media-transcribe/jobs/<id>/` —
-`meta.json`, `media.*`, `audio.mp3`, `subs.*`, `words.json`, `transcript.md`, `slides/`, `quality.json`, `*.log`.
+`meta.json` (сведения), `subs.json` (итог поиска субтитров, и когда их нет), `media.*`, `audio.mp3`,
+`krisp.json` (id встречи, в корзине ли), `words.json`, `transcript.md`, `slides/`, `quality.json`, `*.log`.
+После проверки качества уборка копирует результат и удаляет `media.*` и `audio.mp3`.
 Готовый результат копируется в `~/Documents/media-transcribe/<ГГГГ-ММ-ДД>_<название>/` (или в папку, которую
 передал вызывающий через библиотеку).
 
@@ -118,14 +134,19 @@ queued → probing → subtitles → fetching → audio → frames → uploading
 ## Нагрузка
 
 LaunchAgent `com.latark.media-transcribe`: `ProcessType=Background`, `LowPriorityIO`, `Nice=10`,
-`KeepAlive={Crashed:true, SuccessfulExit:false}`. Одно тяжёлое действие за раз (загрузка — 1, ffmpeg — 1).
+`KeepAlive={Crashed:true, SuccessfulExit:false}`. Одно тяжёлое действие за раз на ресурс: сеть (сведения,
+субтитры, скачивание) — 1, ffmpeg (звук, кадры) — 1, Krisp (загрузка, ожидание, слова, корзина) — 1; проверка
+качества — отдельно. Задание с `--now` идёт первым в очереди (QoS без Background для него — пока нет).
 ffmpeg — в своей группе процессов; отмена: `q` → ждать 5 с → `SIGTERM` группе → `SIGKILL`.
 Режим энергосбережения и `thermalState ≥ fair` — приложение шлёт `pause {reason:"power"}`, обратно — `resume`.
 Поллинга нет: статус Krisp — с нарастающим шагом 30 с → 5 мин.
 
 ## Связь: сокет
 
-`~/Library/Application Support/media-transcribe/mt.sock` (папка 0700, сокет 0600). Протокол — NDJSON,
+`~/Library/Application Support/media-transcribe/mt.sock` (папка 0700, сокет 0600; путь не длиннее 103 байт —
+`sun_path` в macOS 104 байта с нулём). `MT_HOME` переопределяет корень службы, `MT_OUT` — папку готовых
+результатов (тесты, вторая копия рядом с рабочей). Служба не запущена — CLI пишет, как её запустить, код 3.
+Протокол — NDJSON,
 `docs/reference/protocol.md`. У приложения своей логики нет: всё, что оно умеет, есть в CLI.
 
 ## CLI

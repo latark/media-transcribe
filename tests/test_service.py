@@ -1,0 +1,352 @@
+"""Служба на подделках: путь до done, пропуски, повторы, системная ошибка, падение между шагами, ресурсы."""
+
+import asyncio
+from collections import Counter
+from pathlib import Path
+
+import pytest
+from fakes import Fakes, synthetic_words
+
+from media_transcribe.adapters.store import SQLiteStore
+from media_transcribe.app.paths import Paths
+from media_transcribe.app.ports import JSON, Job, Options
+from media_transcribe.app.service import RetryPolicy, Service
+from media_transcribe.core import errors as E
+from media_transcribe.core.errors import MTError
+from media_transcribe.core.states import STEPS, State
+
+S = State
+URL = "https://www.youtube.com/watch?v=AbCdEfGhI_-"
+FAST = RetryPolicy(base=0.001, cap=0.002)
+
+
+class Env:
+    def __init__(self, root: Path, fakes: Fakes | None = None, store: SQLiteStore | None = None) -> None:
+        self.paths = Paths(home=root / "home", out_root=root / "out")
+        self.fakes = fakes or Fakes()
+        self.store = store or SQLiteStore(self.paths.db)
+        self.service = Service(self.store, self.fakes.ports, self.paths, policy=FAST)
+        self.events: list[tuple[str, JSON]] = []
+        self.service.subscribe(lambda e, d: self.events.append((e, d)))
+
+    def add(self, target: str = URL, **opts: object) -> Job:
+        job, _ = asyncio.run(self.service.add(target, Options(**opts)))  # pyright: ignore[reportArgumentType]
+        return job
+
+    def drain(self, max_steps: int | None = None) -> int:
+        return asyncio.run(self.service.drain(max_steps))
+
+    def job(self, job_id: int) -> Job:
+        job = self.store.get(job_id)
+        assert job is not None
+        return job
+
+    def alerts(self) -> list[JSON]:
+        return [d for e, d in self.events if e == "alert"]
+
+
+ALL_CALLS = Counter({n: 1 for n in ("probe", "subtitles", "fetch", "audio", "frames", "upload", "wait", "words")})
+ALL_CALLS["trash"] = 1
+
+
+def test_full_path_to_done(tmp_path: Path) -> None:
+    env = Env(tmp_path)
+    job = env.add()
+    assert job.state is S.QUEUED
+    assert env.drain() == len(STEPS)
+    done = env.job(job.id)
+    assert done.state is S.DONE
+    assert done.title == "Синтетическая лекция"
+    assert env.fakes.calls == ALL_CALLS
+    assert env.fakes.uploaded == [f"mt: youtube:AbCdEfGhI_- ({done.created[:10]})"]
+    assert env.fakes.trashed == ["meeting-1"]
+    # Результат скопирован, медиа удалено после проверки.
+    assert done.result_dir
+    out = Path(done.result_dir)
+    assert out.parent == env.paths.out_root
+    assert (out / "words.json").is_file()
+    assert (out / "slides" / "slide_000010.jpg").is_file()
+    d = env.paths.job_dir(job.id)
+    assert not list(d.glob("media.*"))
+    assert not (d / "audio.mp3").exists()
+    assert not list(d.glob("*.part"))
+    states = [d["state"] for e, d in env.events if e == "job.updated"]
+    assert states[-1] == "done"
+    assert "fetching" in states
+    # Ход скачивания дошёл до клиента.
+    assert any(d.get("step_progress") == 0.5 for e, d in env.events if e == "job.updated")
+    assert all(a.ok for a in env.store.attempts(job.id))
+
+
+def test_subtitles_skip_krisp_and_frames_none(tmp_path: Path) -> None:
+    env = Env(tmp_path, Fakes(subs=synthetic_words("subtitles")))
+    job = env.add(frames="none")
+    env.drain()
+    assert env.job(job.id).state is S.DONE
+    assert env.fakes.calls == Counter({"probe": 1, "subtitles": 1})
+
+
+def test_audio_only_skips_frames(tmp_path: Path) -> None:
+    env = Env(tmp_path, Fakes(has_video=False))
+    job = env.add(subs="off")
+    env.drain()
+    assert env.job(job.id).state is S.DONE
+    assert env.fakes.calls["frames"] == 0
+    assert env.fakes.calls["subtitles"] == 0
+
+
+def test_duplicate_returns_existing(tmp_path: Path) -> None:
+    env = Env(tmp_path)
+    a = env.add()
+    b, existing = asyncio.run(env.service.add("https://youtu.be/AbCdEfGhI_-", Options()))
+    assert existing
+    assert b.id == a.id
+
+
+def test_not_allowed_and_bad_options(tmp_path: Path) -> None:
+    env = Env(tmp_path)
+    with pytest.raises(MTError) as e:
+        env.add("https://example.org/v/1")
+    assert e.value.code == E.NOT_ALLOWED
+    with pytest.raises(MTError):
+        env.add(frames="bogus")
+    with pytest.raises(MTError):
+        env.add(every=5)  # every только для interval
+    assert env.add(frames="interval").every == 10
+
+
+def test_file_target_keyed_by_sha(tmp_path: Path) -> None:
+    env = Env(tmp_path)
+    f = tmp_path / "rec.mp3"
+    f.write_bytes(b"synthetic")
+    job = env.add(str(f))
+    assert job.key.startswith("file:")
+    assert len(job.key) == len("file:") + 64
+    assert job.url is None
+    assert env.add(str(f)).id == job.id
+    with pytest.raises(MTError) as e:
+        env.add("relative.mp3")
+    assert e.value.code == E.BAD_REQUEST
+
+
+def test_transient_error_retries_then_succeeds(tmp_path: Path) -> None:
+    env = Env(tmp_path)
+    env.fakes.fail["fetch"] = [MTError(E.NETWORK, "503"), OSError("сброс соединения")]
+    job = env.add()
+    env.drain()
+    assert env.job(job.id).state is S.DONE
+    assert env.fakes.calls["fetch"] == 3
+    fetch = [a for a in env.store.attempts(job.id) if a.step is S.FETCHING]
+    assert [(a.attempt, a.ok, a.code) for a in fetch] == [
+        (1, False, "NETWORK"),
+        (2, False, "INTERNAL"),
+        (3, True, None),
+    ]
+    assert fetch[1].output and "OSError" in fetch[1].output
+
+
+def test_ceiling_goes_dead_with_all_attempts(tmp_path: Path) -> None:
+    env = Env(tmp_path)
+    env.fakes.fail["upload"] = [MTError(E.NETWORK, f"сбой {i}") for i in range(10)]
+    job = env.add()
+    env.drain()
+    dead = env.job(job.id)
+    assert dead.state is S.DEAD
+    assert dead.step is S.UPLOADING
+    assert dead.attempt == 5
+    assert env.fakes.calls["upload"] == 5
+    msgs = [a.message for a in env.store.attempts(job.id) if a.step is S.UPLOADING]
+    assert msgs == [f"сбой {i}" for i in range(5)]
+    assert env.alerts()[-1]["level"] == "warning"
+    # retry: снова тот же шаг, остальное не повторяется.
+    env.fakes.fail["upload"].clear()
+    env.service.retry(job.id)
+    env.drain()
+    assert env.job(job.id).state is S.DONE
+    assert env.fakes.calls["fetch"] == 1
+
+
+def test_permanent_error_dead_at_once(tmp_path: Path) -> None:
+    env = Env(tmp_path)
+    env.fakes.fail["probe"] = [MTError(E.UNAVAILABLE, "ролик удалён")]
+    job = env.add()
+    env.drain()
+    assert env.job(job.id).state is S.DEAD
+    assert env.fakes.calls["probe"] == 1
+
+
+def test_system_error_pauses_queue_and_alerts(tmp_path: Path) -> None:
+    env = Env(tmp_path)
+    env.fakes.fail["words"] = [MTError(E.SHAPE, "дерево слов не той формы")]
+    job = env.add()
+    other = env.add("https://youtu.be/ZZZZZZZZZZZ")
+    env.drain()
+    stuck = env.job(job.id)
+    assert stuck.state is S.WORDS  # шаг не засчитан и не провален
+    assert stuck.error_code == E.SHAPE
+    assert stuck.attempt == 0
+    q = env.service.queue_view()
+    assert q["paused"] is True
+    assert q["pause_reasons"] == ["SHAPE"]
+    [alert] = env.alerts()
+    assert (alert["level"], alert["code"], alert["job"]) == ("critical", "SHAPE", job.id)
+    assert env.job(other.id).state is not S.DONE  # очередь стоит целиком
+    # Снять только чужую причину — пауза остаётся; без причины — снимает все.
+    env.service.pause(None, "power")
+    env.service.resume(None, "power")
+    assert env.service.queue_view()["pause_reasons"] == ["SHAPE"]
+    env.service.resume(None)
+    env.drain()
+    assert env.job(job.id).state is S.DONE
+    assert env.job(job.id).error_code is None
+    assert env.job(other.id).state is S.DONE
+
+
+def test_disk_full_is_system(tmp_path: Path) -> None:
+    env = Env(tmp_path)
+    env.fakes.fail["audio"] = [OSError(28, "No space left on device")]
+    env.add()
+    env.drain()
+    assert env.service.queue_view()["pause_reasons"] == ["DISK_FULL"]
+
+
+def test_queue_pause_reasons(tmp_path: Path) -> None:
+    env = Env(tmp_path)
+    job = env.add()
+    env.service.pause(None)  # без причины — user
+    env.service.pause(None, "thermal")
+    assert env.service.queue_view()["pause_reasons"] == ["thermal", "user"]
+    assert env.drain() == 0
+    env.service.resume(None, "user")
+    assert env.drain() == 0
+    env.service.resume(None, "thermal")
+    env.drain()
+    assert env.job(job.id).state is S.DONE
+    with pytest.raises(MTError):
+        env.service.pause(None, "nonsense")
+
+
+def test_job_pause_resume_cancel(tmp_path: Path) -> None:
+    env = Env(tmp_path)
+    a = env.add()
+    b = env.add("https://youtu.be/ZZZZZZZZZZZ")
+    env.drain(max_steps=2)  # a: probing, subtitles
+    assert env.job(a.id).state is S.FETCHING
+    env.service.pause(a.id)
+    assert env.job(a.id).state is S.PAUSED
+    asyncio.run(env.service.cancel(b.id, delete_files=True))
+    env.drain()
+    assert env.job(a.id).state is S.PAUSED
+    assert env.job(b.id).state is S.CANCELLED
+    assert not env.paths.job_dir(b.id).exists()
+    env.service.resume(a.id)
+    assert env.job(a.id).state is S.FETCHING
+    env.drain()
+    assert env.job(a.id).state is S.DONE
+    with pytest.raises(MTError):
+        asyncio.run(env.service.cancel(a.id, delete_files=False))  # готовое не отменить
+    # Отменённую ссылку можно поставить снова — новым заданием.
+    again, existing = asyncio.run(env.service.add("https://youtu.be/ZZZZZZZZZZZ", Options()))
+    assert not existing
+    assert again.id != b.id
+
+
+def test_now_goes_first(tmp_path: Path) -> None:
+    env = Env(tmp_path)
+    first = env.add()
+    urgent = env.add("https://youtu.be/ZZZZZZZZZZZ", now=True)
+    env.drain(max_steps=1)
+    assert env.job(urgent.id).state is S.SUBTITLES
+    assert env.job(first.id).state is S.QUEUED
+
+
+class Crash(BaseException):
+    """Процесс убит: исключение не ловится службой."""
+
+
+class CrashingStore(SQLiteStore):
+    """Падает на n-м успешном переходе шага: файл шага уже записан, переход в базу — нет."""
+
+    def __init__(self, path: Path, crash_at: int) -> None:
+        super().__init__(path)
+        self.crash_at = crash_at
+        self.seen = 0
+
+    def update(self, job_id: int, expect: State, now: str, **fields: object) -> Job | None:
+        if expect in STEPS and fields.get("state") not in (None, S.FAILED, S.DEAD):
+            self.seen += 1
+            if self.seen == self.crash_at:
+                raise Crash
+        return super().update(job_id, expect, now, **fields)
+
+
+@pytest.mark.parametrize("crash_at", range(1, len(STEPS) + 1))
+def test_crash_between_steps_resumes_without_redoing(tmp_path: Path, crash_at: int) -> None:
+    first = Env(tmp_path, store=CrashingStore(Paths(tmp_path / "home", tmp_path / "out").db, crash_at))
+    job = first.add()
+    with pytest.raises(Crash):
+        first.drain()
+    crashed_step = STEPS[crash_at - 1]
+    assert first.job(job.id).state is crashed_step
+    first.store.close()
+
+    second = Env(tmp_path)  # новая служба поверх той же базы и папок
+    second.drain()
+    assert second.job(job.id).state is S.DONE
+    total = first.fakes.calls + second.fakes.calls
+    expected = ALL_CALLS.copy()
+    if crashed_step is S.TRANSCRIBING:
+        expected["wait"] = 2  # у ожидания нет файла: оно идемпотентно и повторяется
+    assert total == expected
+
+
+def test_crash_inside_step_cleans_part_files(tmp_path: Path) -> None:
+    first = Env(tmp_path)
+    first.fakes.fail["fetch"] = [Crash()]
+    job = first.add()
+    with pytest.raises(Crash):
+        first.drain()
+    assert (first.paths.job_dir(job.id) / "media.part" / "media.mp4").is_file()
+    first.store.close()
+    second = Env(tmp_path)
+    second.service.recover()
+    assert not (second.paths.job_dir(job.id) / "media.part").exists()
+    second.drain()
+    assert second.job(job.id).state is S.DONE
+    assert second.fakes.calls["fetch"] == 1
+
+
+def test_workers_run_one_heavy_step_per_resource(tmp_path: Path) -> None:
+    env = Env(tmp_path, Fakes(sleep=0.01))
+    ids = [env.add(f"https://youtu.be/{c * 11}").id for c in "ABCD"]
+
+    async def go() -> None:
+        stop = asyncio.Event()
+        task = asyncio.create_task(env.service.run(stop))
+        for _ in range(1000):
+            if all(env.job(i).state is S.DONE for i in ids):
+                break
+            await asyncio.sleep(0.01)
+        stop.set()
+        await task
+
+    asyncio.run(go())
+    assert all(env.job(i).state is S.DONE for i in ids)
+    assert max(env.fakes.max_active.values()) == 1
+    # Ресурсы разные — работали одновременно хотя бы иногда (иначе это был бы один поток).
+    assert set(env.fakes.max_active) == {"net", "ffmpeg", "krisp"}
+
+
+def test_speakers_and_open(tmp_path: Path) -> None:
+    env = Env(tmp_path)
+    job = env.add()
+    env.drain()
+    env.service.speakers(job.id, {"0": "Лектор"})
+    done = env.job(job.id)
+    assert done.result_dir
+    words = (Path(done.result_dir) / "words.json").read_text(encoding="utf-8")
+    assert "Лектор" in words
+    assert env.service.open_path(job.id, "folder") == done.result_dir
+    with pytest.raises(MTError) as e:
+        env.service.open_path(job.id, "transcript")  # transcript.md появится с шагом 6
+    assert e.value.code == E.NOT_FOUND
