@@ -87,6 +87,18 @@ class Cleaner(Protocol):
         ...
 
 
+class KrispOps(Protocol):
+    """Krisp вне заданий: ежедневная проба моста и место в хранилище."""
+
+    def probe(self, meeting_id: str) -> JSON:
+        """`krisp.tree` тестовой встречи; форма ответа не та — `MTError(SHAPE)` (или код моста)."""
+        ...
+
+    def space(self, limit_bytes: int | None) -> JSON:
+        """`{"used_bytes", "limit_bytes"?, "meetings"}` — сумма размеров встреч аккаунта."""
+        ...
+
+
 @dataclass(frozen=True, slots=True)
 class Ports:
     fetcher: Fetcher
@@ -94,6 +106,7 @@ class Ports:
     frames: Frames
     transcriber: Transcriber
     cleaner: Cleaner
+    krisp: KrispOps | None = None  # нет — `krisp_space` отвечает UNSUPPORTED, проба не идёт
 
 
 @dataclass(frozen=True, slots=True)

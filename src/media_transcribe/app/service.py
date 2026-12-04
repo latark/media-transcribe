@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from ..core import errors as E
-from ..core import jobkey, retry
+from ..core import jobkey, krisp_space, quality, retry, transcript
 from ..core.errors import MTError
 from ..core.states import FINAL, WORKING, State, next_state, transition
 from .paths import Paths
@@ -81,6 +81,12 @@ LABELS: dict[State, str] = {
 
 # Сколько ждать, если будить некому: страховка, а не опрос.
 _IDLE_WAKE = 300.0
+# Проба Krisp — раз в сутки (docs/architecture.md, «Krisp»): тестовая встреча из настройки `krisp_probe_meeting`.
+KRISP_PROBE_EVERY = 24 * 3600.0
+KRISP_PROBE_SETTING = "krisp_probe_meeting"
+KRISP_LIMIT_SETTING = "krisp_limit_bytes"
+# Удачная проба снимает паузу только по кодам, которые проба и проверяет (мост, вход, форма ответа).
+PROBE_CLEARS = frozenset({E.SHAPE, E.NOT_LOGGED_IN, E.NO_BRIDGE})
 
 type Listener = Callable[[str, JSON], None]
 
@@ -308,7 +314,91 @@ class Service:
             merged.update(names)
             data["speakers"] = merged
             _write_json(p, data)
+            if (p.parent / "transcript.md").is_file():
+                _write_text(p.parent / "transcript.md", transcript.markdown(data))  # подписи с новыми именами
         self._job_changed(job)
+
+    # --- Krisp вне заданий ---
+
+    async def krisp_space(self) -> JSON:
+        """Операция `krisp_space`: занятое место в хранилище Krisp (сумма размеров встреч)."""
+        ops = self.ports.krisp
+        if ops is None:
+            raise MTError(E.UNSUPPORTED, "место в Krisp: адаптер не подключён")
+        return await asyncio.to_thread(ops.space, self._krisp_limit())
+
+    async def krisp_probe(self) -> JSON:
+        """Ежедневная проба: `krisp.tree` тестовой встречи (настройка `krisp_probe_meeting`). Системная ошибка
+        (`SHAPE`, `NOT_LOGGED_IN`, `NO_BRIDGE`) — пауза очереди и `alert`; удачная проба снимает паузу по этим
+        кодам. Заодно место: свободно меньше 15 % — предупреждение. Сеть — в потоке, состояние — в цикле."""
+        ops = self.ports.krisp
+        meeting = self.store.setting(KRISP_PROBE_SETTING)
+        if ops is None or not isinstance(meeting, str) or not meeting:
+            state: JSON = {"ok": True, "last_probe": None, "skipped": "нет адаптера или тестовой встречи"}
+            self.store.queue_set("krisp", state)
+            return state
+        limit = self._krisp_limit()
+
+        def check() -> tuple[MTError | None, JSON | MTError | None]:
+            try:
+                ops.probe(meeting)
+            except MTError as err:
+                return err, None
+            try:
+                return None, ops.space(limit)
+            except MTError as err:
+                return None, err
+
+        try:
+            err, space = await asyncio.to_thread(check)
+        except Exception as exc:  # ошибка адаптера без кода: временная, следующая проба через сутки
+            err, space = MTError(E.INTERNAL, repr(exc)[:300]), None
+        now = self._iso()
+        if err is not None:
+            state = {"ok": False, "last_probe": now, "error": {"code": err.code, "message": err.message}}
+            self.store.queue_set("krisp", state)
+            if err.code in retry.SYSTEM_CODES:
+                self._set_pause(add={err.code})
+                self._alert("critical", err.code, "Очередь на паузе: проба Krisp", err.message)
+            else:
+                self._alert("warning", err.code, "Проба Krisp не прошла", err.message)
+                self._emit("queue.updated", self.queue_view())
+            return state
+        state = {"ok": True, "last_probe": now}
+        if isinstance(space, MTError):
+            state["space_error"] = {"code": space.code, "message": space.message}
+        elif space is not None:
+            state["space"] = space
+            if krisp_space.low_free(space):
+                self._alert("warning", E.KRISP_NO_SPACE, "В Krisp мало места", _space_text(space))
+        self.store.queue_set("krisp", state)
+        self._set_pause(remove=set(PROBE_CLEARS) & self._pause_reasons())
+        return state
+
+    def _krisp_limit(self) -> int:
+        raw = self.store.setting(KRISP_LIMIT_SETTING)
+        if isinstance(raw, int) and not isinstance(raw, bool) and raw > 0:
+            return raw
+        return krisp_space.CORE_LIMIT_BYTES
+
+    def _probe_due(self) -> float:
+        """Сколько секунд до следующей пробы (0 — пора)."""
+        raw = self.store.queue_get("krisp")
+        last = cast(JSON, raw).get("last_probe") if isinstance(raw, dict) else None
+        if not isinstance(last, str):
+            return 0.0
+        return max(0.0, _ts(last) + KRISP_PROBE_EVERY - self._clock())
+
+    async def _prober(self) -> None:
+        """Проба раз в сутки, пока служба работает (без адаптера — не начинается)."""
+        if self.ports.krisp is None:
+            return
+        while True:
+            wait = self._probe_due()
+            if wait > 0:
+                await asyncio.sleep(min(wait, _IDLE_WAKE))
+                continue
+            await self.krisp_probe()
 
     # --- планировщик ---
 
@@ -329,6 +419,7 @@ class Service:
         self.recover()
         # Один исполнитель на ресурс — это и есть «одно тяжёлое действие за раз» на каждом ресурсе.
         workers = [asyncio.create_task(self._worker(r)) for r in RESOURCES]
+        workers.append(asyncio.create_task(self._prober()))
         try:
             await stop.wait()
         finally:
@@ -557,8 +648,15 @@ class Service:
             _write_json(d / "words.json", {**self.ports.transcriber.words(_meeting(d), run), "engine": "krisp"})
 
     def _verifying(self, job: Job, d: Path, run: _Run) -> None:
+        # Проверка качества (core/quality.py) — до уборки: в корзину Krisp встреча уходит только после неё.
+        words = _read_json(d / "words.json")
         if not (d / "quality.json").is_file():
-            _write_json(d / "quality.json", _check_words(_read_json(d / "words.json")))
+            meta = _read_json(d / "meta.json") if (d / "meta.json").is_file() else {}
+            audio = meta.get("duration")
+            seconds = float(audio) if isinstance(audio, (int, float)) and not isinstance(audio, bool) else None
+            _write_json(d / "quality.json", quality.check(words, seconds))
+        if not (d / "transcript.md").is_file():
+            _write_text(d / "transcript.md", transcript.markdown(words))
 
     def _cleaning(self, job: Job, d: Path, run: _Run) -> _Outcome:
         return _Outcome(S.CLEANING, result_dir=str(self._clean(job, d, run)))
@@ -568,6 +666,7 @@ class Service:
         if krisp.is_file():
             data = _read_json(krisp)
             if not data.get("trashed"):
+                _need_quality(d)  # страж: без пройденной проверки встречу не трогаем
                 self.ports.cleaner.trash(str(data["meeting_id"]), run)
                 _write_json(krisp, {**data, "trashed": True})
         out = Path(job.out) if job.out else self.paths.out_root / jobkey.result_folder_name(job.created[:10], job.title)
@@ -633,16 +732,17 @@ def _check_options(o: Options) -> Options:
     return o
 
 
-def _check_words(data: JSON) -> JSON:
-    """Минимальная проверка до уборки: слова есть и у каждого время. Полная (слов в минуту, длительность ±3 %)
-    — шаг 6 плана, `core/quality.py`."""
-    words = data.get("words")
-    if not isinstance(words, list) or not words:
-        raise MTError(E.QUALITY, "в words.json нет слов")
-    for w in cast(list[object], words):
-        if not isinstance(w, dict) or not {"w", "s", "e"} <= set(cast(dict[str, object], w)):
-            raise MTError(E.QUALITY, "у слова нет w/s/e")
-    return {"ok": True, "words": len(cast(list[object], words))}
+def _need_quality(d: Path) -> None:
+    q = d / "quality.json"
+    if not q.is_file() or _read_json(q).get("ok") is not True:
+        raise MTError(E.QUALITY, "проверка качества не пройдена — встречу в Krisp не убираю")
+
+
+def _space_text(space: JSON) -> str:
+    used, limit = space.get("used_bytes"), space.get("limit_bytes")
+    if isinstance(used, int) and isinstance(limit, int) and limit > 0:
+        return f"Занято {used / 1e9:.1f} из {limit / 1e9:.0f} ГБ: уберите старые встречи из Krisp."
+    return "Места почти нет: уберите старые встречи из Krisp."
 
 
 def _ts(iso: str) -> float:
@@ -669,6 +769,15 @@ def _write_json(path: Path, data: JSON) -> None:
     part = path.with_name(path.name + ".part")
     with part.open("w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=1)
+        f.flush()
+        os.fsync(f.fileno())
+    part.replace(path)
+
+
+def _write_text(path: Path, text: str) -> None:
+    part = path.with_name(path.name + ".part")
+    with part.open("w", encoding="utf-8") as f:
+        f.write(text)
         f.flush()
         os.fsync(f.fileno())
     part.replace(path)

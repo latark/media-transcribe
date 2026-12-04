@@ -33,7 +33,7 @@ src/media_transcribe/
   app/        служба (`service.py`): очередь, планировщик шагов, повторы, пауза, ежедневная проба Krisp, слежение
               за каналами; порты (`ports.py`), пути (`paths.py`).
   adapters/   ytdlp, ffmpeg, krisp_api (официальный), bridge (мост: krisp.tree, krisp.trash), sites (ручной
-              запасной путь через сайты-скачиватели), telegram, lock (замок вкладки Comet), slide_frames,
+              запасной путь через сайты-скачиватели), telegram, lock (замок вкладки браузера), slide_frames,
               store (SQLite), files, socket_server и socket_client, launchagent (plist службы).
   lib.py      публичный API для expert-corpus (раздел «Библиотека»).
   cli.py      команда `media-transcribe`.
@@ -97,16 +97,42 @@ queued → probing → subtitles → fetching → audio → frames → uploading
 ## Krisp
 
 - Ключ — Связка ключей, служба `expert-corpus-krisp` (общий с expert-corpus; на экран не выводить).
-- Загрузка: журнал намерения до `POST /import` и id встречи после (`krisp-imports.jsonl`). При сбое между
-  ними — поиск встречи по имени в `/meetings/list`, потом повторная загрузка.
-- Имя встречи: `mt: <ключ> (<дата>)`.
-- Время слов — `krisp.tree {id}` через мост; проверка формы ответа (`core/krisp_tree.py`), иначе `SHAPE`.
-- Уборка: только встречи из своего журнала, только корзина (`krisp.trash`), и только после проверки качества
-  (`verifying`: слов на минуту в разумных пределах, длительность слов ≈ длительность звука ±3 %).
-  `/forever` и `/trash/empty` — никогда.
-- Ежедневная проба: `krisp.tree` на тестовой встрече (своя загрузка синтетического звука, id в настройках).
-  Не та форма → пауза очереди и уведомление.
-- Место: `storage_size` встреч из `/meetings/list` → строка меню; меньше 15 % свободно — предупреждение.
+Код: `adapters/krisp_steps.py` (загрузка, ожидание, слова, корзина, проба, место), `adapters/bridge.py` (мост),
+`adapters/errors.py` (перевод `MediaError`/`KrispError`/`ProbeError` в коды протокола), `core/krisp_tree.py`,
+`core/quality.py`, `core/transcript.py`, `core/krisp_space.py`. Сборка: `krisp_steps.from_home(paths.home)` →
+`(transcriber, cleaner, ops)` → `Ports(transcriber=…, cleaner=…, krisp=ops)`.
+
+- Ключ — Связка ключей, служба `expert-corpus-krisp` (общий с expert-corpus; на экран не выводить).
+- Журнал загрузок `krisp-imports.jsonl` в папке службы, строка на событие, запись с `fsync` под замком:
+  `intent` (имя, до `POST /import`) → `import` (import_id, сразу после ответа) → `ready` (id встречи) →
+  `trashed`; `abandoned` — брошенный импорт. Оборванная последняя строка пропускается.
+- Повтор шага после сбоя: есть `ready` — берётся id; есть `import` без `ready` — его статус (идёт — ждём, нет —
+  `abandoned` и новая загрузка); есть только `intent` — поиск своей встречи по точному имени
+  (`GET /meetings?q=…&ownership=mine`), не нашлась — новая загрузка.
+- Имя встречи: `mt: <ключ> (<дата>)`. **Своя встреча** — у которой в журнале есть `ready` с именем `mt: …` после
+  `intent` того же имени. Слова и корзина для чужой — `NOT_ALLOWED`, мост не вызывается.
+- Ожидание: статус импорта и текст встречи — с шагом 30 с → 5 мин (`retry.poll_delay`), не дольше 6 ч; отмена
+  задания прерывает ожидание. 403 на `/import` → `KRISP_NO_SPACE` (пауза очереди); файл больше 1 ГиБ — `BAD_REQUEST`.
+- Время слов — `krisp.tree {id}` через мост; проверка формы ответа (`core/krisp_tree.py`: id — 32 hex и равен
+  ожидаемому, статус `uploaded`, времена конечные и неубывающие, спикеры в пределах), иначе `SHAPE`.
+- Мост: unix-сокет `$BRIDGE_DIR/<браузер>.sock` (браузер — `BRIDGE_BROWSER`, по умолчанию `chrome`). Нет сокета —
+  `NO_BRIDGE`; ответ мостом кодом `NOT_LOGGED_IN`/`SHAPE`/`NO_BRIDGE` — те же системные коды (пауза очереди).
+- Проверка качества (`verifying`, `core/quality.py`, итог в `quality.json`): слов в минуту звука от 15 до 300
+  (ниже — пропуски или тишина вместо речи, выше — повторы-галлюцинации; живая речь 100–180), и у Krisp конец
+  последнего слова в пределах ±3 % длительности звука (не меньше 15 с). Не прошла — `QUALITY`, задание `dead`,
+  встреча остаётся в Krisp для разбора.
+- Уборка: только своя встреча, только корзина (`krisp.trash`, мост сам сверяет источник и имя), и только после
+  пройденной проверки качества. `/forever` и `/trash/empty` — никогда: в коде службы и моста таких слов нет
+  (тест-страж `test_no_delete_forever_in_service_code`).
+- Ежедневная проба (`krisp_probe`): `krisp.tree` на тестовой встрече, id — в настройке `krisp_probe_meeting`
+  (своя загрузка синтетического звука). Системная ошибка → пауза очереди и `alert critical`; успех снимает только
+  паузы `SHAPE`/`NOT_LOGGED_IN`/`NO_BRIDGE`. Без настройки или без адаптера проба не идёт.
+- Место: сумма `storage_size` встреч (мост `krisp.list` — в мосте его ещё нет; официальный `/meetings` размера не
+  отдаёт) → op `krisp_space`; лимит — настройка `krisp_limit_bytes` (по умолчанию 10 ГБ); меньше 15 % свободно —
+  предупреждение после пробы.
+- `transcript.md` пишется на шаге `verifying` (`core/transcript.py`) и заново после переименования спикеров.
+- Браузер ручного пути (`adapters/sites.py`, `tools/krisp_*.py`) и порт демона CDP — из
+  `~/.config/cdp-daemon/default.json`, по умолчанию Chrome на 9334 (Comet выведен 04.12.2026).
 
 ## YouTube и yt-dlp
 
