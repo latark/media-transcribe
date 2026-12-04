@@ -28,12 +28,12 @@ import threading
 import time
 import traceback
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
 
-from ..core import chunks, jobkey, krisp_space, krisp_tree, quality, retry, transcript
+from ..core import chunks, jobkey, krisp_space, krisp_tree, language, quality, retry, transcript
 from ..core import errors as E
 from ..core.errors import MTError
 from ..core.states import FINAL, WORKING, State, next_state, transition
@@ -127,6 +127,7 @@ class _Outcome:
     next: State
     title: str | None = None
     result_dir: str | None = None
+    lang: str | None = None
 
 
 class Service:
@@ -190,6 +191,7 @@ class Service:
             "step_progress": run.fraction if run else None,
             "step_label": label,
             "frames": job.frames,
+            "lang": job.lang,
             "attempt": job.attempt,
             "error": error,
             "now": job.now,
@@ -561,6 +563,8 @@ class Service:
             fields["title"] = outcome.title
         if outcome.result_dir:
             fields["result_dir"] = outcome.result_dir
+        if outcome.lang and outcome.lang != job.lang:
+            fields["lang"] = outcome.lang
         # Паузу или отмену во время шага не перетираем: файл шага остался, шаг при возврате пропустится.
         self.store.update(job.id, step, self._iso(), **fields, step=outcome.next, state=outcome.next)
 
@@ -610,20 +614,28 @@ class Service:
         subs_found = words.is_file() and _read_json(words).get("engine") == "subtitles"
         frames_on = job.frames != "none" and bool(meta.get("has_video", True))
         nxt = next_state(step, subs_mode=job.subs, subs_found=subs_found, frames_on=frames_on)
-        return _Outcome(nxt, extra.title if extra else None, extra.result_dir if extra else None)
+        if extra is None:
+            return _Outcome(nxt)
+        return replace(extra, next=nxt)
 
     # Каждый шаг: есть файл-результат — ничего не делает; иначе порт пишет во временный путь, служба переименовывает.
-    # Возвращает _Outcome только ради названия или папки результата (поле next там не используется).
+    # Возвращает _Outcome только ради названия, языка или папки результата (поле next там не используется).
 
-    def _probing(self, job: Job, d: Path, run: _Run) -> _Outcome | None:
+    def _probing(self, job: Job, d: Path, run: _Run) -> _Outcome:
         meta = d / "meta.json"
         if not meta.is_file():
             info = self.ports.fetcher.probe(job.source, run)
-            _write_json(meta, {"title": info.title, "duration": info.duration, "has_video": info.has_video})
+            # Язык расшифровки — здесь, один на задание (core/language.py): `language` — как сказала площадка,
+            # `lang` — что уйдёт в Krisp. База узнаёт его из итога шага (пишет цикл службы, а не поток шага).
+            lang = language.choose(job.lang, info.language)
+            _write_json(meta, {"title": info.title, "duration": info.duration, "has_video": info.has_video,
+                               "language": info.language, "lang": lang})  # fmt: skip
+        data = _read_json(meta)
+        lang = _job_lang(job, data)
         if job.title != job.source:
-            return None  # название дал владелец или это имя файла
-        title = str(_read_json(meta).get("title") or "")
-        return _Outcome(S.PROBING, title=title or None)
+            return _Outcome(S.PROBING, lang=lang)  # название дал владелец или это имя файла
+        title = str(data.get("title") or "")
+        return _Outcome(S.PROBING, title=title or None, lang=lang)
 
     def _subtitles(self, job: Job, d: Path, run: _Run) -> None:
         # Итог шага — subs.json и при «нет субтитров»: иначе после падения поиск пошёл бы заново.
@@ -680,12 +692,14 @@ class Service:
         live = [p for p in pieces if p.get("file")]
         meetings = _meetings(d)
         done = {int(m["n"]) for m in meetings}
+        lang = _job_lang(job, _read_json(d / "meta.json") if (d / "meta.json").is_file() else {})
         for i, p in enumerate(live):
             n = int(p["n"])
             if n in done:
                 continue  # кусок уже загружен: его встреча в krisp.json
-            name = chunks.meeting_name(job.key, job.created[:10], n, len(pieces))
-            mid = self.ports.transcriber.upload(d / str(p["file"]), name, _PieceCtx(run, i, len(live), S.UPLOADING))
+            name = chunks.meeting_name(job.key, job.created[:10], n, len(pieces), job.id)
+            ctx = _PieceCtx(run, i, len(live), S.UPLOADING)
+            mid = self.ports.transcriber.upload(d / str(p["file"]), name, lang, ctx)
             meetings.append({"n": n, "start": p["start"], "meeting_id": mid, "trashed": False})
             _write_meetings(d, len(pieces), meetings)  # сразу: сбой на следующем куске этот не повторит
         if not meetings:
@@ -739,12 +753,16 @@ class Service:
     def _clean(self, job: Job, d: Path, run: _Run) -> Path:
         if (d / "krisp.json").is_file():
             meetings = _meetings(d)
-            total = len(_pieces(d))
+            pieces = _pieces(d)
+            total = len(pieces)
             for i, m in enumerate(meetings):
                 if m.get("trashed"):
                     continue
                 _need_quality(d)  # страж: без пройденной проверки встречи не трогаем
-                self.ports.cleaner.trash(str(m["meeting_id"]), _PieceCtx(run, i, len(meetings), S.CLEANING))
+                # Длина куска — для сверки длительности встречи перед корзиной (адаптер, krisp_tree.own_upload).
+                seconds = _piece_seconds(d, pieces, int(m["n"]))
+                ctx = _PieceCtx(run, i, len(meetings), S.CLEANING)
+                self.ports.cleaner.trash(str(m["meeting_id"]), seconds, ctx)
                 m["trashed"] = True
                 _write_meetings(d, total, meetings)  # каждая встреча — сразу: повтор не зовёт корзину заново
         out = Path(job.out) if job.out else self.paths.out_root / jobkey.result_folder_name(job.created[:10], job.title)
@@ -805,9 +823,29 @@ def _check_options(o: Options) -> Options:
         raise MTError(E.BAD_REQUEST, "every — только для frames=interval")
     if o.out is not None and not Path(o.out).is_absolute():
         raise MTError(E.BAD_REQUEST, "out — полный путь")
+    if o.lang is not None:
+        o = replace(o, lang=language.check(o.lang))
     if o.frames == "interval" and o.every is None:
-        return Options(o.frames, DEFAULT_EVERY, o.subs, o.title, o.out, o.now)
+        return replace(o, every=DEFAULT_EVERY)
     return o
+
+
+def _job_lang(job: Job, meta: JSON) -> str:
+    """Язык расшифровки задания: из базы, иначе из `meta.json` (`lang`, затем `language` площадки), иначе `ru`.
+    Задание до 05.12.2026 языка не хранит — для него тот же выбор по сведениям площадки."""
+    lang = meta.get("lang")
+    return job.lang or (lang if isinstance(lang, str) and lang else language.choose(None, meta.get("language")))
+
+
+def _piece_seconds(d: Path, pieces: list[JSON], n: int) -> float | None:
+    """Длина куска `n` звука, с: из плана `audio.json`; старое задание без плана — длительность звука или записи."""
+    for p in pieces:
+        if int(p["n"]) == n and _num(p.get("end")) is not None:
+            return float(p["end"]) - float(p.get("start") or 0.0)
+    for name in ("audio.json", "meta.json"):
+        if (d / name).is_file() and (sec := _num(_read_json(d / name).get("duration"))):
+            return sec
+    return None
 
 
 def _need_quality(d: Path) -> None:

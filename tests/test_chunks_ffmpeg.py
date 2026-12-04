@@ -159,8 +159,13 @@ def test_service_three_pieces_to_done(paused: Path, tmp_path: Path) -> None:
     done = env.run()
     assert done.state is S.DONE, (done.error_code, done.error_message)
     date = done.created[:10]
-    assert env.fakes.uploaded == [f"mt: youtube:AbCdEfGhI_- #{n}/3 ({date})" for n in (1, 2, 3)]
+    assert env.fakes.uploaded == [f"mt: youtube:AbCdEfGhI_- #{n}/3 ({date}, job {done.id})" for n in (1, 2, 3)]
+    assert env.fakes.languages == ["ru"] * 3  # язык — один на задание; площадка языка не назвала — ru
     assert env.fakes.trashed == ["meeting-1", "meeting-2", "meeting-3"]  # корзина — для каждого куска
+    # Уборке — длина каждого куска (сверка с длительностью встречи): резы около 3.5 и 7.1 с, запись ~10.6 с
+    plan = json.loads((env.paths.job_dir(done.id) / "audio.json").read_text(encoding="utf-8"))
+    assert env.fakes.trash_seconds == [pytest.approx(p["end"] - p["start"]) for p in plan["pieces"]]
+    assert env.fakes.trash_seconds[0] == pytest.approx(3.5, abs=0.1)
     out = Path(done.result_dir)
     words = json.loads((out / "words.json").read_text(encoding="utf-8"))
     got = [(w["w"], w["sp"]) for w in words["words"]]
@@ -203,6 +208,24 @@ def test_retry_after_failure_on_second_piece_keeps_first(paused: Path, tmp_path:
     assert env.fakes.trashed == ["meeting-1", "meeting-2", "meeting-3"]  # 1-я встреча в корзину не дважды
 
 
+def test_retry_after_dead_on_cleaning_trashes_rest(paused: Path, tmp_path: Path) -> None:
+    """Уборка второго куска отказала (NOT_ALLOWED — например, встреча не прошла сверку): задание dead, первая
+    встреча уже в корзине. После retry убираются только оставшиеся — первая второй раз не трогается."""
+    fakes = Fakes(words_for=words_for)
+    fakes.fail["trash"] = [None, MTError(E.NOT_ALLOWED, "встреча meeting-2: длительность не совпала")]
+    env = Env(tmp_path, paused, fakes)
+    dead = env.run()
+    assert (dead.state, dead.step, dead.error_code) == (S.DEAD, S.CLEANING, E.NOT_ALLOWED)
+    assert "длительность не совпала" in (dead.error_message or "")
+    assert env.fakes.trashed == ["meeting-1"]  # второй вызов отказал — в корзину не ушла
+    env.service.retry(dead.id)
+    asyncio.run(env.service.drain())
+    done = env.store.get(dead.id)
+    assert done is not None and done.state is S.DONE
+    assert env.fakes.trashed == ["meeting-1", "meeting-2", "meeting-3"]  # первая — не второй раз
+    assert env.fakes.calls["trash"] == 4
+
+
 def test_short_record_one_piece_without_extra_files(tmp_path: Path) -> None:
     src = make_audio(tmp_path / "short.mp3", [("tone", 3.0)])
     env = Env(tmp_path, src, Fakes())
@@ -215,7 +238,7 @@ def test_short_record_one_piece_without_extra_files(tmp_path: Path) -> None:
     asyncio.run(env.service.drain())
     done = env.store.get(job.id)
     assert done is not None and done.state is S.DONE
-    assert env.fakes.uploaded == [f"mt: youtube:AbCdEfGhI_- ({done.created[:10]})"]  # имя прежнее
+    assert env.fakes.uploaded == [f"mt: youtube:AbCdEfGhI_- ({done.created[:10]}, job {done.id})"]  # без «#n/N»
 
 
 def test_silent_piece_not_uploaded(tmp_path: Path) -> None:
@@ -229,9 +252,10 @@ def test_silent_piece_not_uploaded(tmp_path: Path) -> None:
 
 
 def test_service_trailing_silence_passes_quality(tmp_path: Path) -> None:
-    """3 с речи и 30 с тишины: слова до 2.9 с. По концу звука — пропуск 30 с (dead), по концу речи — ок."""
+    """3 с речи и 30 с тишины: слова до 2.7 с. По концу звука — пропуск 30 с (dead), по концу речи — ок."""
     src = make_audio(tmp_path / "tail.mp3", [("tone", 3.0), ("quiet", 30.0)])
-    words = [{"w": f"слово{i}", "s": i * 0.19, "e": i * 0.19 + 0.1, "sp": "1"} for i in range(16)]
+    # 12 слов за 3 с речи — 240 в минуту (слова в минуту считаются по концу речи, core/quality.py)
+    words = [{"w": f"слово{i}", "s": i * 0.24, "e": i * 0.24 + 0.1, "sp": "1"} for i in range(12)]
     env = Env(tmp_path, src, Fakes(words={"engine": "krisp", "language": "ru", "speakers": {}, "words": words}))
     env.service = Service(env.store, env.service.ports, env.paths, policy=FAST)  # предел — настоящий, 2 ч
     done = env.run()

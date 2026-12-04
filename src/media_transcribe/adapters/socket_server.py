@@ -256,6 +256,7 @@ async def _add(c: _Conn, a: JSON) -> JSON:
         title=_opt_str(a, "title"),
         out=_opt_str(a, "out"),
         now=_opt_bool(a, "now"),
+        lang=_opt_str(a, "lang"),
     )
     job, existing = await c.service.add(target, opts)
     return {"job": c.service.job_view(job), "existing": existing}

@@ -134,10 +134,12 @@ class YtDlpMedia:
         ctx.progress(None, "Сведения о записи")
         info = subtitles.parse_info(self._call(source, lambda c: probe_command(source, c), ctx, PROBE_TIMEOUT).stdout)
         title = info.get("title")
+        language = info.get("language")  # язык ролика по площадке (`en`, `en-US`…); обрезает core/language.py
         return Probe(
             title=title if isinstance(title, str) and title else source,
             duration=_number(info.get("duration")),
             has_video=has_video(info),
+            language=language if isinstance(language, str) and language else None,
         )
 
     def fetch(self, source: str, dest_dir: Path, ctx: StepContext) -> Path:

@@ -33,6 +33,32 @@ def test_newer_schema_refused(tmp_path: Path) -> None:
         SQLiteStore(tmp_path / "q.sqlite3")
 
 
+def test_lang_column_added_to_old_base(tmp_path: Path) -> None:
+    """База версии 1 (без языка) получает столбец lang миграцией 2; старое задание — lang None, задаётся потом."""
+    store = SQLiteStore(tmp_path / "q.sqlite3")
+    job, _ = store.add(_new(), NOW)
+    store.close()
+    db = sqlite3.connect(tmp_path / "q.sqlite3")
+    db.execute("ALTER TABLE jobs DROP COLUMN lang")
+    db.execute("PRAGMA user_version=1")
+    db.commit()
+    db.close()
+    store = SQLiteStore(tmp_path / "q.sqlite3")
+    assert store.schema_version() == SCHEMA_VERSION == 2
+    old = store.get(job.id)
+    assert old is not None and old.lang is None
+    assert store.update(job.id, State.QUEUED, NOW, lang="en")
+    got = store.get(job.id)
+    assert got is not None and got.lang == "en"
+
+
+def test_lang_from_options(tmp_path: Path) -> None:
+    store = SQLiteStore(tmp_path / "q.sqlite3")
+    new = NewJob(key="k", source="https://x", url="https://x", title="t", options=Options(lang="de"))
+    job, _ = store.add(new, NOW)
+    assert job.lang == "de"
+
+
 def test_duplicate_key_returns_existing(tmp_path: Path) -> None:
     store = SQLiteStore(tmp_path / "q.sqlite3")
     a, existed_a = store.add(_new(), NOW)

@@ -144,6 +144,13 @@ def test_protocol_errors(short_root: Path) -> None:
             assert (await c.request("nope"))["error"]["code"] == "BAD_REQUEST"
             assert (await c.request("krisp_space"))["error"]["code"] == "UNSUPPORTED"
             assert (await c.request("add", {"target": "https://example.org/x"}))["error"]["code"] == "NOT_ALLOWED"
+            bad_lang = await c.request("add", {"target": "https://youtu.be/AbCdEfGhI_-", "lang": "english"})
+            assert bad_lang["error"]["code"] == "BAD_REQUEST"
+            assert (await c.request("add", {"target": "https://youtu.be/AbCdEfGhI_-", "lang": 5}))["error"][
+                "code"
+            ] == "BAD_REQUEST"
+            de = await c.request("add", {"target": "https://youtu.be/AbCdEfGhI_-", "lang": "de-AT"})
+            assert de["result"]["job"]["lang"] == "de"
             assert (await c.request("cancel", {"job": 999}))["error"]["code"] == "NOT_FOUND"
             assert (await c.request("cancel", {"job": "1"}))["error"]["code"] == "BAD_REQUEST"
             assert (await c.request("pause", {"reason": "nonsense"}))["error"]["code"] == "BAD_REQUEST"

@@ -25,6 +25,7 @@ class Probe:
     title: str
     duration: float | None
     has_video: bool
+    language: str | None = None  # язык записи по площадке как есть (yt-dlp `language`); нет — None
 
 
 class StepContext(Protocol):
@@ -84,8 +85,9 @@ class Frames(Protocol):
 class Transcriber(Protocol):
     """Krisp: загрузка, ожидание, слова."""
 
-    def upload(self, audio: Path, name: str, ctx: StepContext) -> str:
-        """Загружает звук встречей с именем `name` и возвращает id встречи (журнал загрузок — дело адаптера)."""
+    def upload(self, audio: Path, name: str, language: str, ctx: StepContext) -> str:
+        """Загружает звук встречей с именем `name` на языке `language` (ISO 639-1 или `auto`, `core/language.py`)
+        и возвращает id встречи (журнал загрузок — дело адаптера)."""
         ...
 
     def wait(self, meeting_id: str, ctx: StepContext) -> None:
@@ -98,8 +100,9 @@ class Transcriber(Protocol):
 
 
 class Cleaner(Protocol):
-    def trash(self, meeting_id: str, ctx: StepContext) -> None:
-        """В корзину Krisp — только встречу из своего журнала; уже в корзине — не ошибка."""
+    def trash(self, meeting_id: str, seconds: float | None, ctx: StepContext) -> None:
+        """В корзину Krisp — только встречу из своего журнала, ручную загрузку длиной `seconds` (длина куска звука);
+        уже в корзине — не ошибка. Иначе — `MTError(NOT_ALLOWED)`, встреча не тронута."""
         ...
 
 
@@ -135,6 +138,7 @@ class Options:
     title: str | None = None
     out: str | None = None
     now: bool = False
+    lang: str | None = None  # язык расшифровки; None — по сведениям площадки (`core/language.py`)
 
 
 @dataclass(frozen=True, slots=True)
@@ -161,6 +165,7 @@ class Job:
     result_dir: str | None
     created: str
     updated: str
+    lang: str | None = None  # язык расшифровки; None — ещё не выбран (до шага сведений)
 
 
 @dataclass(frozen=True, slots=True)

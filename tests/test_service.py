@@ -61,7 +61,8 @@ def test_full_path_to_done(tmp_path: Path) -> None:
     assert done.state is S.DONE
     assert done.title == "Синтетическая лекция"
     assert env.fakes.calls == ALL_CALLS
-    assert env.fakes.uploaded == [f"mt: youtube:AbCdEfGhI_- ({done.created[:10]})"]
+    assert env.fakes.uploaded == [f"mt: youtube:AbCdEfGhI_- ({done.created[:10]}, job {done.id})"]
+    assert env.fakes.languages == ["ru"] and done.lang == "ru"
     assert env.fakes.trashed == ["meeting-1"]
     # Результат скопирован, медиа удалено после проверки.
     assert done.result_dir
@@ -116,6 +117,48 @@ def test_not_allowed_and_bad_options(tmp_path: Path) -> None:
     with pytest.raises(MTError):
         env.add(every=5)  # every только для interval
     assert env.add(frames="interval").every == 10
+
+
+def test_lang_option_checked_and_stored(tmp_path: Path) -> None:
+    env = Env(tmp_path)
+    assert env.add(lang="EN-us").lang == "en"  # ISO 639-1
+    assert env.add("https://youtu.be/ZZZZZZZZZZZ", lang="auto").lang == "auto"
+    for bad in ("english", "e", "1x", ""):
+        with pytest.raises(MTError) as e:
+            env.add("https://youtu.be/YYYYYYYYYYY", lang=bad)
+        assert e.value.code == E.BAD_REQUEST
+
+
+@pytest.mark.parametrize(
+    ("platform", "explicit", "want"),
+    [("en-US", None, "en"), (None, None, "ru"), ("pt_BR", None, "pt"), ("en", "de", "de"), ("xyz", None, "ru")],
+)
+def test_lang_chosen_on_probe_same_for_all(
+    tmp_path: Path, platform: str | None, explicit: str | None, want: str
+) -> None:
+    """Язык: явный из add, иначе язык площадки (обрезан до двух букв), иначе ru. Пишется в задание и meta.json."""
+    env = Env(tmp_path, Fakes(language=platform))
+    job = env.add(lang=explicit) if explicit else env.add()
+    env.drain()
+    done = env.job(job.id)
+    assert done.state is S.DONE and done.lang == want
+    assert env.fakes.languages == [want]
+    meta = json.loads((Path(done.result_dir or "") / "meta.json").read_text(encoding="utf-8"))
+    assert (meta["language"], meta["lang"]) == (platform, want)
+
+
+def test_lang_of_job_before_lang_column(tmp_path: Path) -> None:
+    """Задание, у которого сведения сняты до 05.12.2026 (в meta.json нет lang): язык — по language площадки."""
+    env = Env(tmp_path, Fakes(language="en"))
+    job = env.add()
+    env.drain(max_steps=1)  # сведения сняты
+    d = env.paths.job_dir(job.id)
+    meta = json.loads((d / "meta.json").read_text(encoding="utf-8"))
+    del meta["lang"]
+    (d / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
+    env.store.update(job.id, env.job(job.id).state, "2026-12-05T00:00:00.000+00:00", lang=None)
+    env.drain()
+    assert env.fakes.languages == ["en"]
 
 
 def test_file_target_keyed_by_sha(tmp_path: Path) -> None:
@@ -252,6 +295,27 @@ def test_job_pause_resume_cancel(tmp_path: Path) -> None:
     again, existing = asyncio.run(env.service.add("https://youtu.be/ZZZZZZZZZZZ", Options()))
     assert not existing
     assert again.id != b.id
+
+
+def test_cancel_with_files_after_upload_then_add_again(tmp_path: Path) -> None:
+    """Живой сценарий 05.12.2026: задание с неверным языком отменено с файлами после загрузки в Krisp, видео
+    поставлено снова в тот же день с другим языком — новое задание, новая встреча (имя с номером задания), новый
+    язык, а не старая расшифровка из журнала."""
+    env = Env(tmp_path)
+    first = env.add()
+    env.drain(max_steps=STEPS.index(S.UPLOADING) + 1)  # загружено в Krisp
+    assert env.fakes.uploaded and env.job(first.id).state is not S.DONE
+    asyncio.run(env.service.cancel(first.id, delete_files=True))
+    assert env.job(first.id).state is S.CANCELLED
+    assert not env.paths.job_dir(first.id).exists()
+    again, existing = asyncio.run(env.service.add(URL, Options(lang="en")))
+    assert not existing and again.id != first.id and again.lang == "en"
+    env.drain()
+    done = env.job(again.id)
+    assert done.state is S.DONE, (done.error_code, done.error_message)
+    assert len(env.fakes.uploaded) == 2 and len(set(env.fakes.uploaded)) == 2
+    assert env.fakes.uploaded[1].endswith(f", job {again.id})")
+    assert env.fakes.languages == ["ru", "en"]
 
 
 def test_now_goes_first(tmp_path: Path) -> None:
