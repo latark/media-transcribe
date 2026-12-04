@@ -53,9 +53,25 @@ class Fetcher(Protocol):
         ...
 
 
+@dataclass(frozen=True, slots=True)
+class Silences:
+    """Тишина в звуке: длительность и участки `(начало, конец)` в секундах, по порядку."""
+
+    duration: float
+    spans: tuple[tuple[float, float], ...]
+
+
 class Audio(Protocol):
     def extract(self, media: Path, dest: Path, ctx: StepContext) -> None:
         """Звук для Krisp (mp3, моно) в файл `dest`."""
+        ...
+
+    def silences(self, audio: Path, ctx: StepContext) -> Silences:
+        """Длительность звука и тишина в нём (`ffmpeg silencedetect`): где резать на куски и где кончается речь."""
+        ...
+
+    def cut(self, audio: Path, start: float, end: float, dest: Path, ctx: StepContext) -> None:
+        """Кусок `[start, end)` звука в файл `dest` (mp3, без перекодирования)."""
         ...
 
 

@@ -41,13 +41,12 @@ def hhmmss(seconds: float) -> str:
 
 
 def speaker_name(speakers: Mapping[str, Any], sp: object) -> str:
-    """Имя из `speakers`; нет имени — «Спикер N» (номер Krisp с нуля, у человека — с единицы)."""
+    """Имя из `speakers`; нет имени — «Спикер <ключ>»: ключ как в `words.json`, его же берёт команда `speakers`
+    (Krisp нумерует с единицы — `core/krisp_tree.py`; кусок записи — «<кусок>:<номер>», `core/chunks.py`)."""
     key = "" if sp is None else str(sp)
     name = speakers.get(key)
     if isinstance(name, str) and name.strip():
         return name.strip()
-    if key.isdigit():
-        return f"Спикер {int(key) + 1}"
     return f"Спикер {key}" if key else "Спикер"
 
 

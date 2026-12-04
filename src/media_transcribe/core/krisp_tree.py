@@ -21,6 +21,9 @@
 Имена спикеров (`speakers_map`) — справочные: их форма не разведана, поэтому разбираются по-доброму
 (строка или объект с `name`/`first_name`/`last_name` по номеру спикера); что не разобралось — «Спикер N»,
 переименовать можно командой `speakers`.
+
+Номер спикера (`sp` и ключ `speakers`) — с единицы: `speakerIndex` Krisp + 1. Так номер в `words.json`, подпись
+«Спикер N» в `transcript.md` и ключ команды `speakers` совпадают (до 04.12 подпись была на единицу больше `sp`).
 """
 
 import math
@@ -70,11 +73,16 @@ def pick_transcript(tree: Mapping[str, Any]) -> Mapping[str, Any] | None:
 
 
 def _speaker(v: object) -> str:
+    """Номер спикера в `words.json` — с единицы, как в подписи `transcript.md` («Спикер 1»); у Krisp — с нуля."""
     if v is None:
-        return "0"
+        return "1"
     if isinstance(v, bool) or not isinstance(v, int | str) or (isinstance(v, int) and v < 0):
         raise _shape(f"speakerIndex — не номер ({v!r})")
-    return str(v)
+    return _human(str(v))
+
+
+def _human(key: str) -> str:
+    return str(int(key) + 1) if key.isdigit() else key
 
 
 def _replica_words(i: int, raw: object) -> list[dict[str, Any]]:
@@ -131,7 +139,7 @@ def _speakers(raw: object) -> dict[str, str]:
             if isinstance(idx, int) and not isinstance(idx, bool):
                 slot = str(idx)
         if name.strip():
-            out[slot] = name.strip()
+            out[_human(slot)] = name.strip()
     return out
 
 

@@ -23,3 +23,7 @@ uv run media-transcribe krisp probe --set <id тестовой встречи>  
 Журнал службы — `~/Library/Logs/media-transcribe/service.log`, база и папки заданий —
 `~/Library/Application Support/media-transcribe/`, готовые результаты — `~/Documents/media-transcribe/`.
 Разово, без LaunchAgent: `uv run media-transcribe serve` в отдельном окне.
+
+Запись длиннее 2 ч служба режет на куски в паузах: каждый кусок — своя встреча Krisp `mt: <ключ> #n/N (<дата>)`,
+слова склеиваются в один `words.json`. Спикеры разных кусков не сливаются: `2:1` — первый спикер второго куска
+(ключ для переименования — операция сокета `speakers`, `{"2:1": "Имя"}`). Подробно — docs/architecture.md, «Krisp: куски».
