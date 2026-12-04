@@ -56,6 +56,7 @@ class Fakes:
         self._lock = threading.Lock()
         self._active: Counter[str] = Counter()
         self.max_active: Counter[str] = Counter()
+        self.max_total = 0
 
     def hit(self, name: str) -> None:
         res = RESOURCE[name]
@@ -63,6 +64,7 @@ class Fakes:
             self.calls[name] += 1
             self._active[res] += 1
             self.max_active[res] = max(self.max_active[res], self._active[res])
+            self.max_total = max(self.max_total, self._active.total())
             failure = self.fail[name].pop(0) if self.fail[name] else None
         try:
             if self.sleep:

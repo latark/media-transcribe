@@ -333,8 +333,9 @@ def test_workers_run_one_heavy_step_per_resource(tmp_path: Path) -> None:
     asyncio.run(go())
     assert all(env.job(i).state is S.DONE for i in ids)
     assert max(env.fakes.max_active.values()) == 1
-    # Ресурсы разные — работали одновременно хотя бы иногда (иначе это был бы один поток).
+    # Разные ресурсы работали одновременно (иначе это была бы одна очередь на всё).
     assert set(env.fakes.max_active) == {"net", "ffmpeg", "krisp"}
+    assert env.fakes.max_total > 1
 
 
 def test_speakers_and_open(tmp_path: Path) -> None:

@@ -327,6 +327,7 @@ class Service:
     async def run(self, stop: asyncio.Event) -> None:
         """Рабочий режим: по исполнителю на ресурс, пока не придёт `stop`."""
         self.recover()
+        # Один исполнитель на ресурс — это и есть «одно тяжёлое действие за раз» на каждом ресурсе.
         workers = [asyncio.create_task(self._worker(r)) for r in RESOURCES]
         try:
             await stop.wait()
@@ -385,8 +386,6 @@ class Service:
         """Следующее задание для ресурса и сразу отметка «выполняется» (без await между ними — без гонок)."""
         if self._pause_reasons():
             return None
-        busy = {r.step for r in self._running.values()}
-        busy_resources = {RESOURCE[s] for s in busy}
         now = self._clock()
         for job in self.store.active():  # срочные (now) первыми, затем по порядку добавления
             if job.id in self._running:
@@ -400,7 +399,7 @@ class Service:
             else:
                 step = job.state
             res = RESOURCE[step]
-            if (resource is not None and res != resource) or res in busy_resources:
+            if resource is not None and res != resource:
                 continue
             started = self._move(job, step, next_try_at=None) if job.state is not step else job
             self._running[job.id] = _Run(job.id, step, asyncio.get_running_loop(), self._on_progress)
