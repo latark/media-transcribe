@@ -96,6 +96,8 @@ if "-vf" in a:  # кадры: один кадр и строка showinfo
     from PIL import Image
     Image.new("RGB", (16, 9), (200, 30, 30)).save(out.replace("%05d", "00001"), "JPEG")
     print("[Parsed_showinfo_1 @ 0x0] n:   0 pts:      0 pts_time:0       duration: 1", file=sys.stderr)
+elif "-af" in a:  # паузы в звуке: тишины нет, запись короче предела Krisp — один кусок
+    assert a[a.index("-af") + 1].startswith("silencedetect="), a
 else:  # звук
     assert a[a.index("-f") + 1] == "mp3", a
     Path(out).write_bytes(b"synthetic mp3")
@@ -305,7 +307,9 @@ def test_serve_youtube_and_file_to_done(world: tuple[Path, Paths, FakeKrisp]) ->
     assert jobs[yt["id"]]["title"] == "Синтетический ролик"
     words = json.loads((out_yt / "words.json").read_text(encoding="utf-8"))
     assert words["engine"] == "krisp" and [w["w"] for w in words["words"]] == ["раз", "два", "три"]
-    assert (out_yt / "transcript.md").is_file()
+    # Спикер: номер в words.json, его имя в speakers и подпись transcript.md — одно и то же (speakerIndex 0 Krisp)
+    assert {w["sp"] for w in words["words"]} == {"1"} and words["speakers"] == {"1": "Спикер 1"}
+    assert (out_yt / "transcript.md").read_text(encoding="utf-8").startswith("**Спикер 1 | 00:00:00**\n")
     assert sorted(p.name for p in (out_yt / "slides").iterdir()) == ["slide_000000.jpg"]
     # файл: yt-dlp не звали (субтитров у файла нет), картинки нет — кадров нет
     out_f = Path(jobs[f["id"]]["out_dir"])

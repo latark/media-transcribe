@@ -19,7 +19,7 @@
 | `cancel` | `{"job": id, "delete_files": bool}` | `{}` |
 | `retry` | `{"job": id}` | `{}` |
 | `open` | `{"job": id, "what": "transcript\|folder"}` | `{"path": "..."}` (открывает клиент) |
-| `speakers` | `{"job": id, "names": {"0": "Имя"}}` | `{}` |
+| `speakers` | `{"job": id, "names": {"1": "Имя"}}` — ключ как `sp` в `words.json` («2:1» у кусков) | `{}` |
 | `krisp_space` | `{}` | `{"used_bytes": int, "meetings": int, "limit_bytes"?: int}` (п. 12) |
 | `krisp_probe` | `{"meeting"?: "<32 hex>"}` | `queue.krisp` после пробы (п. 13) |
 | `youtube_login` | `{}` | `{"logged_in": bool, "profile": "YouTube"}` |

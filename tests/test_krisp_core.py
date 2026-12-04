@@ -66,12 +66,13 @@ def test_tree_to_words_json() -> None:
     w = krisp_tree.words_json(tree(), MID)
     assert w["engine"] == "krisp"
     assert w["language"] == "ru"
-    assert w["speakers"] == {"0": "Анна Тестова", "1": "Гость"}
+    # Номера спикеров — с единицы (speakerIndex Krisp + 1), как в подписи transcript.md и у команды speakers.
+    assert w["speakers"] == {"1": "Анна Тестова", "2": "Гость"}
     assert w["words"] == [
-        {"w": "Добрый", "s": 0.5, "e": 1.0, "sp": "0"},
-        {"w": "день,", "s": 1.0, "e": 2.0, "sp": "0"},
-        {"w": "коллеги.", "s": 2.0, "e": 3.0, "sp": "0"},
-        {"w": "Вопрос", "s": 4.0, "e": 6.0, "sp": "1"},
+        {"w": "Добрый", "s": 0.5, "e": 1.0, "sp": "1"},
+        {"w": "день,", "s": 1.0, "e": 2.0, "sp": "1"},
+        {"w": "коллеги.", "s": 2.0, "e": 3.0, "sp": "1"},
+        {"w": "Вопрос", "s": 4.0, "e": 6.0, "sp": "2"},
     ]
     assert w["duration"] == 6.0
 
@@ -81,7 +82,7 @@ def test_tree_mismatched_tokens_take_time_by_position() -> None:
     t = tree()
     speech(t)["text"] = "Добрый день — коллеги и друзья"
     w = krisp_tree.words_json(t, MID)["words"]
-    starts = [x["s"] for x in w if x["sp"] == "0"]
+    starts = [x["s"] for x in w if x["sp"] == "1"]
     assert len(starts) == 6
     assert starts == sorted(starts)
     assert set(starts) <= {0.5, 1.0, 2.0}
@@ -238,7 +239,7 @@ def test_transcript_label_at_least_every_minute() -> None:
     """Один спикер без точек 10 минут: подпись не реже раза в 60 с, время подписи — начало абзаца."""
     w: dict[str, Any] = {
         "speakers": {},
-        "words": [{"w": "слово", "s": float(i), "e": i + 0.5, "sp": "0"} for i in range(600)],
+        "words": [{"w": "слово", "s": float(i), "e": i + 0.5, "sp": "1"} for i in range(600)],
     }
     md = transcript.markdown(w)
     stamps = [int(h) * 3600 + int(m) * 60 + int(s) for h, m, s in re.findall(r"\| (\d\d):(\d\d):(\d\d)\*\*", md)]
@@ -260,7 +261,7 @@ def test_transcript_sentence_end_after_30s() -> None:
 
 def test_transcript_hours_and_unknown_speaker() -> None:
     w = {"words": [{"w": "Поздно", "s": 3725.0, "e": 3726, "sp": "7"}, {"w": "ок", "s": 3726, "e": 3727}]}
-    assert transcript.markdown(w) == "**Спикер 8 | 01:02:05**\nПоздно\n\n**Спикер | 01:02:06**\nок\n"
+    assert transcript.markdown(w) == "**Спикер 7 | 01:02:05**\nПоздно\n\n**Спикер | 01:02:06**\nок\n"
 
 
 # --- место ---
