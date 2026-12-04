@@ -9,11 +9,15 @@ import asyncio
 import json
 import signal
 import sys
+from collections.abc import Callable
+from datetime import datetime
 from pathlib import Path
 from typing import cast
 
 from . import __version__
-from .adapters import launchagent
+from .adapters import fetchers, krisp_steps, launchagent
+from .adapters.audio import FfmpegAudio
+from .adapters.frames import FfmpegFrames
 from .adapters.socket_client import Client, NotRunning
 from .adapters.socket_server import AlreadyRunning, serve
 from .adapters.store import SQLiteStore
@@ -57,6 +61,13 @@ def build_parser() -> argparse.ArgumentParser:
     rt = sub.add_parser("retry", help="повторить failed/dead с того же шага")
     rt.add_argument("id", type=int)
 
+    krisp = sub.add_parser("krisp", help="Krisp вне заданий: место, проба")
+    ksub = krisp.add_subparsers(dest="krisp_cmd", required=True)
+    ksub.add_parser("space", help="занятое место в хранилище Krisp")
+    probe = ksub.add_parser("probe", help="проба моста на тестовой встрече (раз в сутки служба делает её сама)")
+    probe.add_argument("--set", metavar="ID", dest="meeting",
+                       help="id тестовой встречи (32 hex) — запомнить и проверить; пустая строка — убрать")  # fmt: skip
+
     sub.add_parser("serve", help="служба (её запускает launchd)")
     sub.add_parser("install", help="поставить LaunchAgent")
     sub.add_parser("uninstall", help="убрать LaunchAgent")
@@ -72,7 +83,7 @@ def main(argv: list[str] | None = None) -> int:  # noqa: PLR0911 — по вых
     paths = Paths.from_env()
     cmd: str = args.cmd
     if cmd == "serve":
-        return run_serve(paths, real_ports())
+        return run_serve(paths, real_ports(paths))
     if cmd == "install":
         print(f"служба поставлена: {launchagent.install(paths)}")
         return 0
@@ -90,7 +101,7 @@ def main(argv: list[str] | None = None) -> int:  # noqa: PLR0911 — по вых
         return EXIT_ERROR
 
 
-def _remote(client: Client, cmd: str, args: argparse.Namespace) -> int:
+def _remote(client: Client, cmd: str, args: argparse.Namespace) -> int:  # noqa: PLR0911 — по выходу на команду
     if cmd == "add":
         target: str = args.target
         if not jobkey.is_url(target):
@@ -126,6 +137,13 @@ def _remote(client: Client, cmd: str, args: argparse.Namespace) -> int:
         client.request("retry", {"job": args.id})
         print(f"задание {args.id}: повтор")
         return 0
+    if cmd == "krisp" and args.krisp_cmd == "space":
+        print(format_space(client.request("krisp_space")))
+        return 0
+    if cmd == "krisp" and args.krisp_cmd == "probe":
+        state = client.request("krisp_probe", {} if args.meeting is None else {"meeting": args.meeting})
+        print(format_probe(state))
+        return 0 if state.get("ok") and state.get("last_probe") else EXIT_ERROR  # пропущенная — не проверка
     raise AssertionError(cmd)
 
 
@@ -144,9 +162,60 @@ def format_status(res: JSON) -> str:
     return "\n".join(lines)
 
 
-def real_ports() -> Ports:
-    """Настоящие адаптеры (yt-dlp, ffmpeg, Krisp, мост). Подключаются после выноса механики — шаг 2 плана."""
-    raise SystemExit("serve: настоящие адаптеры ещё не подключены (шаг 2 плана, docs/architecture.md)")
+def format_space(space: JSON) -> str:
+    used, n, limit = space.get("used_bytes"), space.get("meetings"), space.get("limit_bytes")
+    head = f"Krisp: занято {used / 1e9:.2f} ГБ" if isinstance(used, int) else "Krisp: занято ?"
+    tail = f" из {limit / 1e9:.0f} ГБ" if isinstance(limit, int) and limit > 0 else ""
+    return f"{head}{tail}, встреч {n}"
+
+
+def format_probe(state: JSON) -> str:
+    if state.get("last_probe") is None:
+        return (f"проба Krisp не идёт: {state.get('skipped') or 'нет тестовой встречи'}. "
+                "Задать: media-transcribe krisp probe --set <id встречи>")  # fmt: skip
+    if state.get("ok"):
+        return f"проба Krisp: в порядке ({state['last_probe']})"
+    err = state.get("error")
+    e = cast(JSON, err) if isinstance(err, dict) else {}
+    return f"проба Krisp не прошла ({state['last_probe']}): {e.get('code')}: {e.get('message')}"
+
+
+def real_ports(paths: Paths) -> Ports:
+    """Настоящие адаптеры: yt-dlp, tg-read, файл (`fetchers.MediaFetcher`), ffmpeg (звук, кадры), Krisp (API и
+    мост). Сборка ничего не запускает и в сеть не ходит; ключ Krisp берётся из Связки при первом запросе к API."""
+    transcriber, cleaner, ops = krisp_steps.from_home(paths.home)
+    return Ports(
+        fetcher=fetchers.MediaFetcher.default(paths.cache),
+        audio=FfmpegAudio(),
+        frames=FfmpegFrames(),
+        transcriber=transcriber,
+        cleaner=cleaner,
+        krisp=ops,
+    )
+
+
+def _say(line: str) -> None:
+    print(f"[{datetime.now():%Y-%m-%d %H:%M:%S}] {line}", flush=True)
+
+
+def journal_listener() -> Callable[[str, JSON], None]:
+    """Журнал службы (stdout → service.log под launchd): смена состояния задания и уведомления, без хода шага."""
+    seen: dict[int, str] = {}
+
+    def on(event: str, data: JSON) -> None:
+        if event == "job.updated":
+            state = f"{data.get('state')}/{data.get('step')}"
+            if seen.get(data["id"]) == state:
+                return
+            seen[data["id"]] = state
+            err = data.get("error")
+            e = cast(JSON, err) if isinstance(err, dict) else None
+            tail = f" — {e.get('code')}: {e.get('message')}" if e else ""
+            _say(f"задание {data['id']} {data.get('state')} (шаг {data.get('step')}) {data.get('key')}{tail}")
+        elif event == "alert":
+            _say(f"{data.get('level')} {data.get('code')}: {data.get('title')} — {data.get('body')}")
+
+    return on
 
 
 def run_serve(paths: Paths, ports: Ports) -> int:
@@ -160,7 +229,11 @@ def run_serve(paths: Paths, ports: Ports) -> int:
         paths.ensure_home()
         store = SQLiteStore(paths.db)
         try:
-            await serve(Service(store, ports, paths), paths, stop)
+            service = Service(store, ports, paths)
+            service.subscribe(journal_listener())
+            _say(f"служба {__version__} запущена: {paths.socket}")
+            await serve(service, paths, stop)
+            _say("служба остановлена")
         finally:
             store.close()
 

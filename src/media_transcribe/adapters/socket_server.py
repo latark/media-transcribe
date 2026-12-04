@@ -304,6 +304,10 @@ async def _krisp_space(c: _Conn, a: JSON) -> JSON:
     return await c.service.krisp_space()
 
 
+async def _krisp_probe(c: _Conn, a: JSON) -> JSON:
+    return await c.service.krisp_probe_now(_opt_str(a, "meeting"))
+
+
 async def _subscribe(c: _Conn, a: JSON) -> JSON:
     if c.unsubscribe is None:
         c.unsubscribe = c.service.subscribe(lambda event, data: c.send({"event": event, "data": data}))
@@ -321,6 +325,7 @@ _HANDLERS: dict[str, Handler] = {
     "speakers": _speakers,
     "subscribe": _subscribe,
     "krisp_space": _krisp_space,
+    "krisp_probe": _krisp_probe,
 }
 
 # Есть в протоколе, но службе пока нечем ответить (шаг 7 плана): UNSUPPORTED, а не BAD_REQUEST.

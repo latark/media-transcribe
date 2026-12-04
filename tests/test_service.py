@@ -450,3 +450,49 @@ def test_krisp_space_without_adapter_unsupported(tmp_path: Path) -> None:
     assert e.value.code == E.UNSUPPORTED
     env = Env(tmp_path / "2", Fakes(krisp=FakeKrispOps()))
     assert asyncio.run(env.service.krisp_space())["limit_bytes"] == 10 * 1000**3
+
+
+def test_krisp_probe_now_sets_and_clears_meeting(tmp_path: Path) -> None:
+    ops = FakeKrispOps()
+    env = Env(tmp_path, Fakes(krisp=ops))
+    state = asyncio.run(env.service.krisp_probe_now(PROBE_MEETING.upper()))
+    assert state["ok"] is True and state["last_probe"]
+    assert env.store.setting("krisp_probe_meeting") == PROBE_MEETING
+    assert ops.probed == [PROBE_MEETING]
+    assert any(e == "queue.updated" and d["krisp"]["last_probe"] for e, d in env.events)
+    # без аргумента — проба той же встречей
+    asyncio.run(env.service.krisp_probe_now(None))
+    assert ops.probed == [PROBE_MEETING, PROBE_MEETING]
+    # не id — отказ, настройка прежняя
+    with pytest.raises(MTError) as e:
+        asyncio.run(env.service.krisp_probe_now("../../etc"))
+    assert e.value.code == E.BAD_REQUEST
+    assert env.store.setting("krisp_probe_meeting") == PROBE_MEETING
+    # пустая строка — убрать: проба больше не идёт
+    assert asyncio.run(env.service.krisp_probe_now(""))["last_probe"] is None
+    assert env.store.setting("krisp_probe_meeting") is None
+    assert len(ops.probed) == 2
+
+
+def test_prober_without_meeting_does_not_spin(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Без тестовой встречи `last_probe` пуст и «пора» всегда: проба пропускается и ждёт, а не крутится вхолостую."""
+    env = Env(tmp_path, Fakes(krisp=FakeKrispOps()))
+    calls = 0
+    real = env.service.krisp_probe
+
+    async def counted() -> JSON:
+        nonlocal calls
+        calls += 1
+        if calls > 20:
+            raise RuntimeError("проба крутится вхолостую")
+        return await real()
+
+    monkeypatch.setattr(env.service, "krisp_probe", counted)
+
+    async def go() -> None:
+        stop = asyncio.Event()
+        asyncio.get_running_loop().call_later(0.3, stop.set)
+        await env.service.run(stop)
+
+    asyncio.run(go())
+    assert calls == 1
