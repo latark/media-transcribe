@@ -5,7 +5,7 @@ import time
 from collections import Counter, defaultdict
 from pathlib import Path
 
-from media_transcribe.app.ports import JSON, Ports, Probe, StepContext
+from media_transcribe.app.ports import JSON, KrispOps, Ports, Probe, StepContext
 
 RESOURCE = {
     "probe": "net",
@@ -37,15 +37,19 @@ def synthetic_words(engine: str = "krisp") -> JSON:
 class Fakes:
     """Общее состояние подделок: счётчик вызовов, очередь сбоев на метод, замер одновременности по ресурсам."""
 
-    def __init__(
+    def __init__(  # noqa: PLR0913 — настройки подделок, все именованные после *
         self,
         *,
         subs: JSON | None = None,
         has_video: bool = True,
         title: str = "Синтетическая лекция",
         sleep: float = 0.0,
+        words: JSON | None = None,
+        krisp: KrispOps | None = None,
     ) -> None:
         self.subs = subs
+        self.words = words  # ответ Transcriber.words; нет — synthetic_words()
+        self.krisp = krisp
         self.has_video = has_video
         self.title = title
         self.sleep = sleep
@@ -83,6 +87,7 @@ class Fakes:
             frames=FakeFrames(self),
             transcriber=FakeTranscriber(self),
             cleaner=FakeCleaner(self),
+            krisp=self.krisp,
         )
 
 
@@ -143,7 +148,7 @@ class FakeTranscriber:
 
     def words(self, meeting_id: str, ctx: StepContext) -> JSON:
         self.f.hit("words")
-        return synthetic_words()
+        return self.f.words if self.f.words is not None else synthetic_words()
 
 
 class FakeCleaner:

@@ -1,6 +1,7 @@
 """Служба на подделках: путь до done, пропуски, повторы, системная ошибка, падение между шагами, ресурсы."""
 
 import asyncio
+import json
 from collections import Counter
 from pathlib import Path
 
@@ -348,6 +349,104 @@ def test_speakers_and_open(tmp_path: Path) -> None:
     words = (Path(done.result_dir) / "words.json").read_text(encoding="utf-8")
     assert "Лектор" in words
     assert env.service.open_path(job.id, "folder") == done.result_dir
+    md = Path(env.service.open_path(job.id, "transcript"))
+    assert md == Path(done.result_dir) / "transcript.md"
+    # Имя спикера в подписи абзаца — новое: transcript.md пересобран из words.json
+    assert md.read_text(encoding="utf-8") == "**Лектор | 00:00:00**\nраз два три\n"
+    quality = json.loads((Path(done.result_dir) / "quality.json").read_text(encoding="utf-8"))
+    assert quality["ok"] is True
+    assert quality["engine"] == "krisp"
+
+
+# --- шаг 6: качество, уборка только после проверки, проба Krisp ---
+
+
+def test_quality_fail_is_dead_and_meeting_stays(tmp_path: Path) -> None:
+    """Слова идут до 30-й секунды, а запись — 3 с (не от этой записи): QUALITY, встреча в корзину не уходит,
+    звук на месте."""
+    good = synthetic_words()
+    bad = {**good, "words": [*good["words"][:2], {"w": "три", "s": 2.0, "e": 30.0, "sp": "0"}]}
+    env = Env(tmp_path, Fakes(words=bad))
+    job = env.add()
+    env.drain()
+    dead = env.job(job.id)
+    assert (dead.state, dead.error_code) == (S.DEAD, E.QUALITY)
+    assert env.fakes.trashed == []
+    d = env.paths.job_dir(job.id)
+    assert (d / "audio.mp3").is_file()
+    assert not (d / "quality.json").exists()
+
+
+def test_clean_refuses_without_passed_quality(tmp_path: Path) -> None:
+    """Страж уборки: quality.json не `ok: true` — встречу не трогаем (QUALITY), даже если шаг дошёл до уборки."""
+    env = Env(tmp_path)
+    job = env.add()
+    env.drain(max_steps=len(STEPS) - 1)  # всё до уборки
+    assert env.job(job.id).state is S.CLEANING
+    d = env.paths.job_dir(job.id)
+    (d / "quality.json").write_text(json.dumps({"ok": False}), encoding="utf-8")
+    env.drain()
+    assert env.job(job.id).error_code == E.QUALITY
+    assert env.fakes.trashed == []
+
+
+class FakeKrispOps:
+    def __init__(self) -> None:
+        self.probe_error: MTError | None = None
+        self.used = 100
+        self.probed: list[str] = []
+
+    def probe(self, meeting_id: str) -> JSON:
+        self.probed.append(meeting_id)
+        if self.probe_error is not None:
+            raise self.probe_error
+        return {"ok": True, "words": 3}
+
+    def space(self, limit_bytes: int | None) -> JSON:
+        return {"used_bytes": self.used, "meetings": 2, "limit_bytes": limit_bytes}
+
+
+PROBE_MEETING = "0123456789abcdef0123456789abcdef"
+
+
+def test_krisp_probe_pauses_queue_and_clears(tmp_path: Path) -> None:
+    ops = FakeKrispOps()
+    env = Env(tmp_path, Fakes(krisp=ops))
+    # Без тестовой встречи проба не идёт и ничего не ломает
+    assert asyncio.run(env.service.krisp_probe())["last_probe"] is None
+    assert ops.probed == []
+    env.store.set_setting("krisp_probe_meeting", PROBE_MEETING)
+    ops.probe_error = MTError(E.SHAPE, "дерево не той формы")
+    assert asyncio.run(env.service.krisp_probe())["ok"] is False
+    q = env.service.queue_view()
+    assert q["pause_reasons"] == ["SHAPE"]
+    assert q["krisp"]["error"]["code"] == "SHAPE"
+    assert [(a["level"], a["code"]) for a in env.alerts()] == [("critical", "SHAPE")]
+    ops.probe_error = None
+    env.service.pause(None, "user")
+    assert asyncio.run(env.service.krisp_probe())["ok"] is True
+    assert env.service.queue_view()["pause_reasons"] == ["user"]  # снята только причина пробы
+    assert ops.probed == [PROBE_MEETING, PROBE_MEETING]
+    assert env.service._probe_due() > 0  # pyright: ignore[reportPrivateUsage] — следующая через сутки
+
+
+def test_krisp_probe_warns_low_space(tmp_path: Path) -> None:
+    ops = FakeKrispOps()
+    env = Env(tmp_path, Fakes(krisp=ops))
+    env.store.set_setting("krisp_probe_meeting", PROBE_MEETING)
+    env.store.set_setting("krisp_limit_bytes", 1000)
+    ops.used = 900
+    state = asyncio.run(env.service.krisp_probe())
+    assert state["space"]["used_bytes"] == 900
+    [alert] = env.alerts()
+    assert (alert["level"], alert["code"]) == ("warning", "KRISP_NO_SPACE")
+    assert env.service.queue_view()["paused"] is False
+
+
+def test_krisp_space_without_adapter_unsupported(tmp_path: Path) -> None:
+    env = Env(tmp_path)
     with pytest.raises(MTError) as e:
-        env.service.open_path(job.id, "transcript")  # transcript.md появится с шагом 6
-    assert e.value.code == E.NOT_FOUND
+        asyncio.run(env.service.krisp_space())
+    assert e.value.code == E.UNSUPPORTED
+    env = Env(tmp_path / "2", Fakes(krisp=FakeKrispOps()))
+    assert asyncio.run(env.service.krisp_space())["limit_bytes"] == 10 * 1000**3

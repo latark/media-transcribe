@@ -1,7 +1,7 @@
 # Ответы ffprobe, Krisp, демона CDP и yt-dlp — JSON без схемы; код перенесён из expert-corpus без
 # переписывания, поэтому строгий pyright не требует здесь типов у полей этих ответов (остальное — strict).
 # pyright: reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false
-"""Запасной путь для YouTube: сайт-скачиватель в рабочей вкладке Comet (решение пользователя 14.10.2026).
+"""Запасной путь для YouTube: сайт-скачиватель в рабочей вкладке браузера (решение пользователя 14.10.2026).
 
 Перенесено из expert-corpus/sites.py (и `download_via_site` из add.py) без изменения поведения. Это
 единственный модуль `src/`, который ходит в демон CDP (AGENTS.md; проверяет tests/test_no_cdp.py).
@@ -23,13 +23,16 @@ YouTube с наших адресов требует вход («Sign in to confi
 пользователь её пройдёт (до 10 мин), — сами капчу не проходим.
 
 Инкогнито (по предложению пользователя 14.10.2026): каждый сайт открывается в новом временном контексте
-браузера (`Target.createBrowserContext`) — без cookie, входов и истории Comet; загрузки всего контекста
+браузера (`Target.createBrowserContext`) — без cookie, входов и истории браузера; загрузки всего контекста
 (`Browser.setDownloadBehavior` с его id) — в рабочую папку, в том числе из новой вкладки, куда savefrom
 уводит ссылку на файл; в конце контекст уничтожается (`Target.disposeBrowserContext`) со всем, что сайт
 успел записать. Рабочая вкладка демона не трогается.
 
 Демон принимает команды только с паролем: файл `~/.config/cdp-daemon/token` (значение не печатаем).
-Нет файла или демон ответил 401 — `SiteError`; демон запускают `node ~/.claude/tools/cdp-daemon.mjs comet`.
+Нет файла или демон ответил 401 — `SiteError`; демон запускают `node ~/.claude/tools/cdp-daemon.mjs <браузер>`.
+
+Браузер и порт демона — из `~/.config/cdp-daemon/default.json` (`_cdp_default`, expert-corpus deef3e8): с
+04.12.2026 это Chrome на 9334, Comet выведен из работы. Нет файла или он битый — Chrome, 9334.
 
 Безопасность: сайты живут на рекламе. Работаем только в своей рабочей вкладке; загрузки этой вкладки —
 в рабочую папку корпуса (загрузки только этого временного контекста); вкладки, которые
@@ -57,7 +60,26 @@ from .ffmpeg import duration, has_video
 from .lock import comet
 from .ytdlp import same_length
 
-DAEMON = "http://127.0.0.1:9333"
+
+def _cdp_default() -> tuple[str, int]:
+    """(браузер, порт) демона CDP из `~/.config/cdp-daemon/default.json`; копия — tools/cdp_default.py."""
+    browser, port = "chrome", 9334
+    try:
+        d = json.loads((Path.home() / ".config" / "cdp-daemon" / "default.json").read_text())
+        if isinstance(d.get("browser"), str) and re.fullmatch(r"[A-Za-z0-9_-]+", d["browser"]):
+            browser = d["browser"]
+        if isinstance(d.get("port"), int) and not isinstance(d["port"], bool) and 0 < d["port"] < 65536:
+            port = d["port"]
+    except Exception:  # noqa: S110 — нет файла или он битый: значение по умолчанию
+        pass
+    return browser, port
+
+
+BROWSER, _PORT = _cdp_default()
+DAEMON = f"http://127.0.0.1:{_PORT}"
+# Имя приложения для osascript и bundle id для terminal-notifier: щелчок по уведомлению выводит браузер
+APPS = {"chrome": ("Google Chrome", "com.google.Chrome"), "comet": ("Comet", "ai.perplexity.comet")}
+APP_NAME, APP_BUNDLE = APPS.get(BROWSER, (BROWSER.capitalize(), ""))
 QSAVER = "https://q-saver.com/ru/"
 SAVEFROM = "https://savefrom.ru/quick-way-to-download-from-youtube/1"
 QUALITY = ("1080p", "720p", "480p", "360p")  # первое доступное (не платное)
@@ -74,7 +96,7 @@ def _cdp_token() -> str:  # пароль демона CDP (~/.claude/tools/cdp-d
         token = ""
     if not token:
         raise SiteError(
-            "нет пароля демона ~/.config/cdp-daemon/token — запусти `node ~/.claude/tools/cdp-daemon.mjs comet`"
+            f"нет пароля демона ~/.config/cdp-daemon/token — запусти `node ~/.claude/tools/cdp-daemon.mjs {BROWSER}`"
         )
     return token
 
@@ -93,7 +115,7 @@ def _call(path: str, body: dict[str, Any] | None = None, timeout: int = 120) -> 
         if e.code == 401:
             raise SiteError(
                 "демон CDP отклонил пароль (401) — проверь ~/.config/cdp-daemon/token и перезапусти "
-                "`node ~/.claude/tools/cdp-daemon.mjs comet`"
+                f"`node ~/.claude/tools/cdp-daemon.mjs {BROWSER}`"
             ) from None
         raise
     return res.get("result", res) if isinstance(res, dict) and "result" in res else res
@@ -184,7 +206,7 @@ def _eval(expr: str) -> Any:
             except json.JSONDecodeError:
                 return res
         return res
-    raise SiteError("демон Comet не отвечает на /eval")
+    raise SiteError("демон CDP не отвечает на /eval")
 
 
 def _click(find_js: str) -> dict[str, Any]:
@@ -261,11 +283,12 @@ def _is_mp4(path: Path) -> bool:
 
 def _ask_user_captcha(site: str, log: Log, wait_min: int = 10) -> None:
     """Капча: вкладку — на экран, уведомление пользователю, ждать, пока он её пройдёт."""
-    log(f"{site}: капча — нужна ваша помощь: вкладка {site} открыта в Comet, пройдите проверку")
+    log(f"{site}: капча — нужна ваша помощь: вкладка {site} открыта в {APP_NAME}, пройдите проверку")
     _cmd("Page.bringToFront")
-    subprocess.run(["osascript", "-e", 'tell application "Comet" to activate'], check=False)
-    # terminal-notifier 3 (UserNotifications): щелчок по уведомлению выводит Comet; без него — обычное уведомление
-    text = f"Пройдите проверку на {site} во вкладке Comet"
+    subprocess.run(["osascript", "-e", f'tell application "{APP_NAME}" to activate'], check=False)
+    # terminal-notifier 3 (UserNotifications): щелчок по уведомлению выводит браузер; без него — обычное уведомление
+    text = f"Пройдите проверку на {site} во вкладке {APP_NAME}"
+    activate = ["-activate", APP_BUNDLE] if APP_BUNDLE else []
     sent = any(
         os.path.exists(tn)
         and subprocess.run(
@@ -275,8 +298,7 @@ def _ask_user_captcha(site: str, log: Log, wait_min: int = 10) -> None:
                 "corpus add",
                 "-message",
                 text,
-                "-activate",
-                "ai.perplexity.comet",
+                *activate,
                 "-group",
                 "corpus-captcha",
             ],
@@ -345,7 +367,7 @@ def qsaver(url: str, work: Path, log: Log = print, wait_min: int = 60) -> Path:
     work.mkdir(parents=True, exist_ok=True)
     health = _call("/health") or {}
     if not health.get("connected"):
-        raise SiteError("демон Comet не подключён — `node ~/.claude/tools/cdp-daemon.mjs comet`")
+        raise SiteError(f"демон CDP не подключён — `node ~/.claude/tools/cdp-daemon.mjs {BROWSER}`")
     with comet("q-saver", log=log), incognito(work) as tab:
         started = time.time()
         _goto(QSAVER)
@@ -386,7 +408,7 @@ def qsaver(url: str, work: Path, log: Log = print, wait_min: int = 60) -> Path:
 
 
 def download_via_site(url: str, work: Path, yt: dict[str, Any], log: Log = log) -> tuple[Path, dict[str, Any]]:
-    """YouTube через сайт-скачиватель в Comet; длительность сверяется с YouTube (перенесено из add.py)."""
+    """YouTube через сайт-скачиватель в браузере; длительность сверяется с YouTube (перенесено из add.py)."""
     log(
         "YouTube требует вход, на Rutube ролика нет — качаю через сайт-скачиватель "
         f"({int(yt.get('duration') or 0) // 60} мин)"

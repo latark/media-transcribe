@@ -59,3 +59,48 @@ def delay(
 def exhausted(attempt: int, max_attempts: int = MAX_ATTEMPTS) -> bool:
     """Потолок: после `max_attempts` неудачных попыток шаг больше не повторяется."""
     return attempt >= max_attempts
+
+
+# --- ожидание Krisp и перевод ответов адаптеров в коды протокола ---
+
+POLL_FIRST: Final = 30.0
+POLL_CAP: Final = 5 * 60.0
+
+
+def poll_delay(n: int, *, first: float = POLL_FIRST, cap: float = POLL_CAP) -> float:
+    """Пауза перед опросом номер `n + 1` статуса Krisp: 30 с, 60, 120, 240, дальше 5 мин (без частого опроса)."""
+    n = max(n, 0)
+    return min(cap, first * 2.0**n) if n < 64 else cap
+
+
+def http_code(status: int | None, *, import_call: bool = False) -> str:
+    """Код протокола по ответу HTTP официального API Krisp. `status` None — ответа не было (сеть, TLS)."""
+    if status is None or status in (408, 425, 429) or status >= 500:
+        return e.NETWORK
+    if status == 401:
+        return e.NOT_LOGGED_IN  # ключ отозван или истёк: нужен владелец
+    if status == 403:
+        # 403 на POST /import — кончилось место тарифа (docs/krisp-api.md); на чтении — у ключа нет права
+        return e.KRISP_NO_SPACE if import_call else e.NOT_LOGGED_IN
+    if status in (404, 410):
+        return e.UNAVAILABLE
+    if 400 <= status < 500:
+        return e.BAD_REQUEST
+    return e.INTERNAL
+
+
+BRIDGE_CODES: dict[str, str] = {
+    "NO_BRIDGE": e.NO_BRIDGE,  # расширение не загружено или Chrome закрыт
+    "NOT_LOGGED_IN": e.NOT_LOGGED_IN,  # нет входа в app.krisp.ai
+    "SHAPE": e.SHAPE,  # сайт поменял API
+    "NOT_FOUND": e.UNAVAILABLE,  # встречи нет
+    "REFUSED": e.NOT_ALLOWED,  # мост отказался трогать встречу: не ручная загрузка, не наша, имя не то
+    "HTTP": e.NETWORK,
+    "TIMEOUT": e.NETWORK,
+    "IO": e.NETWORK,
+}
+
+
+def bridge_code(code: str | None) -> str:
+    """Код протокола по коду ошибки моста (browser-bridge); неизвестный — INTERNAL (повтор с потолком)."""
+    return BRIDGE_CODES.get(code or "", e.INTERNAL)

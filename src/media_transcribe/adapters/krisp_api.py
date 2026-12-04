@@ -38,7 +38,6 @@ API дают настоящие минуты.
 import bisect
 import json
 import os
-import re
 import subprocess
 import time
 import urllib.error
@@ -49,6 +48,7 @@ from pathlib import Path
 from typing import Any
 
 from ..core.errors import MediaError
+from ..core.transcript import HALLUCINATIONS, clean_text
 from .common import Log, ssl_context
 
 type Meeting = dict[str, Any]
@@ -72,21 +72,8 @@ IMPORTS = STATE_DIR / "imports.jsonl"  # наши загрузки: import, read
 PARAGRAPH_SECONDS = 30  # соседние фрагменты одного спикера склеиваются примерно до полуминуты
 PARAGRAPH_MAX_SECONDS = 60  # абзац по словам рвём и без конца предложения: ссылка не дальше минуты
 SENTENCE_END = (".", "?", "!", "…")
-# Сбой распознавания на тишине и шуме: модель выдаёт фразы, которых никто не говорил (встреча 04.10.2026 —
-# «Продолжение следует…» ~1700 раз, 16 % текста). Из расшифровки убираем; сырые слова (words.json) — как есть
-HALLUCINATIONS = re.compile(
-    r"(?:\.{3}\s*)?\b(?:Продолжение следует|Субтитры (?:сделал|создавал)[^.]*|"
-    r"Спасибо за просмотр|Редактор субтитров[^.]*)\s*(?:\.{1,3}|…)?",
-    re.I,
-)
-
-
-def clean_text(text: str) -> str:
-    """Убрать фразы-сбои; знаки препинания настоящей речи не трогать. Остались одни знаки — пустая строка."""
-    text = HALLUCINATIONS.sub(" ", text)
-    text = re.sub(r"(?:\s*\.{3}\s*){2,}", " … ", text)
-    text = re.sub(r"\s{2,}", " ", text).strip()
-    return "" if re.fullmatch(r"[\s.…,!?—-]*", text) else text
+# Фразы-сбои распознавания (HALLUCINATIONS) и их чистка (clean_text) живут в core/transcript.py: ими же
+# пользуется transcript.md службы. Здесь — те же объекты, для lib и expert-corpus.
 
 
 # Cloudflare перед API отвечает «error code: 1010» на подпись клиента Python-urllib по умолчанию
@@ -94,7 +81,14 @@ USER_AGENT = "expert-corpus/0.1 (+https://meeting-api-docs.krisp.ai)"
 
 
 class KrispError(MediaError):
-    pass
+    """Ошибка API Krisp. `status` — код HTTP ответа (None — ответа не было или ошибка не HTTP), `network` —
+    сеть или лимит запросов не дали ответа за все попытки. По ним служба выбирает код протокола
+    (`core.retry.http_code`); текст ошибки прежний — его читает expert-corpus."""
+
+    def __init__(self, message: str, *, status: int | None = None, network: bool = False) -> None:
+        super().__init__(message)
+        self.status = status
+        self.network = network
 
 
 def _key() -> str:
@@ -136,14 +130,20 @@ def _call(method: str, path: str, body: dict[str, Any] | None = None) -> dict[st
                 time.sleep(2**attempt)
                 continue
             if e.code == 409:
-                raise Processing(f"{method} {path}: 409 {detail}") from None
-            raise KrispError(f"{method} {path}: {e.code} {detail}") from None
+                raise Processing(f"{method} {path}: 409 {detail}", status=409) from None
+            raise KrispError(f"{method} {path}: {e.code} {detail}", status=e.code) from None
         except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
             # обрыв сети или TLS (13.10.2026: «UNEXPECTED_EOF_WHILE_READING» посреди долгого ожидания)
             if attempt == 5:
-                raise KrispError(f"{method} {path}: сеть — {e}") from None
+                raise KrispError(f"{method} {path}: сеть — {e}", network=True) from None
             time.sleep(2**attempt)
-    raise KrispError(f"{method} {path}: не ответил после 6 попыток (лимит запросов или сеть)")
+    raise KrispError(f"{method} {path}: не ответил после 6 попыток (лимит запросов или сеть)", network=True)
+
+
+def call(method: str, path: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Запрос к официальному API: ключ из Связки, повторы на 429 и сети. Для адаптеров службы
+    (`adapters/krisp.py`); ошибки — `KrispError` со `status`/`network`."""
+    return _call(method, path, body)
 
 
 def me() -> dict[str, Any]:
@@ -268,7 +268,9 @@ def words_markdown(words: Sequence[Sequence[Any]], meeting: Meeting) -> str:
     API отдаёт речь одного спикера одним фрагментом на всю запись (вебинар 12.10.2026: 21 448 слов —
     один фрагмент 0:00–2:18:13). Время каждого слова есть только на странице встречи
     (`[data-speech-time]`, снимает `tools/krisp_words.py`). Абзац закрываем на конце предложения, когда он
-    набрал ~30 с, и принудительно через 60 с; спикера слова берём из фрагмента API, куда оно попадает.
+    набрал ~30 с, и принудительно через 60 с. Слово — пара `[секунда, слово]` или тройка
+    `[секунда, слово, спикер]` (так пишет `tools/krisp_words.py`: `speakerIndex` реплики); спикер — из третьего
+    поля, а без него (или при `null`) — из фрагмента API, куда попадает время слова.
     """
     tr: dict[str, Any] = meeting.get("transcript") or {}
     speakers: dict[str, Any] = tr.get("speakers") or {}
@@ -285,11 +287,12 @@ def words_markdown(words: Sequence[Sequence[Any]], meeting: Meeting) -> str:
     current: object = None
     start = 0.0
     texts: list[str] = []
-    for raw_t, raw_word in words:  # ровно пара [секунда, слово], как в expert-corpus
+    for raw_t, raw_word, *rest in words:  # [секунда, слово] или [секунда, слово, спикер] (tools/krisp_words.py)
         t, word = float(raw_t), str(raw_word).strip()
         if not word:
             continue
-        speaker = speaker_at(t)
+        # Спикер слова со страницы точнее фрагмента API: API отдаёт речь спикера одним куском на всю запись
+        speaker = rest[0] if rest and rest[0] is not None else speaker_at(t)
         if texts:
             age = t - start
             sentence_done = texts[-1].endswith(SENTENCE_END)
@@ -376,7 +379,9 @@ def trashed_meetings(journal: Path | None = None) -> set[str]:
 
 
 __all__ = [
+    "HALLUCINATIONS",
     "KrispError",
+    "call",
     "clean_text",
     "fetch",
     "import_file",

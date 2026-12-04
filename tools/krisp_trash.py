@@ -16,7 +16,7 @@
 (`/m/<слаг>--<ID>`).
 
 В официальном API удаления нет, поэтому — через интерфейс: страница встречи → «⋯» → «Move to trash».
-Работает через общий демон Comet в фоновой рабочей вкладке, окно на экран не выводится: включаем
+Работает через общий демон CDP (браузер — из `~/.config/cdp-daemon/default.json`, с 04.12.2026 Chrome) в фоновой рабочей вкладке, окно на экран не выводится: включаем
 эмуляцию фокуса (`/open {focus:true}`; после работы выключаем — вкладка общая) и жмём настоящими
 событиями `Input.dispatchMouseEvent`. Пока расшифровка встречи в очереди, Krisp держит «Move to trash»
 неактивной (`disabled`) — такую встречу пропускаем с сообщением, повторить позже.
@@ -43,7 +43,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 from media_transcribe.adapters import krisp_api as krisp
 
-DAEMON = "http://127.0.0.1:9333"
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # tools/cdp_default.py: под -I папки скрипта нет в пути
+from cdp_default import BROWSER, DAEMON  # браузер и порт — из ~/.config/cdp-daemon/default.json (Chrome, 04.12.2026)
+
 CENTER = "const r=el.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2,disabled:!!el.disabled}"
 
 
@@ -54,7 +56,7 @@ def _cdp_token():  # пароль демона CDP (~/.claude/tools/cdp-daemon.m
         token = ""
     if not token:
         raise SystemExit(
-            "нет пароля демона ~/.config/cdp-daemon/token — запусти `node ~/.claude/tools/cdp-daemon.mjs comet`"
+            f"нет пароля демона ~/.config/cdp-daemon/token — запусти `node ~/.claude/tools/cdp-daemon.mjs {BROWSER}`"
         )
     return token
 
@@ -71,7 +73,7 @@ def call(path: str, body: dict | None = None, timeout: int = 90):
     except urllib.error.HTTPError as e:
         if e.code == 401:
             raise SystemExit(
-                "демон CDP отклонил пароль (401) — проверь ~/.config/cdp-daemon/token и перезапусти `node ~/.claude/tools/cdp-daemon.mjs comet`"
+                f"демон CDP отклонил пароль (401) — проверь ~/.config/cdp-daemon/token и перезапусти `node ~/.claude/tools/cdp-daemon.mjs {BROWSER}`"
             ) from None
         raise
     with r:
@@ -90,7 +92,7 @@ def evaluate(expr: str):
             return json.loads(res) if isinstance(res, str) and res[:1] in "{[" else res
         except json.JSONDecodeError:
             time.sleep(1)
-    raise RuntimeError("демон Comet не отвечает на /eval")
+    raise RuntimeError("демон CDP не отвечает на /eval")
 
 
 def click(point: dict) -> None:
