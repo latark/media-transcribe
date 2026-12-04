@@ -318,6 +318,23 @@ def test_cancel_with_files_after_upload_then_add_again(tmp_path: Path) -> None:
     assert env.fakes.languages == ["ru", "en"]
 
 
+def test_add_again_redoes_done_job_only(tmp_path: Path) -> None:
+    """`add --again`: готовое задание уходит в cancelled, ставится новое; незаконченное — возвращается как есть."""
+    env = Env(tmp_path)
+    first = env.add()
+    same, existing = asyncio.run(env.service.add(URL, Options(again=True)))
+    assert existing and same.id == first.id  # ещё не готово — не трогаем
+    env.drain()
+    assert env.job(first.id).state is S.DONE
+    plain, existing = asyncio.run(env.service.add(URL, Options(lang="en")))
+    assert existing and plain.id == first.id  # без --again готовое не переделываем
+    again, existing = asyncio.run(env.service.add(URL, Options(lang="en", again=True)))
+    assert not existing and again.id != first.id and again.lang == "en"
+    assert env.job(first.id).state is S.CANCELLED
+    env.drain()
+    assert env.job(again.id).state is S.DONE
+
+
 def test_now_goes_first(tmp_path: Path) -> None:
     env = Env(tmp_path)
     first = env.add()

@@ -12,7 +12,7 @@
 | op | args | result |
 |---|---|---|
 | `hello` | `{"v": 1, "client": "bar\|cli"}` | `{"v": 1, "server": "<версия пакета>"}` |
-| `add` | `{"target", "frames"?, "every"?, "subs"?, "title"?, "out"?, "now"?, "lang"?}` | `{"job": Job, "existing": bool}` |
+| `add` | `{"target", "frames"?, "every"?, "subs"?, "title"?, "out"?, "now"?, "lang"?, "again"?}` | `{"job": Job, "existing": bool}` |
 | `status` | `{}` | `{"queue": Queue, "jobs": [Job]}` (последние 50) |
 | `pause` | `{"job"?: id, "reason"?: "user\|power\|thermal"}` | `{}` (без `job` — вся очередь) |
 | `resume` | `{"job"?: id, "reason"?}` | `{}` |
@@ -103,3 +103,5 @@ Queue = {"paused": bool, "pause_reasons": [str], "running": int, "queued": int,
     снимает только эти три причины. Без настройки проба не идёт: `krisp.skipped`, `last_probe: null`. Операция
     `krisp_probe` проводит пробу сразу; с `meeting` сначала запоминает тестовую встречу (пустая строка — убрать
     настройку), не id из 32 hex — `BAD_REQUEST`. Ответ — новое `queue.krisp`, следом событие `queue.updated`.
+
+`add` с `again: true`: если задание с тем же ключом готово (`done`), оно переходит в `cancelled` (папка результата остаётся) и ставится новое; незаконченное возвращается как есть (`existing: true`).
