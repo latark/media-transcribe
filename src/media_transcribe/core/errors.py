@@ -1,6 +1,15 @@
-"""Коды ошибок (docs/reference/protocol.md, «Коды ошибок») и исключение с кодом."""
+"""Исключения пакета и коды ошибок протокола (docs/reference/protocol.md, «Коды ошибок»).
+
+От `MediaError` наследуют все ошибки адаптеров (скачивание, ffprobe, Krisp, сайты); `MTError` — ошибка с кодом
+протокола, её понимает служба.
+"""
 
 from typing import Final
+
+
+class MediaError(RuntimeError):
+    """Базовая ошибка media-transcribe. expert-corpus ловит её под своим именем `AddError`."""
+
 
 VERSION: Final = "VERSION"
 BAD_REQUEST: Final = "BAD_REQUEST"
@@ -19,7 +28,7 @@ QUALITY: Final = "QUALITY"
 INTERNAL: Final = "INTERNAL"
 
 
-class MTError(Exception):
+class MTError(MediaError):
     """Ошибка с кодом из протокола. Её бросают адаптеры, служба и разбор запросов."""
 
     def __init__(self, code: str, message: str) -> None:
