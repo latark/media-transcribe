@@ -221,6 +221,32 @@ def test_abandoned_import_uploads_again(kit: Kit, audio: Path) -> None:
     assert kit.events() == ["intent", "import", "abandoned", "intent", "import", "ready"]
 
 
+def test_pieces_journal_each_name_and_retry_skips_ready(kit: Kit, audio: Path) -> None:
+    """Куски записи — встречи `mt: <ключ> #n/N (<дата>)`: журнал на каждое имя. Сбой на втором куске, повтор:
+    первый берётся из журнала без запросов к Krisp; обе встречи — свои (слова и корзина пускают)."""
+    first, second = (f"mt: youtube:AbCdEfGhI_- #{n}/2 (2026-12-04)" for n in (1, 2))
+    kit.api.statuses = [{"status": "ready", "meeting_id": MID}]
+    assert kit.tr.upload(audio, first, Ctx()) == MID
+    kit.api.fail_import = krisp_api.KrispError("POST /import: сеть", status=None)
+    with pytest.raises(MTError):
+        kit.tr.upload(audio, second, Ctx())
+    kit.api.fail_import = None
+    kit.api.calls.clear()
+    assert kit.tr.upload(audio, first, Ctx()) == MID
+    assert kit.api.calls == []  # повтор: первый кусок не загружается заново
+    kit.api.meetings = []
+    kit.api.statuses = [{"status": "ready", "meeting_id": FOREIGN}]
+    assert kit.tr.upload(audio, second, Ctx()) == FOREIGN
+    assert kit.journal.own() == {MID: first, FOREIGN: second}
+    kit.fb.answers["krisp.trash"] = {"trashed": True}
+    kit.cleaner.trash(MID, Ctx())
+    kit.cleaner.trash(FOREIGN, Ctx())
+    assert kit.fb.calls == [
+        ("krisp.trash", {"id": MID, "name": first}),
+        ("krisp.trash", {"id": FOREIGN, "name": second}),
+    ]
+
+
 def test_403_on_import_is_no_space(kit: Kit, audio: Path) -> None:
     kit.api.fail_import = krisp_api.KrispError("POST /import: 403 storage", status=403)
     with pytest.raises(MTError) as e:

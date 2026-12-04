@@ -46,7 +46,9 @@ class Env:
         return [d for e, d in self.events if e == "alert"]
 
 
-ALL_CALLS = Counter({n: 1 for n in ("probe", "subtitles", "fetch", "audio", "frames", "upload", "wait", "words")})
+ALL_CALLS = Counter(
+    {n: 1 for n in ("probe", "subtitles", "fetch", "audio", "silences", "frames", "upload", "wait", "words")}
+)
 ALL_CALLS["trash"] = 1
 
 
@@ -343,7 +345,7 @@ def test_speakers_and_open(tmp_path: Path) -> None:
     env = Env(tmp_path)
     job = env.add()
     env.drain()
-    env.service.speakers(job.id, {"0": "Лектор"})
+    env.service.speakers(job.id, {"1": "Лектор"})
     done = env.job(job.id)
     assert done.result_dir
     words = (Path(done.result_dir) / "words.json").read_text(encoding="utf-8")
