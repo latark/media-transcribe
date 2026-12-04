@@ -52,6 +52,7 @@ class Fakes:
         audio_seconds: float = 3.0,
         silences: tuple[tuple[float, float], ...] = (),
         words_for: Callable[[str], JSON] | None = None,
+        language: str | None = None,
     ) -> None:
         self.subs = subs
         self.words = words  # ответ Transcriber.words; нет — synthetic_words()
@@ -61,12 +62,15 @@ class Fakes:
         self.words_for = words_for  # слова по id встречи (куски); нет — self.words
         self.cuts: list[tuple[float, float]] = []
         self.has_video = has_video
+        self.language = language  # язык записи по площадке — ответ Fetcher.probe
         self.title = title
         self.sleep = sleep
         self.calls: Counter[str] = Counter()
         self.fail: defaultdict[str, list[BaseException | None]] = defaultdict(list)  # None — этот вызов без сбоя
         self.uploaded: list[str] = []
+        self.languages: list[str] = []  # язык каждой загрузки
         self.trashed: list[str] = []
+        self.trash_seconds: list[float | None] = []  # длина куска, переданная уборке
         self._lock = threading.Lock()
         self._active: Counter[str] = Counter()
         self.max_active: Counter[str] = Counter()
@@ -107,7 +111,7 @@ class FakeFetcher:
 
     def probe(self, source: str, ctx: StepContext) -> Probe:
         self.f.hit("probe")
-        return Probe(title=self.f.title, duration=3.0, has_video=self.f.has_video)
+        return Probe(title=self.f.title, duration=3.0, has_video=self.f.has_video, language=self.f.language)
 
     def subtitles(self, source: str, auto: bool, ctx: StepContext) -> JSON | None:
         self.f.hit("subtitles")
@@ -157,12 +161,13 @@ class FakeTranscriber:
     def __init__(self, f: Fakes) -> None:
         self.f = f
 
-    def upload(self, audio: Path, name: str, ctx: StepContext) -> str:
+    def upload(self, audio: Path, name: str, language: str, ctx: StepContext) -> str:
         assert audio.is_file()
         ctx.progress(1.0, "Загружаю в Krisp")
         self.f.hit("upload")
         mid = f"meeting-{len(self.f.uploaded) + 1}"
         self.f.uploaded.append(name)
+        self.f.languages.append(language)
         return mid
 
     def wait(self, meeting_id: str, ctx: StepContext) -> None:
@@ -179,9 +184,10 @@ class FakeCleaner:
     def __init__(self, f: Fakes) -> None:
         self.f = f
 
-    def trash(self, meeting_id: str, ctx: StepContext) -> None:
+    def trash(self, meeting_id: str, seconds: float | None, ctx: StepContext) -> None:
         self.f.hit("trash")
         self.f.trashed.append(meeting_id)
+        self.f.trash_seconds.append(seconds)
 
 
 class QuietCtx:

@@ -71,11 +71,16 @@ def pieces(duration: float, silences: Sequence[Silence], limit: float) -> list[d
     return out
 
 
-def meeting_name(key: str, date: str, n: int, total: int) -> str:
-    """Имя встречи Krisp. Один кусок — прежнее `mt: <ключ> (<дата>)`: по нему журнал узнаёт старые загрузки."""
+def meeting_name(key: str, date: str, n: int, total: int, job: int | None = None) -> str:
+    """Имя встречи Krisp: `mt: <ключ>[ #n/N] (<дата>[, job <номер задания>])`.
+
+    Номер задания в имени — с 05.12.2026: журнал загрузок ведётся по имени, и без номера то же видео, поставленное
+    заново в тот же день (после `cancel`, например с другим языком), получило бы встречи старого задания вместо
+    новой загрузки. Без `job` — прежнее имя (старые загрузки в журнале)."""
+    tail = f"{date}, job {job}" if job is not None else date
     if total <= 1:
-        return f"mt: {key} ({date})"
-    return f"mt: {key} #{n}/{total} ({date})"
+        return f"mt: {key} ({tail})"
+    return f"mt: {key} #{n}/{total} ({tail})"
 
 
 def default_name(key: str) -> str:

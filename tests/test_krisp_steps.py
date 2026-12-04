@@ -28,6 +28,8 @@ ROOT = Path(__file__).resolve().parent.parent
 NAME = "mt: youtube:AbCdEfGhI_- (2026-12-04)"
 MID = "0123456789abcdef0123456789abcdef"
 FOREIGN = "fedcba9876543210fedcba9876543210"
+SECONDS = 7190.5  # длина куска звука, которую служба передаёт уборке
+RENAMED = "Синтетик <> Пример"  # так Krisp сам называет встречу после расшифровки (ИИ-заголовок)
 
 type JSON = dict[str, Any]
 
@@ -106,9 +108,25 @@ class FakeBridge:
         return ans
 
 
-def tree(mid: str = MID) -> JSON:
+def tree(
+    mid: str = MID,
+    *,
+    name: str = RENAMED,
+    source: str | None = "upload",
+    app: str | None = "Manual Import",
+    duration: object = SECONDS,
+) -> JSON:
+    """Ответ `krisp.tree` (вымышленная встреча): по умолчанию — ручная загрузка длиной SECONDS (в секундах),
+    которую Krisp уже переименовал."""
     return {
         "id": mid,
+        "name": name,
+        "status": "ready",
+        "duration": duration,
+        "meeting_source": source,
+        "app_name": app,
+        "deleted_at": None,
+        "hard_delete_at": None,
         "transcripts": [
             {"id": "t", "status": "uploaded", "language": "ru", "updated_at": "2026-12-04",
              "speech_data": [{"speakerIndex": 0, "speech": {"start": 0, "end": 2, "text": "раз два",
@@ -159,11 +177,12 @@ def kit(tmp_path: Path) -> Kit:
 def test_upload_journal_intent_before_import(kit: Kit, audio: Path) -> None:
     kit.api.statuses = [{"status": "processing"}, {"status": "processing"}, {"status": "ready", "meeting_id": MID}]
     ctx = Ctx()
-    assert kit.tr.upload(audio, NAME, ctx) == MID
+    assert kit.tr.upload(audio, NAME, "en", ctx) == MID
     assert kit.events() == ["intent", "import", "ready"]
     first = next(kit.journal.entries())
-    assert first["name"] == NAME and first["size"] == audio.stat().st_size
-    assert kit.api.calls[0] == ("POST", "/import", {"title": NAME, "language": "ru", "size": audio.stat().st_size})
+    assert first["name"] == NAME and first["size"] == audio.stat().st_size and first["language"] == "en"
+    # язык — от службы (задание), а не зашитый ru: английский ролик иначе приходит русским переводом
+    assert kit.api.calls[0] == ("POST", "/import", {"title": NAME, "language": "en", "size": audio.stat().st_size})
     assert kit.puts == [("https://s3.example/put", audio.stat().st_size)]
     assert (1.0, None) in ctx.progress_calls
     # Опрос с нарастающим шагом 30 → 60 с, а не каждую секунду
@@ -173,9 +192,9 @@ def test_upload_journal_intent_before_import(kit: Kit, audio: Path) -> None:
 
 def test_upload_again_returns_journal_meeting(kit: Kit, audio: Path) -> None:
     kit.api.statuses = [{"status": "ready", "meeting_id": MID}]
-    kit.tr.upload(audio, NAME, Ctx())
+    kit.tr.upload(audio, NAME, "ru", Ctx())
     kit.api.calls.clear()
-    assert kit.tr.upload(audio, NAME, Ctx()) == MID
+    assert kit.tr.upload(audio, NAME, "ru", Ctx()) == MID
     assert kit.api.calls == []  # повтор шага — без второй загрузки
 
 
@@ -183,13 +202,13 @@ def test_crash_after_intent_finds_meeting_by_name(kit: Kit, audio: Path) -> None
     """Сбой между записью намерения и ответом POST /import: встреча могла создаться — ищем по имени."""
     kit.api.fail_import = krisp_api.KrispError("сеть", network=True)
     with pytest.raises(MTError) as e:
-        kit.tr.upload(audio, NAME, Ctx())
+        kit.tr.upload(audio, NAME, "ru", Ctx())
     assert e.value.code == E.NETWORK
     assert kit.events() == ["intent"]
     kit.api.fail_import = None
     kit.api.meetings = [{"id": FOREIGN, "title": NAME + " (копия)"}, {"id": MID, "title": NAME}]
     kit.api.calls.clear()
-    assert kit.tr.upload(audio, NAME, Ctx()) == MID
+    assert kit.tr.upload(audio, NAME, "ru", Ctx()) == MID
     assert kit.api.paths() == ["GET /meetings"]  # новой загрузки нет
     query = kit.api.calls[0][1]
     assert "ownership=mine" in query
@@ -201,7 +220,7 @@ def test_crash_after_intent_not_found_uploads_again(kit: Kit, audio: Path) -> No
     kit.journal.append({"event": "intent", "name": NAME, "size": 1})
     kit.api.meetings = []
     kit.api.statuses = [{"status": "ready", "meeting_id": MID}]
-    assert kit.tr.upload(audio, NAME, Ctx()) == MID
+    assert kit.tr.upload(audio, NAME, "ru", Ctx()) == MID
     assert kit.api.paths()[:2] == ["GET /meetings", "POST /import"]
 
 
@@ -209,7 +228,7 @@ def test_crash_after_import_resumes_waiting(kit: Kit, audio: Path) -> None:
     kit.journal.append({"event": "intent", "name": NAME, "size": 1})
     kit.journal.append({"event": "import", "name": NAME, "import_id": "imp-0"})
     kit.api.statuses = [{"status": "processing"}, {"status": "ready", "meeting_id": MID}]
-    assert kit.tr.upload(audio, NAME, Ctx()) == MID
+    assert kit.tr.upload(audio, NAME, "ru", Ctx()) == MID
     assert "POST /import" not in kit.api.paths()
 
 
@@ -217,7 +236,7 @@ def test_abandoned_import_uploads_again(kit: Kit, audio: Path) -> None:
     kit.journal.append({"event": "intent", "name": NAME, "size": 1})
     kit.journal.append({"event": "import", "name": NAME, "import_id": "imp-0"})
     kit.api.statuses = [{"status": "uploading"}, {"status": "ready", "meeting_id": MID}]
-    assert kit.tr.upload(audio, NAME, Ctx()) == MID
+    assert kit.tr.upload(audio, NAME, "ru", Ctx()) == MID
     assert kit.events() == ["intent", "import", "abandoned", "intent", "import", "ready"]
 
 
@@ -226,22 +245,27 @@ def test_pieces_journal_each_name_and_retry_skips_ready(kit: Kit, audio: Path) -
     первый берётся из журнала без запросов к Krisp; обе встречи — свои (слова и корзина пускают)."""
     first, second = (f"mt: youtube:AbCdEfGhI_- #{n}/2 (2026-12-04)" for n in (1, 2))
     kit.api.statuses = [{"status": "ready", "meeting_id": MID}]
-    assert kit.tr.upload(audio, first, Ctx()) == MID
+    assert kit.tr.upload(audio, first, "ru", Ctx()) == MID
     kit.api.fail_import = krisp_api.KrispError("POST /import: сеть", status=None)
     with pytest.raises(MTError):
-        kit.tr.upload(audio, second, Ctx())
+        kit.tr.upload(audio, second, "ru", Ctx())
     kit.api.fail_import = None
     kit.api.calls.clear()
-    assert kit.tr.upload(audio, first, Ctx()) == MID
+    assert kit.tr.upload(audio, first, "ru", Ctx()) == MID
     assert kit.api.calls == []  # повтор: первый кусок не загружается заново
     kit.api.meetings = []
     kit.api.statuses = [{"status": "ready", "meeting_id": FOREIGN}]
-    assert kit.tr.upload(audio, second, Ctx()) == FOREIGN
+    assert kit.tr.upload(audio, second, "ru", Ctx()) == FOREIGN
     assert kit.journal.own() == {MID: first, FOREIGN: second}
     kit.fb.answers["krisp.trash"] = {"trashed": True}
-    kit.cleaner.trash(MID, Ctx())
-    kit.cleaner.trash(FOREIGN, Ctx())
-    assert kit.fb.calls == [
+
+    def by_id(a: JSON) -> JSON:
+        return tree(str(a["id"]), name=first if a["id"] == MID else second)
+
+    kit.fb.answers["krisp.tree"] = by_id
+    kit.cleaner.trash(MID, SECONDS, Ctx())
+    kit.cleaner.trash(FOREIGN, SECONDS, Ctx())
+    assert [c for c in kit.fb.calls if c[0] == "krisp.trash"] == [
         ("krisp.trash", {"id": MID, "name": first}),
         ("krisp.trash", {"id": FOREIGN, "name": second}),
     ]
@@ -250,7 +274,7 @@ def test_pieces_journal_each_name_and_retry_skips_ready(kit: Kit, audio: Path) -
 def test_403_on_import_is_no_space(kit: Kit, audio: Path) -> None:
     kit.api.fail_import = krisp_api.KrispError("POST /import: 403 storage", status=403)
     with pytest.raises(MTError) as e:
-        kit.tr.upload(audio, NAME, Ctx())
+        kit.tr.upload(audio, NAME, "ru", Ctx())
     assert e.value.code == E.KRISP_NO_SPACE
 
 
@@ -267,7 +291,7 @@ def test_import_answer_shape(kit: Kit, audio: Path, answer: JSON) -> None:
 
     kit.tr.api = api
     with pytest.raises(MTError) as e:
-        kit.tr.upload(audio, NAME, Ctx())
+        kit.tr.upload(audio, NAME, "ru", Ctx())
     assert e.value.code == E.SHAPE
 
 
@@ -278,21 +302,21 @@ def test_import_answer_shape(kit: Kit, audio: Path, answer: JSON) -> None:
 def test_import_status_shape(kit: Kit, audio: Path, status: JSON) -> None:
     kit.api.statuses = [status]
     with pytest.raises(MTError) as e:
-        kit.tr.upload(audio, NAME, Ctx())
+        kit.tr.upload(audio, NAME, "ru", Ctx())
     assert e.value.code == E.SHAPE
 
 
 def test_import_failed(kit: Kit, audio: Path) -> None:
     kit.api.statuses = [{"status": "failed", "error": "bad file"}]
     with pytest.raises(MTError):
-        kit.tr.upload(audio, NAME, Ctx())
+        kit.tr.upload(audio, NAME, "ru", Ctx())
     assert kit.events()[-1] == "failed"
     assert kit.journal.state(NAME).phase == "none"  # следующая попытка — новая загрузка
 
 
 def test_upload_refuses_foreign_name(kit: Kit, audio: Path) -> None:
     with pytest.raises(MTError) as e:
-        kit.tr.upload(audio, "Созвон с банком", Ctx())
+        kit.tr.upload(audio, "Созвон с банком", "ru", Ctx())
     assert e.value.code == E.BAD_REQUEST
     assert kit.api.calls == []
 
@@ -331,6 +355,13 @@ def test_words_via_bridge_for_own_meeting(kit: Kit) -> None:
     w = kit.tr.words(MID, Ctx())
     assert [x["w"] for x in w["words"]] == ["раз", "два"]
     assert kit.fb.calls == [("krisp.tree", {"id": MID})]
+    # что Krisp показал о встрече — в журнал: имя журнала, имя Krisp сейчас, источник и длительность
+    seen = list(kit.journal.entries())[-1]
+    keys = ("event", "name", "meeting_id", "krisp_name", "meeting_source", "app_name", "duration")
+    assert {k: seen[k] for k in keys} == {
+        "event": "seen", "name": NAME, "meeting_id": MID, "krisp_name": RENAMED, "meeting_source": "upload",
+        "app_name": "Manual Import", "duration": SECONDS}  # fmt: skip
+    assert kit.journal.own() == {MID: NAME}  # событие seen своей встречи не создаёт
 
 
 def test_foreign_meeting_never_reaches_bridge(kit: Kit) -> None:
@@ -341,7 +372,7 @@ def test_foreign_meeting_never_reaches_bridge(kit: Kit) -> None:
             kit.tr.words(mid, Ctx())
         assert e.value.code == E.NOT_ALLOWED
         with pytest.raises(MTError) as e:
-            kit.cleaner.trash(mid, Ctx())
+            kit.cleaner.trash(mid, SECONDS, Ctx())
         assert e.value.code == E.NOT_ALLOWED
     assert kit.fb.calls == []
 
@@ -364,41 +395,135 @@ def test_own_needs_intent_and_ready_with_service_name(kit: Kit, entries: list[JS
         kit.journal.append(e)
     assert kit.journal.own() == {}
     with pytest.raises(MTError) as err:
-        kit.cleaner.trash(MID, Ctx())
+        kit.cleaner.trash(MID, SECONDS, Ctx())
     assert err.value.code == E.NOT_ALLOWED
     assert kit.fb.calls == []
 
 
 def test_trash_own_meeting_once(kit: Kit) -> None:
     own(kit)
+    kit.fb.answers["krisp.tree"] = tree(name=NAME)
     kit.fb.answers["krisp.trash"] = {"trashed": True, "already": False, "hard_delete_at": "2027-01-03"}
-    kit.cleaner.trash(MID, Ctx())
-    kit.cleaner.trash(MID, Ctx())  # повтор шага — мост второй раз не зовётся
-    assert kit.fb.calls == [("krisp.trash", {"id": MID, "name": NAME})]
+    kit.cleaner.trash(MID, SECONDS, Ctx())
+    kit.cleaner.trash(MID, SECONDS, Ctx())  # повтор шага — мост второй раз не зовётся
+    assert kit.fb.calls == [("krisp.tree", {"id": MID}), ("krisp.trash", {"id": MID, "name": NAME})]
     assert kit.events()[-1] == "trashed"
+
+
+def test_trash_renamed_meeting_passes_current_name(kit: Kit) -> None:
+    """Живая проба 05.12.2026: Krisp сам переименовал кусок после расшифровки, мост сверяет текущее имя. id — из
+    своего журнала, мосту — имя, которое у встречи сейчас; в журнале остаётся имя загрузки."""
+    own(kit)
+    kit.fb.answers["krisp.tree"] = tree()
+    kit.fb.answers["krisp.trash"] = {"trashed": True, "already": False, "hard_delete_at": "2027-01-04"}
+    kit.cleaner.trash(MID, SECONDS, Ctx())
+    assert kit.fb.calls == [("krisp.tree", {"id": MID}), ("krisp.trash", {"id": MID, "name": RENAMED})]
+    last = list(kit.journal.entries())[-1]
+    assert (last["event"], last["name"], last["krisp_name"], last["unit"]) == ("trashed", NAME, RENAMED, "s")
+    assert kit.journal.trashed() == {MID}
+
+
+@pytest.mark.parametrize(
+    ("krisp_duration", "unit"),
+    [
+        (SECONDS, "s"),
+        (round(SECONDS), "s"),  # целые секунды
+        (SECONDS * 1000, "ms"),  # единицы duration не разведаны: миллисекунды тоже
+        (SECONDS + 200, "s"),  # в допуске 3 % (215 с у двух часов)
+        (SECONDS * 1000 - 200_000, "ms"),
+    ],
+)
+def test_trash_duration_in_seconds_or_ms(kit: Kit, krisp_duration: float, unit: str) -> None:
+    own(kit)
+    kit.fb.answers["krisp.tree"] = tree(duration=krisp_duration)
+    kit.fb.answers["krisp.trash"] = {"trashed": True}
+    kit.cleaner.trash(MID, SECONDS, Ctx())
+    assert list(kit.journal.entries())[-1]["unit"] == unit
+
+
+@pytest.mark.parametrize(
+    ("answer", "seconds", "why"),
+    [
+        (tree(source="app"), SECONDS, "не ручная загрузка"),  # запись созвона
+        (tree(app="Zoom"), SECONDS, "не ручная загрузка"),
+        (tree(source=None, app=None), SECONDS, "не ручная загрузка"),
+        (tree(duration=SECONDS + 300), SECONDS, "не совпала"),  # вне 3 %
+        (tree(duration=SECONDS / 2), SECONDS, "не совпала"),  # чужой кусок того же ролика
+        (tree(duration=SECONDS * 1000 + 300_000), SECONDS, "не совпала"),
+        (tree(duration=60.0), 60.0 * 1000, "не совпала"),  # секунды против мс не путаются
+        (tree(duration=None), SECONDS, "длительность"),
+        (tree(duration="7190"), SECONDS, "длительность"),
+        (tree(duration=True), SECONDS, "длительность"),
+        (tree(), None, "длина куска неизвестна"),
+        (tree(), 0.0, "длина куска неизвестна"),
+        (tree(name=""), SECONDS, "нет имени"),
+    ],
+)
+def test_trash_refuses_not_manual_or_other_duration(kit: Kit, answer: JSON, seconds: float | None, why: str) -> None:
+    """Перед корзиной — свежий krisp.tree: не ручная загрузка или длительность не та — NOT_ALLOWED (задание dead),
+    мост krisp.trash не зовётся, встреча остаётся в Krisp."""
+    own(kit)
+    kit.fb.answers["krisp.tree"] = answer
+    kit.fb.answers["krisp.trash"] = {"trashed": True}
+    with pytest.raises(MTError) as e:
+        kit.cleaner.trash(MID, seconds, Ctx())
+    assert e.value.code == E.NOT_ALLOWED and why in e.value.message
+    assert [op for op, _ in kit.fb.calls] == ["krisp.tree"]
+    assert kit.journal.trashed() == set()
+
+
+def test_trash_tree_of_other_meeting_is_shape(kit: Kit) -> None:
+    own(kit)
+    kit.fb.answers["krisp.tree"] = tree(FOREIGN)
+    with pytest.raises(MTError) as e:
+        kit.cleaner.trash(MID, SECONDS, Ctx())
+    assert e.value.code == E.SHAPE
+    assert [op for op, _ in kit.fb.calls] == ["krisp.tree"]
 
 
 def test_trash_gone_is_ok(kit: Kit) -> None:
     own(kit)
+    kit.fb.answers["krisp.tree"] = tree()
     kit.fb.answers["krisp.trash"] = {"gone": True}
-    kit.cleaner.trash(MID, Ctx())
+    kit.cleaner.trash(MID, SECONDS, Ctx())
     assert kit.journal.trashed() == {MID}
+
+
+def test_trash_meeting_missing_in_tree_is_gone(kit: Kit) -> None:
+    """Встречи уже нет (krisp.tree — NOT_FOUND моста → UNAVAILABLE): отметка trashed с gone, корзина не зовётся."""
+    own(kit)
+    kit.fb.answers["krisp.tree"] = MTError(E.UNAVAILABLE, "мост krisp.tree: встречи нет")
+    kit.cleaner.trash(MID, SECONDS, Ctx())
+    assert [op for op, _ in kit.fb.calls] == ["krisp.tree"]
+    assert kit.journal.trashed() == {MID}
+    assert list(kit.journal.entries())[-1]["gone"] is True
+
+
+def test_trash_tree_other_errors_pass_through(kit: Kit) -> None:
+    own(kit)
+    kit.fb.answers["krisp.tree"] = MTError(E.NETWORK, "мост: обрыв")
+    with pytest.raises(MTError) as e:
+        kit.cleaner.trash(MID, SECONDS, Ctx())
+    assert e.value.code == E.NETWORK
+    assert kit.journal.trashed() == set()
 
 
 def test_trash_refused_by_bridge_is_not_allowed(kit: Kit) -> None:
     own(kit)
+    kit.fb.answers["krisp.tree"] = tree()
     kit.fb.answers["krisp.trash"] = MTError(E.NOT_ALLOWED, "мост krisp.trash: REFUSED")
     with pytest.raises(MTError) as e:
-        kit.cleaner.trash(MID, Ctx())
+        kit.cleaner.trash(MID, SECONDS, Ctx())
     assert e.value.code == E.NOT_ALLOWED
     assert kit.journal.trashed() == set()
 
 
 def test_trash_answer_shape(kit: Kit) -> None:
     own(kit)
+    kit.fb.answers["krisp.tree"] = tree()
     kit.fb.answers["krisp.trash"] = {"ok": 1}
     with pytest.raises(MTError) as e:
-        kit.cleaner.trash(MID, Ctx())
+        kit.cleaner.trash(MID, SECONDS, Ctx())
     assert e.value.code == E.SHAPE
 
 

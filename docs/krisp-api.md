@@ -21,7 +21,7 @@
 | `GET /meetings/{id}` | read | встреча; `fields=transcript` — фрагменты `{speaker, text, start, end}` в секундах и `speakers`; `fields=notes` — заметки и итоги |
 | `GET /action-items` | read | задачи из встреч |
 | `GET /tags` | read | метки (только чтение, назначить метку нельзя) |
-| `POST /import` | write | `title`, `language` (`ru` или `auto`), `size` ≤ 1 ГБ, `duration` (справочно) → `import_id`, `url` (S3 PUT), `expires_at` |
+| `POST /import` | write | `title`, `language` (`ru` или `auto`; служба шлёт `lang` задания — ISO 639-1 или `auto`, какие ещё коды Krisp берёт, не проверено), `size` ≤ 1 ГБ, `duration` (справочно) → `import_id`, `url` (S3 PUT), `expires_at` |
 | `GET /import/{id}/status` | read | `uploading` → `processing` → `ready` (+`meeting_id`) или `failed` (+`error`) |
 
 **Чего в API нет:** папок, назначения меток, удаления встреч, слов с таймкодами, вебхуков. Папка и

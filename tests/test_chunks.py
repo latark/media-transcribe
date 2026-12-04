@@ -81,6 +81,11 @@ def test_pieces_mark_silent() -> None:
 def test_meeting_names() -> None:
     assert chunks.meeting_name("youtube:x", "2026-12-04", 1, 1) == "mt: youtube:x (2026-12-04)"  # как до кусков
     assert chunks.meeting_name("youtube:x", "2026-12-04", 2, 3) == "mt: youtube:x #2/3 (2026-12-04)"
+    # с 05.12.2026 — с номером задания: то же видео заново в тот же день — другое имя, новая загрузка
+    assert chunks.meeting_name("youtube:x", "2026-12-04", 1, 1, 7) == "mt: youtube:x (2026-12-04, job 7)"
+    assert chunks.meeting_name("youtube:x", "2026-12-04", 2, 3, 7) == "mt: youtube:x #2/3 (2026-12-04, job 7)"
+    assert chunks.meeting_name("youtube:x", "2026-12-04", 1, 1, 7) != chunks.meeting_name("youtube:x", "2026-12-04",
+                                                                                            1, 1, 8)  # fmt: skip
 
 
 # --- склейка ---
@@ -161,6 +166,34 @@ def test_silence_at_end_does_not_fail_quality() -> None:
     q = quality.check(w, 4200.0, speech_end=3600.0)
     assert q["ok"] is True
     assert q["speech_end_seconds"] == 3600.0
+
+
+def test_wpm_counts_speech_not_trailing_silence() -> None:
+    """15 минут речи и 3 часа тишины после неё: по всей длине звука — около 8 слов в минуту (dead), по речи — 100."""
+    w = {"engine": "krisp", "words": lecture(15)}
+    audio = 15 * 60 + 3 * 3600.0
+    q = quality.check(w, audio, speech_end=900.0)
+    assert q["ok"] is True
+    assert q["wpm"] == pytest.approx(100.0, abs=1)
+    assert q["wpm_seconds"] == 900.0 and q["audio_seconds"] == audio
+
+
+def test_wpm_speech_end_bounds() -> None:
+    """Длина речи — не меньше конца слов и не больше звука; конца речи нет — вся длина звука."""
+    assert quality.speaking(600.0, None, 500.0) == 600.0
+    assert quality.speaking(600.0, 0.0, 500.0) == 600.0
+    assert quality.speaking(600.0, float("nan"), 500.0) == 600.0
+    assert quality.speaking(600.0, 300.0, 500.0) == 500.0  # слова дальше конца речи — по словам
+    assert quality.speaking(600.0, 900.0, 500.0) == 600.0  # не длиннее звука
+    assert quality.speaking(600.0, 550.0, 500.0) == 550.0
+
+
+def test_wpm_too_dense_speech_still_fails() -> None:
+    """Плотность — по речи: 400 слов за 60 с речи — вне 15–300, даже если звук длиной 10 минут."""
+    w = {"engine": "krisp", "words": lecture(1, wpm=400)}
+    with pytest.raises(MTError) as e:
+        quality.check(w, 600.0, speech_end=60.0)
+    assert e.value.code == E.QUALITY and "слов в минуту" in e.value.message
 
 
 def test_words_end_before_speech_end_fail() -> None:
