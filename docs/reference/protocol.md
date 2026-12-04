@@ -38,7 +38,7 @@
 ```
 Job   = {"id": int, "key": "youtube:abc", "title": str, "url": str|null, "state": str, "step_progress": 0..1|null,
          "step_label": str, "frames": str, "attempt": int, "error": {"code","message"}|null,
-         "created": ISO, "updated": ISO, "out_dir": str|null}
+         "created": ISO, "updated": ISO, "out_dir": str|null, "step": str, "now": bool}
 Queue = {"paused": bool, "pause_reasons": [str], "running": int, "queued": int,
          "krisp": {"ok": bool, "last_probe": ISO|null}, "youtube": {"logged_in": bool|null}}
 ```
@@ -48,8 +48,15 @@ Queue = {"paused": bool, "pause_reasons": [str], "running": int, "queued": int,
 
 ## Коды ошибок
 
-`VERSION`, `BAD_REQUEST`, `NOT_FOUND`, `DUPLICATE`, `NOT_ALLOWED` (площадка не в белом списке), `SHAPE`,
-`NOT_LOGGED_IN`, `KRISP_NO_SPACE`, `DISK_FULL`, `NO_BRIDGE`, `INTERNAL`.
+`VERSION`, `BAD_REQUEST`, `NOT_FOUND`, `DUPLICATE`, `NOT_ALLOWED` (площадка не в белом списке), `UNSUPPORTED`
+(операция протокола, которую эта версия службы ещё не умеет), `SHAPE`, `NOT_LOGGED_IN`, `KRISP_NO_SPACE`,
+`DISK_FULL`, `NO_BRIDGE`, `NETWORK` (сеть, 429, 5xx — повтор), `UNAVAILABLE` (запись недоступна — без повтора),
+`QUALITY` (не прошла проверку качества), `INTERNAL`.
+
+Классы (`core/retry.py`): системные (`SHAPE`, `NOT_LOGGED_IN`, `KRISP_NO_SPACE`, `DISK_FULL`, `NO_BRIDGE`) ставят
+всю очередь на паузу — код попадает в `pause_reasons`; постоянные (`UNAVAILABLE`, `QUALITY`, `BAD_REQUEST`,
+`NOT_ALLOWED`, `NOT_FOUND`) — задание сразу `dead`; остальные — повтор с потолком 5 попыток. `step` в `Job` — шаг,
+к которому задание вернётся из `paused`/`failed`/`dead`.
 
 ## Уточнения для клиентов (приложение строки меню, 04.12.2026)
 
