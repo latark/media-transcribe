@@ -3,8 +3,9 @@
 - Загрузка, статус, список, текст — официальный Meeting API (`krisp_api.call`); время слов и корзина — мост
   (`bridge.Bridge`: `krisp.tree`, `krisp.trash`).
 - **Журнал загрузок** службы — `<MT_HOME>/krisp-imports.jsonl` (`ImportJournal`), по строке на событие:
-  `intent` (до `POST /import`: имя и размер), `import` (после ответа: `import_id`), `ready` (`meeting_id`),
-  `failed`, `abandoned` (брошенный импорт), `trashed`. Запись — append + fsync, недописанная последняя строка
+  `intent` (до `POST /import`: имя, размер, язык), `import` (после ответа: `import_id`), `ready` (`meeting_id`),
+  `seen` (шаг слов: имя, источник, приложение и длительность встречи по `krisp.tree`), `failed`, `abandoned`
+  (брошенный импорт), `trashed`. Запись — append + fsync, недописанная последняя строка
   (падение посреди записи) пропускается.
 - **Своя встреча** — только `ready` с именем на `mt: ` и с `intent` того же имени раньше в журнале. Только её
   служба читает словами и убирает; чужую (личную встречу владельца) — `NOT_ALLOWED`, мост не зовётся.
@@ -17,8 +18,11 @@
   импорт брошен (`abandoned`), загрузка заново.
 - **Ожидание** — без частого опроса: шаг `core.retry.poll_delay` 30 с → 60 → 120 → 240 → 5 мин; отмена и пауза
   задания прерывают его не позже чем через секунду.
-- **Корзина** — только `krisp.trash` моста (`DELETE /v2/meetings/<id>` сайта, как «Move to trash»). «Навсегда»
-  и очистку корзины этот модуль не вызывает никогда (тест-страж `tests/test_krisp_steps.py`).
+- **Язык** загрузки — от службы, один на все куски задания (`core/language.py`); пишется в `intent`.
+- **Корзина** — только `krisp.trash` моста (`DELETE /v2/meetings/<id>` сайта, как «Move to trash»). Перед ней —
+  сверка по свежему `krisp.tree`: ручная загрузка, длительность как у куска; мосту — текущее имя встречи
+  (`KrispCleaner`). «Навсегда» и очистку корзины этот модуль не вызывает никогда (тест-страж
+  `tests/test_krisp_steps.py`).
 - Ошибки — `MTError` с кодом протокола (`adapters/errors.py`): 403 на `POST /import` — `KRISP_NO_SPACE`, сеть
   и 429 — `NETWORK`, нет ключа или 401 — `NOT_LOGGED_IN`, ответ не той формы — `SHAPE`.
 - Ключ — Связка ключей, служба `expert-corpus-krisp` (`krisp_api`); на экран и в журнал не попадает.
@@ -227,7 +231,6 @@ class KrispTranscriber:
         put: Put = put_file,
         sleep: Sleep = time.sleep,
         clock: Clock = time.time,
-        language: str = "ru",
     ) -> None:
         self.journal = journal
         self.bridge = bridge
@@ -235,7 +238,6 @@ class KrispTranscriber:
         self.put = put
         self.wait_ = _Waiter(sleep, clock)
         self.clock = clock
-        self.language = language
 
     def _call(
         self,
@@ -259,7 +261,7 @@ class KrispTranscriber:
 
     # загрузка
 
-    def upload(self, audio: Path, name: str, ctx: StepContext) -> str:
+    def upload(self, audio: Path, name: str, language: str, ctx: StepContext) -> str:
         if not name.startswith(OWN_PREFIX):
             raise MTError(E.BAD_REQUEST, f"имя встречи службы начинается на «{OWN_PREFIX}»")
         st = self.journal.state(name)
@@ -276,16 +278,14 @@ class KrispTranscriber:
             if found:
                 self.journal.append({"event": "ready", "name": name, "meeting_id": found, "source": "list"})
                 return found
-        return self._fresh(audio, name, ctx)
+        return self._fresh(audio, name, language, ctx)
 
-    def _fresh(self, audio: Path, name: str, ctx: StepContext) -> str:
+    def _fresh(self, audio: Path, name: str, language: str, ctx: StepContext) -> str:
         size = audio.stat().st_size
         if size == 0 or size > MAX_BYTES:
             raise MTError(E.BAD_REQUEST, f"звук {size} байт: Krisp принимает от 1 байта до 1 ГБ")
-        self.journal.append({"event": "intent", "name": name, "file": audio.name, "size": size})
-        created = self._call(
-            "POST", "/import", {"title": name, "language": self.language, "size": size}, import_call=True
-        )
+        self.journal.append({"event": "intent", "name": name, "file": audio.name, "size": size, "language": language})
+        created = self._call("POST", "/import", {"title": name, "language": language, "size": size}, import_call=True)
         import_id, url = created.get("import_id"), created.get("url")
         if not isinstance(import_id, str) or not import_id or not isinstance(url, str) or not url:
             raise _shape("POST /import: нет import_id или url")
@@ -363,34 +363,66 @@ class KrispTranscriber:
     # слова
 
     def words(self, meeting_id: str, ctx: StepContext) -> JSON:
-        if meeting_id not in self.journal.own():
+        own = self.journal.own()
+        if meeting_id not in own:
             raise MTError(E.NOT_ALLOWED, f"встреча {meeting_id} не из журнала загрузок службы — не читаю")
-        return krisp_tree.words_json(self.bridge.krisp_tree(meeting_id), meeting_id)
+        tree = self.bridge.krisp_tree(meeting_id)
+        words = krisp_tree.words_json(tree, meeting_id)
+        # Что Krisp говорит о встрече сейчас — в журнал: имя (Krisp переименовывает после расшифровки), источник,
+        # длительность. Уборка сверяет их заново, а журнал объясняет владельцу, что было.
+        self.journal.append({"event": "seen", "name": own[meeting_id], "meeting_id": meeting_id,
+                             **_seen(krisp_tree.facts(tree))})  # fmt: skip
+        return words
 
 
 # --- Cleaner ---
 
 
+def _seen(f: JSON) -> JSON:
+    """Сведения `krisp_tree.facts` для журнала: имя Krisp — отдельным полем, имя журнала остаётся `name`."""
+    return {"krisp_name": f["name"], "meeting_source": f["meeting_source"], "app_name": f["app_name"],
+            "duration": f["duration"]}  # fmt: skip
+
+
 class KrispCleaner:
-    """Порт `Cleaner`: только своя встреча и только в корзину (мост `krisp.trash`)."""
+    """Порт `Cleaner`: только своя встреча и только в корзину (мост `krisp.trash`).
+
+    Порядок: id — из своего журнала (`ready` после `intent` того же имени), иначе `NOT_ALLOWED` без моста; уже
+    убрана по журналу — ничего. Затем снова `krisp.tree` по этому id: ручная загрузка и длительность совпадает с
+    куском (`krisp_tree.own_upload`), иначе `NOT_ALLOWED` — встреча не тронута. Мосту — имя, которое у встречи
+    сейчас: Krisp переименовывает её после расшифровки, а мост сверяет текущее имя (до 05.12.2026 служба
+    передавала имя из журнала, и переименованная встреча оставалась в Krisp с `NOT_ALLOWED`). Встречи уже нет
+    (`krisp.tree` — `UNAVAILABLE`) — отметка `trashed` с `gone`, мост не зовётся."""
 
     def __init__(self, journal: ImportJournal, bridge: Bridge) -> None:
         self.journal = journal
         self.bridge = bridge
 
-    def trash(self, meeting_id: str, ctx: StepContext) -> None:
+    def trash(self, meeting_id: str, seconds: float | None, ctx: StepContext) -> None:
         own = self.journal.own()
         name = own.get(meeting_id)
         if name is None:
             raise MTError(E.NOT_ALLOWED, f"встреча {meeting_id} не из журнала загрузок службы — в корзину не убираю")
         if meeting_id in self.journal.trashed():
             return
-        res = self.bridge.krisp_trash(meeting_id, name)
+        try:
+            tree = self.bridge.krisp_tree(meeting_id)
+        except MTError as err:
+            if err.code != E.UNAVAILABLE:
+                raise
+            self.journal.append({"event": "trashed", "name": name, "meeting_id": meeting_id, "gone": True,
+                                 "already": False, "hard_delete_at": None})  # fmt: skip
+            return
+        seen = krisp_tree.own_upload(meeting_id, tree, seconds)
+        res = self.bridge.krisp_trash(meeting_id, str(seen["name"]))
         self.journal.append(
             {
                 "event": "trashed",
                 "name": name,
                 "meeting_id": meeting_id,
+                **_seen(seen),
+                "unit": seen["unit"],
+                "seconds": seconds,
                 "gone": bool(res.get("gone")),
                 "already": bool(res.get("already")),
                 "hard_delete_at": res.get("hard_delete_at"),

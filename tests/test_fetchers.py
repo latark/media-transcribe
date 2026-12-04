@@ -157,6 +157,13 @@ def test_ytdlp_probe_reads_info() -> None:
     assert "--cookies-from-browser" not in run.cmds[0]
 
 
+def test_ytdlp_probe_passes_language_as_is() -> None:
+    """Язык ролика из `-J` — как есть (обрезку до двух букв делает core/language.py); пустой и не строка — None."""
+    for raw, want in (('"en-US"', "en-US"), ('""', None), ("5", None), ("null", None)):
+        run = Run(ok(f'{{"title": "T", "duration": 1, "language": {raw}}}'))
+        assert fx.YtDlpMedia(run, checked).probe(YT, QuietCtx()).language == want
+
+
 def test_ytdlp_youtube_login_retry_with_cookies() -> None:
     run = Run(fail(BOT), ok('{"title": "Т"}'))
     assert fx.YtDlpMedia(run, checked).probe(YT, QuietCtx()).title == "Т"

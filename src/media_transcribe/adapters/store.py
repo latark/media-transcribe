@@ -57,6 +57,8 @@ _MIGRATIONS: tuple[str, ...] = (
     CREATE TABLE queue_state (name TEXT PRIMARY KEY, value TEXT NOT NULL);
     CREATE TABLE settings (name TEXT PRIMARY KEY, value TEXT NOT NULL);
     """,
+    # 2: язык расшифровки задания (05.12.2026); NULL — выбрать на шаге сведений (core/language.py).
+    "ALTER TABLE jobs ADD COLUMN lang TEXT;",
 )
 
 SCHEMA_VERSION = len(_MIGRATIONS)
@@ -73,6 +75,7 @@ _JOB_FIELDS = frozenset(
         "pause_reason",
         "result_dir",
         "now",
+        "lang",
     }
 )
 _ACTIVE = tuple(str(s) for s in (State.QUEUED, State.FAILED, *STEPS))
@@ -113,9 +116,22 @@ class SQLiteStore:
             if row is not None:
                 return _job(row), True
             cur = self._db.execute(
-                "INSERT INTO jobs (key, source, url, title, state, step, frames, every, subs, out, now, created,"
-                " updated) VALUES (?, ?, ?, ?, 'queued', 'queued', ?, ?, ?, ?, ?, ?, ?)",
-                (new.key, new.source, new.url, new.title, o.frames, o.every, o.subs, o.out, int(o.now), now, now),
+                "INSERT INTO jobs (key, source, url, title, state, step, frames, every, subs, out, now, lang, created,"
+                " updated) VALUES (?, ?, ?, ?, 'queued', 'queued', ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    new.key,
+                    new.source,
+                    new.url,
+                    new.title,
+                    o.frames,
+                    o.every,
+                    o.subs,
+                    o.out,
+                    int(o.now),
+                    o.lang,
+                    now,
+                    now,
+                ),
             )
             row = self._db.execute("SELECT * FROM jobs WHERE id = ?", (cur.lastrowid,)).fetchone()
         return _job(row), False
@@ -257,4 +273,5 @@ def _job(r: Any) -> Job:
         result_dir=row["result_dir"],
         created=row["created"],
         updated=row["updated"],
+        lang=row["lang"],
     )

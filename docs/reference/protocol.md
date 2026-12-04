@@ -12,7 +12,7 @@
 | op | args | result |
 |---|---|---|
 | `hello` | `{"v": 1, "client": "bar\|cli"}` | `{"v": 1, "server": "<версия пакета>"}` |
-| `add` | `{"target", "frames"?, "every"?, "subs"?, "title"?, "out"?, "now"?}` | `{"job": Job, "existing": bool}` |
+| `add` | `{"target", "frames"?, "every"?, "subs"?, "title"?, "out"?, "now"?, "lang"?}` | `{"job": Job, "existing": bool}` |
 | `status` | `{}` | `{"queue": Queue, "jobs": [Job]}` (последние 50) |
 | `pause` | `{"job"?: id, "reason"?: "user\|power\|thermal"}` | `{}` (без `job` — вся очередь) |
 | `resume` | `{"job"?: id, "reason"?}` | `{}` |
@@ -39,11 +39,15 @@
 ```
 Job   = {"id": int, "key": "youtube:abc", "title": str, "url": str|null, "state": str, "step_progress": 0..1|null,
          "step_label": str, "frames": str, "attempt": int, "error": {"code","message"}|null,
-         "created": ISO, "updated": ISO, "out_dir": str|null, "step": str, "now": bool}
+         "created": ISO, "updated": ISO, "out_dir": str|null, "step": str, "now": bool, "lang": str|null}
 Queue = {"paused": bool, "pause_reasons": [str], "running": int, "queued": int,
          "krisp": {"ok": bool, "last_probe": ISO|null, "error"?: {"code","message"}, "space"?: {…},
                    "space_error"?: {"code","message"}, "skipped"?: str}, "youtube": {"logged_in": bool|null}}
 ```
+
+`lang` в `add` — язык речи для Krisp: двухбуквенный код ISO 639-1 (`en`, `en-US` обрежется до `en`) или `auto`;
+другое — `BAD_REQUEST`. Без него язык выбирается на шаге сведений (язык ролика по площадке, у файла — `ru`), до
+этого `lang` задания — `null` (`docs/architecture.md`, «Задание»).
 
 `state` — из `docs/architecture.md` («Задание»). `step_progress` известен для загрузки и ffmpeg, иначе `null`
 (приложение рисует вращающийся индикатор и `step_label`, например «Krisp расшифровывает»).
