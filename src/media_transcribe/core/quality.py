@@ -4,8 +4,11 @@
 `MTError(QUALITY)`: задание сразу `dead`, встреча и файлы остаются для разбора.
 
 Пороги:
-- **Слов в минуту** — по всей длине записи, от `WPM_MIN` до `WPM_MAX`. Обычная русская речь — 100–160 слов в
-  минуту, лекция с паузами и показом слайдов — 60–120, быстрый рассказчик — до 220–250. Меньше 15 в минуту
+- **Слов в минуту** — по длине речи, от `WPM_MIN` до `WPM_MAX`. Длина речи — до **конца речи** (ниже), но не
+  меньше конца последнего слова и не больше длины звука; конец речи неизвестен — вся длина звука. По всей длине
+  звука считать нельзя: 15 минут речи и 3 часа тишины после неё дали бы около 8 слов в минуту и `dead` (до
+  05.12.2026). Обычная русская речь — 100–160 слов в минуту, лекция с паузами и показом слайдов — 60–120, быстрый
+  рассказчик — до 220–250. Меньше 15 в минуту
   (час записи — меньше 900 слов) — расшифрована малая часть или распознавание сорвалось; больше 300 — так не
   говорят, это петля сбоя распознавания (как «Продолжение следует…» ~1700 раз на встрече 04.10.2026) или
   задвоенные слова.
@@ -108,13 +111,15 @@ def check(
     if audio_seconds is None or not math.isfinite(audio_seconds) or audio_seconds <= 0:
         raise _fail("неизвестна длительность записи — проверить слова в минуту нечем")
     count = len(items)
-    wpm = count / (audio_seconds / 60)
+    rate_seconds = speaking(audio_seconds, speech_end, last_e)
+    wpm = count / (rate_seconds / 60)
     report: dict[str, Any] = {
         "ok": True,
         "engine": words_json.get("engine"),
         "words": count,
         "audio_seconds": round(audio_seconds, 3),
         "words_seconds": round(last_e, 3),
+        "wpm_seconds": round(rate_seconds, 3),
         "wpm": round(wpm, 1),
         "wpm_range": [WPM_MIN, WPM_MAX],
     }
@@ -128,6 +133,13 @@ def check(
     if len(pieces) > 1:
         report["pieces"] = [_piece(n, p, spans) for n, p in enumerate(pieces, start=1)]
     return report
+
+
+def speaking(audio_seconds: float, speech_end: float | None, last_word_end: float) -> float:
+    """Длина речи для слов в минуту: до конца речи, но не меньше конца слов и не больше звука (см. шапку)."""
+    if speech_end is None or not math.isfinite(speech_end) or speech_end <= 0:
+        return audio_seconds
+    return min(audio_seconds, max(speech_end, last_word_end))
 
 
 def _piece(n: int, p: Piece, spans: Sequence[tuple[float, float]]) -> dict[str, Any]:

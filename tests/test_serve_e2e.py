@@ -56,7 +56,8 @@ YTDLP = (
 a = sys.argv[1:]
 url = a[-1]
 if "-J" in a:
-    print(json.dumps({"id": "AbCdEfGhI_-", "title": "Синтетический ролик", "duration": 3.0, "vcodec": "avc1"}))
+    print(json.dumps({"id": "AbCdEfGhI_-", "title": "Синтетический ролик", "duration": 3.0, "vcodec": "avc1",
+                      "language": "en-US"}))
 elif "--write-subs" in a:
     print("[info] без субтитров")
     print(json.dumps({"id": "AbCdEfGhI_-", "duration": 3.0, "subtitles": {}, "automatic_captions": {}}))
@@ -131,6 +132,7 @@ class FakeKrisp:
     def __init__(self) -> None:
         self.calls: list[str] = []
         self.imports: dict[str, str] = {}  # import_id → meeting_id
+        self.languages: list[str] = []  # язык каждого POST /import
         self.put_bytes = 0
         self._lock = threading.Lock()
 
@@ -147,6 +149,7 @@ class FakeKrisp:
             assert req.get_header("Authorization") == f"Bearer {KEY}"
             path = url[len(API) :]
             if method == "POST" and path == "/import":
+                self.languages.append(json.loads(cast(bytes, req.data))["language"])
                 n = len(self.imports) + 1
                 iid = f"imp-{n}"
                 self.imports[iid] = f"{n:032x}"
@@ -163,8 +166,14 @@ class FakeKrisp:
 
 
 def tree(mid: str) -> JSON:
+    """Встреча после расшифровки: Krisp её уже переименовал; ручная загрузка длиной в синтетический звук (3 с)."""
     return {
         "id": mid,
+        "name": f"Синтетик {mid[-2:]}",
+        "status": "ready",
+        "duration": 3.0,
+        "meeting_source": "upload",
+        "app_name": "Manual Import",
         "transcripts": [
             {"id": "t", "status": "uploaded", "language": "ru", "updated_at": "2026-12-04",
              "speech_data": [{"speakerIndex": 0, "speech": {"start": 0, "end": 2.8, "text": "раз два три",
@@ -327,7 +336,16 @@ def test_serve_youtube_and_file_to_done(world: tuple[Path, Paths, FakeKrisp]) ->
     # Krisp: две загрузки, обе встречи — свои, слова и корзина через мост; медиа после уборки удалены
     assert len(krisp.imports) == 2 and krisp.put_bytes == 2 * len(b"synthetic mp3")
     ops = [c["op"] for c in bridge.calls]
-    assert ops.count("krisp.tree") == 2 and ops.count("krisp.trash") == 2
+    # krisp.tree — на словах и перед корзиной; корзине — текущее имя встречи (Krisp переименовал её сам)
+    assert ops.count("krisp.tree") == 4 and ops.count("krisp.trash") == 2
+    assert {c["args"]["name"] for c in bridge.calls if c["op"] == "krisp.trash"} == {
+        f"Синтетик {m[-2:]}" for m in krisp.imports.values()
+    }
+    # язык: ролик — en (en-US площадки, обрезан до ISO 639-1), файл — ru; в задании и в meta.json
+    assert sorted(krisp.languages) == ["en", "ru"]
+    assert (jobs[yt["id"]]["lang"], jobs[f["id"]]["lang"]) == ("en", "ru")
+    meta = json.loads((paths.job_dir(yt["id"]) / "meta.json").read_text(encoding="utf-8"))
+    assert (meta["language"], meta["lang"]) == ("en-US", "en")
     for jid in (yt["id"], f["id"]):
         assert not list(paths.job_dir(jid).glob("media.*"))
         assert not (paths.job_dir(jid) / "audio.mp3").exists()

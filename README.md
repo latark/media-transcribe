@@ -15,7 +15,7 @@ make check
 ```
 uv sync
 uv run media-transcribe install          # LaunchAgent: python из .venv проекта, -m media_transcribe serve
-uv run media-transcribe add <ссылка|файл>
+uv run media-transcribe add <ссылка|файл> [--lang en]   # язык речи; без него — язык ролика по площадке, у файла ru
 uv run media-transcribe status
 uv run media-transcribe krisp probe --set <id тестовой встречи>   # без неё ежедневная проба Krisp не идёт
 ```
@@ -24,6 +24,6 @@ uv run media-transcribe krisp probe --set <id тестовой встречи>  
 `~/Library/Application Support/media-transcribe/`, готовые результаты — `~/Documents/media-transcribe/`.
 Разово, без LaunchAgent: `uv run media-transcribe serve` в отдельном окне.
 
-Запись длиннее 2 ч служба режет на куски в паузах: каждый кусок — своя встреча Krisp `mt: <ключ> #n/N (<дата>)`,
+Запись длиннее 2 ч служба режет на куски в паузах: каждый кусок — своя встреча Krisp `mt: <ключ> #n/N (<дата>, job <номер>)`,
 слова склеиваются в один `words.json`. Спикеры разных кусков не сливаются: `2:1` — первый спикер второго куска
 (ключ для переименования — операция сокета `speakers`, `{"2:1": "Имя"}`). Подробно — docs/architecture.md, «Krisp: куски».

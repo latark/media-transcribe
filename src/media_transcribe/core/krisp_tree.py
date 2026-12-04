@@ -24,6 +24,11 @@
 
 Номер спикера (`sp` и ключ `speakers`) — с единицы: `speakerIndex` Krisp + 1. Так номер в `words.json`, подпись
 «Спикер N» в `transcript.md` и ключ команды `speakers` совпадают (до 04.12 подпись была на единицу больше `sp`).
+
+Уборка (`own_upload`) по тому же ответу проверяет, что встречу можно убрать: ручная загрузка (`meeting_source`
+`upload`, `app_name` `Manual Import`) и длительность совпадает с длиной куска звука. Имя встречи сверке не служит:
+Krisp сам переименовывает встречу после расшифровки (живая проба 05.12.2026) — мосту передаётся имя, которое у
+встречи сейчас.
 """
 
 import math
@@ -141,6 +146,74 @@ def _speakers(raw: object) -> dict[str, str]:
         if name.strip():
             out[_human(slot)] = name.strip()
     return out
+
+
+# --- сведения о встрече для уборки (docs/architecture.md, «Krisp», уборка) ---
+
+UPLOAD_SOURCE = "upload"  # `meeting_source` встречи из `POST /import` (ручная загрузка)
+UPLOAD_APP = "Manual Import"  # её `app_name`; та же пара — условие моста `krisp.trash`
+DURATION_TOLERANCE = 0.03  # длительность встречи против длины куска: 3 %, но не меньше DURATION_FLOOR
+DURATION_FLOOR = 15.0
+
+
+def facts(tree: object) -> dict[str, Any]:
+    """Что уборке нужно знать о встрече из ответа `krisp.tree`: имя сейчас, источник, приложение, длительность.
+    Поля нет или оно не той формы — None (решает `own_upload`); сам ответ не объект — `SHAPE`."""
+    t = _obj(tree, "ответ")
+    name, source, app, dur = t.get("name"), t.get("meeting_source"), t.get("app_name"), t.get("duration")
+    seconds: float | None = None
+    if isinstance(dur, int | float) and not isinstance(dur, bool) and math.isfinite(dur) and dur >= 0:
+        seconds = float(dur)
+    return {
+        "name": name if isinstance(name, str) and name else None,
+        "meeting_source": source if isinstance(source, str) else None,
+        "app_name": app if isinstance(app, str) else None,
+        "duration": seconds,
+    }
+
+
+def duration_unit(krisp: float, seconds: float) -> str | None:
+    """В каких единицах `duration` Krisp совпала с длиной куска `seconds`: `s`, `ms` или None — не совпала.
+
+    Единицы `duration` в дереве встречи не разведаны (секунды или миллисекунды), поэтому сравниваем в обеих:
+    кусок 2 ч — это 7200 или 7 200 000. Перепутать их нельзя: на тысячу различаются, а допуск — 3 %."""
+    tol = max(seconds * DURATION_TOLERANCE, DURATION_FLOOR)
+    if abs(krisp - seconds) <= tol:
+        return "s"
+    if abs(krisp / 1000 - seconds) <= tol:
+        return "ms"
+    return None
+
+
+def own_upload(meeting_id: str, tree: object, seconds: float | None) -> dict[str, Any]:
+    """Встречу можно убрать в корзину: это та встреча, ручная загрузка, длительность совпадает с куском.
+
+    Возвращает `facts` встречи с полем `unit` (единицы длительности); иначе `MTError(NOT_ALLOWED)` с причиной —
+    задание `dead`, встреча остаётся в Krisp. Ответ другой встречи — `SHAPE`."""
+    t = _obj(tree, "ответ")
+    if t.get("id") != meeting_id:
+        raise _shape(f"пришло дерево другой встречи ({str(t.get('id'))[:40]})")
+    f = facts(t)
+    if f["meeting_source"] != UPLOAD_SOURCE or f["app_name"] != UPLOAD_APP:
+        raise MTError(
+            E.NOT_ALLOWED,
+            f"встреча {meeting_id} — не ручная загрузка (meeting_source {f['meeting_source']!r}, app_name "
+            f"{f['app_name']!r}) — в корзину не убираю",
+        )
+    if seconds is None or not math.isfinite(seconds) or seconds <= 0:
+        raise MTError(E.NOT_ALLOWED, f"встреча {meeting_id}: длина куска неизвестна — сверить нечем, не убираю")
+    if f["duration"] is None:
+        raise MTError(E.NOT_ALLOWED, f"встреча {meeting_id}: Krisp не отдал длительность — сверить нечем, не убираю")
+    unit = duration_unit(f["duration"], seconds)
+    if unit is None:
+        raise MTError(
+            E.NOT_ALLOWED,
+            f"встреча {meeting_id}: длительность {f['duration']:g} не совпала с куском {seconds:.0f} с (ни в секундах, "
+            "ни в миллисекундах) — в корзину не убираю",
+        )
+    if f["name"] is None:
+        raise MTError(E.NOT_ALLOWED, f"встреча {meeting_id}: у встречи нет имени — мосту нечего сверить, не убираю")
+    return {**f, "unit": unit}
 
 
 def words_json(tree: object, meeting_id: str | None = None) -> dict[str, Any]:
