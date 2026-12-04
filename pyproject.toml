@@ -5,6 +5,9 @@ description = "Видео и звук по ссылке → расшифровк
 requires-python = ">=3.12"
 dependencies = [
   "yt-dlp[default]>=2026.8.19",
+  "pyyaml>=6.0",  # people.yaml вызывающего в rutube_mirror
+  "pillow>=13.0.0",  # кадры слайдов (adapters/slide_frames.py)
+  "numpy>=2.5.4",
 ]
 
 [project.scripts]
@@ -23,6 +26,7 @@ dev = [
   "pyright>=1.1.414",
   "ruff>=0.17.3",
   "import-linter>=2.3",
+  "types-pyyaml>=6.0",
 ]
 
 [tool.pytest.ini_options]
@@ -45,6 +49,13 @@ ignore = ["RUF001", "RUF002", "RUF003", "PLR2004"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101", "PLR2004", "S603", "S607"]
+# Адаптеры и инструменты по замыслу запускают внешние программы по имени (ffmpeg, ffprobe, yt-dlp, tg-read,
+# tesseract, security) списком аргументов, без оболочки; urlopen — только на адреса, собранные в коде (https
+# API и демон CDP на 127.0.0.1), не на адреса из ввода
+"src/media_transcribe/adapters/**" = ["S603", "S607", "S310"]
+# tools — перенесены из expert-corpus как есть: ленивые импорты после sys.path (запуск `python3 -I`), строки JS
+# для демона CDP и ветки отказа в trash() не переписываем ради линтера
+"tools/**" = ["S603", "S607", "S310", "E501", "PLC0415", "PLR0911"]
 
 [tool.importlinter]
 root_package = "media_transcribe"
