@@ -33,8 +33,8 @@ src/media_transcribe/
   app/        служба (`service.py`): очередь, планировщик шагов, повторы, пауза, ежедневная проба Krisp, слежение
               за каналами; порты (`ports.py`), пути (`paths.py`).
   adapters/   ytdlp, ffmpeg, krisp_api (официальный), bridge (мост: krisp.tree, krisp.trash), sites (ручной
-              запасной путь через сайты-скачиватели), store (SQLite), socket_server и socket_client,
-              launchagent (plist службы).
+              запасной путь через сайты-скачиватели), telegram, lock (замок вкладки Comet), slide_frames,
+              store (SQLite), files, socket_server и socket_client, launchagent (plist службы).
   lib.py      публичный API для expert-corpus (раздел «Библиотека»).
   cli.py      команда `media-transcribe`.
 app/          SwiftPM-пакет MediaTranscribeBar (строка меню).
