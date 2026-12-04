@@ -3,6 +3,8 @@
 > Перенесено из expert-corpus 04.12.2026 (шаг 2 `docs/architecture.md`). Код — `src/media_transcribe/adapters/krisp_api.py`,
 > уборка и слова со страницы — `tools/krisp_trash.py`, `tools/krisp_words.py`. Команды `corpus krisp …` и
 > журналы `data/state/krisp/` — по-прежнему expert-corpus: пакет пишет в те же журналы.
+> Служба (шаг 6) зовёт тот же API из `adapters/krisp_steps.py`: свой журнал `krisp-imports.jsonl` в папке службы,
+> слова — `krisp.tree` через мост, корзина — `krisp.trash` через мост (раздел «Krisp» `docs/architecture.md`).
 
 Расшифровка — только через Krisp (решение пользователя). Тариф — Core, хранилище 10 ГБ: загруженное
 удалять после выгрузки расшифровки, иначе место кончится.

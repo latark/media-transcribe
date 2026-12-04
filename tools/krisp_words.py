@@ -1,11 +1,12 @@
-"""Снять слова со временем со страницы встречи Krisp → JSON [[секунда, слово], …] для `corpus krisp fetch --words`.
+"""Снять слова со временем со страницы встречи Krisp → JSON [[секунда, слово, спикер], …] для `corpus krisp fetch --words`.
 
 Официальный API отдаёт речь одного спикера одним фрагментом на всю запись, а время каждого слова есть
-только на странице встречи (`[data-speech-time]`). Работает через общий демон Comet
-(`node ~/.claude/tools/cdp-daemon.mjs comet`, порт 9333): открывает встречу в фоновой рабочей вкладке с
+только на странице встречи (`[data-speech-time]`). Работает через общий демон CDP
+(`node ~/.claude/tools/cdp-daemon.mjs <браузер>`; браузер и порт — из `~/.config/cdp-daemon/default.json`,
+с 04.12.2026 Chrome на 9334): открывает встречу в фоновой рабочей вкладке с
 эмуляцией фокуса (`Emulation.setFocusEmulationEnabled`; без неё скрытая вкладка слова не отрисовывает) и
 читает слова кусками по 5000
-(большой ответ /eval роняет демон). Перед запуском — «занимаю Comet» другим сессиям.
+(большой ответ /eval роняет демон). Перед запуском — «занимаю Chrome» другим сессиям.
 
     python3 -I tools/krisp_words.py --imports <работа>/krisp-imports.jsonl <ID встречи> <out.json> [<слов по API>]
     # код 2 — в ответе страницы нет speech_data; код 3 — нет журнала задания или встреча не из него
@@ -18,7 +19,9 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-DAEMON = "http://127.0.0.1:9333"
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # tools/cdp_default.py: под -I папки скрипта нет в пути
+from cdp_default import BROWSER, DAEMON  # браузер и порт — из ~/.config/cdp-daemon/default.json (Chrome, 04.12.2026)
+
 CHUNK = 5000
 
 
@@ -29,7 +32,7 @@ def _cdp_token():  # пароль демона CDP (~/.claude/tools/cdp-daemon.m
         token = ""
     if not token:
         raise SystemExit(
-            "нет пароля демона ~/.config/cdp-daemon/token — запусти `node ~/.claude/tools/cdp-daemon.mjs comet`"
+            f"нет пароля демона ~/.config/cdp-daemon/token — запусти `node ~/.claude/tools/cdp-daemon.mjs {BROWSER}`"
         )
     return token
 
@@ -46,7 +49,7 @@ def call(path: str, body: dict | None = None, timeout: int = 90):
     except urllib.error.HTTPError as e:
         if e.code == 401:
             raise SystemExit(
-                "демон CDP отклонил пароль (401) — проверь ~/.config/cdp-daemon/token и перезапусти `node ~/.claude/tools/cdp-daemon.mjs comet`"
+                f"демон CDP отклонил пароль (401) — проверь ~/.config/cdp-daemon/token и перезапусти `node ~/.claude/tools/cdp-daemon.mjs {BROWSER}`"
             ) from None
         raise
     with r:

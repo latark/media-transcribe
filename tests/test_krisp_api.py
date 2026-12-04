@@ -71,6 +71,29 @@ def test_krisp_words_paragraphs() -> None:
     ]
 
 
+def test_krisp_words_triples_take_speaker_from_third_field() -> None:
+    """tools/krisp_words.py пишет тройки [секунда, слово, спикер]: раньше распаковка пар падала ValueError.
+    Спикер — из третьего поля (а не из фрагмента API), `null` — из фрагмента."""
+    meeting: dict[str, Any] = {
+        "transcript": {
+            "speakers": {"1": {"first_name": "Лектор"}, "2": {"first_name": "Гость"}},
+            "segments": [{"speaker": 1, "text": "…", "start": 0.0, "end": 100}],
+        }
+    }
+    words: list[tuple[float, str, int | None]] = [
+        (0.5, "Добрый", 1),
+        (1.0, "день.", 1),
+        (2.0, "Вопрос", 2),
+        (3.0, "можно?", 2),
+        (4.0, "Да.", None),
+    ]
+    assert krisp.words_markdown(words, meeting).split("\n\n") == [
+        "Лектор | 00:00\nДобрый день.",
+        "Гость | 00:02\nВопрос можно?",
+        "Лектор | 00:04\nДа.\n",
+    ]
+
+
 def test_clean_text_drops_asr_filler_keeps_punctuation() -> None:
     """Сбой распознавания «Продолжение следует…» убирается, точки и вопросы настоящей речи — на месте."""
     assert (
