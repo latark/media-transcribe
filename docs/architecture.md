@@ -259,10 +259,11 @@ Krisp не берёт длинные записи: 4 ч 06 мин отклоне
 
 ## Нагрузка
 
-LaunchAgent `com.latark.media-transcribe`: `ProcessType=Background`, `LowPriorityIO`, `Nice=10`,
-`KeepAlive={Crashed:true, SuccessfulExit:false}`. Одно тяжёлое действие за раз на ресурс: сеть (сведения,
+LaunchAgent `com.latark.media-transcribe`: `ProcessType=Standard`, `LowPriorityIO`, `Nice=10`,
+`KeepAlive={Crashed:true, SuccessfulExit:false}`. Не `Background`: при нём macOS почти не даёт процессора и сети
+(06.12.2026: сведения yt-dlp не пришли за 5 мин дважды, вручную — 7 с; старт службы — ~2 мин). Одно тяжёлое действие за раз на ресурс: сеть (сведения,
 субтитры, скачивание) — 1, ffmpeg (звук, кадры) — 1, Krisp (загрузка, ожидание, слова, корзина) — 1; проверка
-качества — отдельно. Задание с `--now` идёт первым в очереди (QoS без Background для него — пока нет).
+качества — отдельно. Задание с `--now` идёт первым в очереди.
 ffmpeg — в своей группе процессов; отмена: `q` → ждать 5 с → `SIGTERM` группе → `SIGKILL`.
 Режим энергосбережения и `thermalState ≥ fair` — приложение шлёт `pause {reason:"power"}`, обратно — `resume`.
 Поллинга нет: статус Krisp — с нарастающим шагом 30 с → 5 мин.

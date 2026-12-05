@@ -1,8 +1,9 @@
 """LaunchAgent службы `com.latark.media-transcribe` (docs/architecture.md, «Нагрузка»).
 
-Фоновый класс: `ProcessType=Background`, `LowPriorityIO`, `Nice=10`; перезапуск только после падения или
-выхода с ошибкой: `KeepAlive={Crashed: true, SuccessfulExit: false}`. Ключи launchd чувствительны к регистру,
-неизвестные он молча игнорирует — поэтому ключи проверяет тест.
+Класс `ProcessType=Standard`, `LowPriorityIO`, `Nice=10`: не `Background` — его macOS душит до остановки (yt-dlp
+за 150 с не получил сведений, обычным процессом — 7 с; старт службы — почти 2 мин; проверено 06.12.2026).
+Перезапуск только после падения или выхода с ошибкой: `KeepAlive={Crashed: true, SuccessfulExit: false}`.
+Ключи launchd чувствительны к регистру, неизвестные он молча игнорирует — поэтому ключи проверяет тест.
 
 Запуск — `<python> -m media_transcribe serve`, где python — тот, кем запущен `install` (`sys.executable`): при
 `uv run media-transcribe install` из папки проекта это `.venv/bin/python` проекта, в нём пакет и yt-dlp.
@@ -34,7 +35,7 @@ def plist_data(paths: Paths, python: str | None = None) -> dict[str, object]:
         "ProgramArguments": [python or sys.executable, "-m", "media_transcribe", "serve"],
         "RunAtLoad": True,
         "KeepAlive": {"Crashed": True, "SuccessfulExit": False},
-        "ProcessType": "Background",
+        "ProcessType": "Standard",
         "LowPriorityIO": True,
         "Nice": 10,
         "WorkingDirectory": str(paths.home),
