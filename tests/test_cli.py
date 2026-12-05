@@ -113,7 +113,7 @@ def test_plist(home: Path) -> None:
     data = plistlib.loads(launchagent.plist_bytes(paths, python="/opt/py/bin/python3"))
     assert data["Label"] == "com.latark.media-transcribe"
     assert data["ProgramArguments"] == ["/opt/py/bin/python3", "-m", "media_transcribe", "serve"]
-    assert data["ProcessType"] == "Background"
+    assert data["ProcessType"] == "Standard"
     assert data["LowPriorityIO"] is True
     assert data["Nice"] == 10
     assert data["KeepAlive"] == {"Crashed": True, "SuccessfulExit": False}
