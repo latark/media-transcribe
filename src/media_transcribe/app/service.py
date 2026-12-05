@@ -239,6 +239,11 @@ class Service:
             new = NewJob(key=jobkey.file_key(sha), source=str(path), url=None, title=opts.title or path.name,
                          options=opts)  # fmt: skip
         job, existing = self.store.add(new, self._iso())
+        # Заново: готовое задание уходит в cancelled (результат в папке вывода остаётся), ключ свободен.
+        # Незаконченное не трогаем: переход из done база проверяет сама (update с ожидаемым состоянием).
+        if existing and opts.again and self.store.update(job.id, S.DONE, self._iso(), state=S.CANCELLED):
+            self._job_changed(self._job(job.id))
+            job, existing = self.store.add(new, self._iso())
         if not existing:
             self._job_changed(job)
         return job, existing
