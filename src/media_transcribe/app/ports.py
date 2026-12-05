@@ -139,6 +139,7 @@ class Options:
     out: str | None = None
     now: bool = False
     lang: str | None = None  # язык расшифровки; None — по сведениям площадки (`core/language.py`)
+    again: bool = False  # готовое задание с тем же ключом — в cancelled, ставим заново
 
 
 @dataclass(frozen=True, slots=True)
