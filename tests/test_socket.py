@@ -151,6 +151,11 @@ def test_protocol_errors(short_root: Path) -> None:
             ] == "BAD_REQUEST"
             de = await c.request("add", {"target": "https://youtu.be/AbCdEfGhI_-", "lang": "de-AT"})
             assert de["result"]["job"]["lang"] == "de"
+            assert de["result"]["job"]["keep_media"] is False
+            bad_keep = await c.request("add", {"target": "https://youtu.be/BbCdEfGhI_-", "keep_media": "yes"})
+            assert bad_keep["error"]["code"] == "BAD_REQUEST"
+            keep = await c.request("add", {"target": "https://youtu.be/BbCdEfGhI_-", "keep_media": True})
+            assert keep["result"]["job"]["keep_media"] is True
             assert (await c.request("cancel", {"job": 999}))["error"]["code"] == "NOT_FOUND"
             assert (await c.request("cancel", {"job": "1"}))["error"]["code"] == "BAD_REQUEST"
             assert (await c.request("pause", {"reason": "nonsense"}))["error"]["code"] == "BAD_REQUEST"

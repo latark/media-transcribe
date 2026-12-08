@@ -34,17 +34,18 @@ def test_newer_schema_refused(tmp_path: Path) -> None:
 
 
 def test_lang_column_added_to_old_base(tmp_path: Path) -> None:
-    """База версии 1 (без языка) получает столбец lang миграцией 2; старое задание — lang None, задаётся потом."""
+    """База версии 1 (без языка) получает столбцы миграциями 2 и 3; старое задание — lang None, задаётся потом."""
     store = SQLiteStore(tmp_path / "q.sqlite3")
     job, _ = store.add(_new(), NOW)
     store.close()
     db = sqlite3.connect(tmp_path / "q.sqlite3")
     db.execute("ALTER TABLE jobs DROP COLUMN lang")
+    db.execute("ALTER TABLE jobs DROP COLUMN keep_media")
     db.execute("PRAGMA user_version=1")
     db.commit()
     db.close()
     store = SQLiteStore(tmp_path / "q.sqlite3")
-    assert store.schema_version() == SCHEMA_VERSION == 2
+    assert store.schema_version() == SCHEMA_VERSION == 3
     old = store.get(job.id)
     assert old is not None and old.lang is None
     assert store.update(job.id, State.QUEUED, NOW, lang="en")
@@ -109,3 +110,18 @@ def test_active_orders_now_first(tmp_path: Path) -> None:
     a, _ = store.add(_new("url:a"), NOW)
     b, _ = store.add(NewJob("url:b", "https://b", "https://b", "b", Options(now=True)), NOW)
     assert [j.id for j in store.active()] == [b.id, a.id]
+
+
+def test_keep_media_stored_and_survives_reopen(tmp_path: Path) -> None:
+    """keep_media лежит в базе: после перезапуска очереди (новое соединение) задание его помнит; по умолчанию — нет."""
+    path = tmp_path / "q.sqlite3"
+    store = SQLiteStore(path)
+    keep, _ = store.add(NewJob("youtube:k", "https://x", "https://x", "t", Options(keep_media=True)), NOW)
+    plain, _ = store.add(_new("youtube:p"), NOW)
+    assert keep.keep_media is True and plain.keep_media is False
+    store.close()
+    again = SQLiteStore(path)
+    got, other = again.get(keep.id), again.get(plain.id)
+    assert got is not None and got.keep_media is True
+    assert other is not None and other.keep_media is False
+    assert [j.keep_media for j in again.recent(10)] == [False, True]

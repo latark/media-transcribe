@@ -12,7 +12,7 @@
 | op | args | result |
 |---|---|---|
 | `hello` | `{"v": 1, "client": "bar\|cli"}` | `{"v": 1, "server": "<версия пакета>"}` |
-| `add` | `{"target", "frames"?, "every"?, "subs"?, "title"?, "out"?, "now"?, "lang"?, "again"?}` | `{"job": Job, "existing": bool}` |
+| `add` | `{"target", "frames"?, "every"?, "subs"?, "title"?, "out"?, "now"?, "lang"?, "keep_media"?, "again"?}` | `{"job": Job, "existing": bool}` |
 | `status` | `{}` | `{"queue": Queue, "jobs": [Job]}` (последние 50) |
 | `pause` | `{"job"?: id, "reason"?: "user\|power\|thermal"}` | `{}` (без `job` — вся очередь) |
 | `resume` | `{"job"?: id, "reason"?}` | `{}` |
@@ -39,7 +39,7 @@
 ```
 Job   = {"id": int, "key": "youtube:abc", "title": str, "url": str|null, "state": str, "step_progress": 0..1|null,
          "step_label": str, "frames": str, "attempt": int, "error": {"code","message"}|null,
-         "created": ISO, "updated": ISO, "out_dir": str|null, "step": str, "now": bool, "lang": str|null}
+         "created": ISO, "updated": ISO, "out_dir": str|null, "step": str, "now": bool, "lang": str|null, "keep_media": bool}
 Queue = {"paused": bool, "pause_reasons": [str], "running": int, "queued": int,
          "krisp": {"ok": bool, "last_probe": ISO|null, "meeting"?: "<32 hex>", "error"?: {"code","message"}, "space"?: {…},
                    "space_error"?: {"code","message"}, "skipped"?: str}, "youtube": {"logged_in": bool|null}}
@@ -48,6 +48,27 @@ Queue = {"paused": bool, "pause_reasons": [str], "running": int, "queued": int,
 `lang` в `add` — язык речи для Krisp: двухбуквенный код ISO 639-1 (`en`, `en-US` обрежется до `en`) или `auto`;
 другое — `BAD_REQUEST`. Без него язык выбирается на шаге сведений (язык ролика по площадке, у файла — `ru`), до
 этого `lang` задания — `null` (`docs/architecture.md`, «Задание»).
+
+`keep_media` в `add` — `true`/`false` (по умолчанию `false`, другой тип — `BAD_REQUEST`; CLI — `add --keep-media`).
+С ним по готовности в `out_dir` лежит `media.<расширение>` — исходный файл записи, как скачан или взят (до
+извлечения звука, без перекодирования; не звук для Krisp). Файл локального задания — жёсткая ссылка, если тот же том,
+иначе копия. Опция хранится в задании и переживает перезапуск службы. Без неё `media.*` в `out_dir` нет.
+Даже когда субтитры нашлись и кадры не нужны, запись с `keep_media` скачивается.
+
+`out_dir` содержит: `words.json`, `transcript.md`, `quality.json`, `slides/` (если есть кадры), `meta.json` и
+`media.<расширение>` (только с `keep_media`). `meta.json` — сведения о записи (`title`, `duration`, `has_video`,
+`language`, `lang`, `upload_date`, `channel`) плюс:
+
+```
+"source": {"kind": "youtube|rutube|telegram|file|…", "id": str, "url": str|null,
+           "upload_date": "ГГГГ-ММ-ДД"|null, "channel": str|null}
+"sha256": "<64 hex>"            # только с keep_media: sha256 файла media.*
+```
+
+`kind` и `id` — ключ задания, разделённый по первому двоеточию (`youtube:AbC…` → `youtube`, `AbC…`; у файла `id` —
+sha256 файла). `url` — нормализованная ссылка, у файла `null`. `upload_date` и `channel` — из сведений площадки на
+шаге сведений (yt-dlp `upload_date`, `channel` или `uploader`; Telegram — дата поста), отдельных запросов нет; не
+отдала — `null` (у файла всегда `null`; у Telegram `channel` — `null`).
 
 `state` — из `docs/architecture.md` («Задание»). `step_progress` известен для загрузки и ffmpeg, иначе `null`
 (приложение рисует вращающийся индикатор и `step_label`, например «Krisp расшифровывает»).

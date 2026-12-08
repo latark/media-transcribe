@@ -1,16 +1,21 @@
 """Служба на подделках: путь до done, пропуски, повторы, системная ошибка, падение между шагами, ресурсы."""
 
 import asyncio
+import errno
+import hashlib
 import json
+import os
 from collections import Counter
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 from fakes import Fakes, synthetic_words
 
+from media_transcribe.adapters.fetchers import LocalMedia
 from media_transcribe.adapters.store import SQLiteStore
 from media_transcribe.app.paths import Paths
-from media_transcribe.app.ports import JSON, Job, Options
+from media_transcribe.app.ports import JSON, Job, Options, Probe, StepContext
 from media_transcribe.app.service import RetryPolicy, Service
 from media_transcribe.core import errors as E
 from media_transcribe.core.errors import MTError
@@ -579,3 +584,119 @@ def test_prober_without_meeting_does_not_spin(tmp_path: Path, monkeypatch: pytes
 
     asyncio.run(go())
     assert calls == 1
+
+
+# --- keep_media и блок source в meta.json результата ---
+
+
+def _done_out(env: Env, job: Job) -> Path:
+    env.drain()
+    done = env.job(job.id)
+    assert done.state is S.DONE and done.result_dir, (done.error_code, done.error_message)
+    return Path(done.result_dir)
+
+
+def _meta(out: Path) -> JSON:
+    return json.loads((out / "meta.json").read_text(encoding="utf-8"))
+
+
+def test_keep_media_for_link_puts_source_file_in_result(tmp_path: Path) -> None:
+    env = Env(tmp_path)
+    job = env.add(keep_media=True)
+    assert job.keep_media is True
+    out = _done_out(env, job)
+    # Расширение как у скачанного (подменённый скачиватель пишет media.mp4); это файл записи, а не звук.
+    assert (out / "media.mp4").read_bytes() == b"synthetic media"
+    assert _meta(out)["sha256"] == hashlib.sha256(b"synthetic media").hexdigest()
+    assert not list(out.glob("*.part"))
+    d = env.paths.job_dir(job.id)  # рабочие файлы убраны как обычно
+    assert not list(d.glob("media.*")) and not (d / "audio.mp3").exists()
+
+
+def test_without_keep_media_no_media_file(tmp_path: Path) -> None:
+    env = Env(tmp_path)
+    out = _done_out(env, env.add())
+    assert not list(out.glob("media.*"))
+    assert "sha256" not in _meta(out)
+
+
+def test_keep_media_with_subtitles_still_fetches(tmp_path: Path) -> None:
+    """Субтитры нашлись, кадры не нужны: без keep_media файл не качают, с ним — качают."""
+    env = Env(tmp_path, Fakes(subs=synthetic_words("subtitles")))
+    out = _done_out(env, env.add(frames="none", keep_media=True))
+    assert env.fakes.calls["fetch"] == 1 and env.fakes.calls["audio"] == 0
+    assert (out / "media.mp4").is_file()
+
+
+class _LocalFetcher:
+    """Настоящий LocalMedia (жёсткая ссылка или копия) с подменённым ffprobe."""
+
+    def __init__(self) -> None:
+        self.local = LocalMedia(check=lambda p: {"duration": 3.0, "video": True})
+
+    def probe(self, source: str, ctx: StepContext) -> Probe:
+        return self.local.probe(source, ctx)
+
+    def subtitles(self, source: str, auto: bool, ctx: StepContext) -> JSON | None:
+        return None
+
+    def fetch(self, source: str, dest_dir: Path, ctx: StepContext) -> Path:
+        return self.local.fetch(source, dest_dir, ctx)
+
+
+def test_keep_media_for_file_links_original_and_source_is_file(tmp_path: Path) -> None:
+    f = tmp_path / "Запись.MP4"
+    f.write_bytes(b"local recording bytes")
+    sha = hashlib.sha256(b"local recording bytes").hexdigest()
+    env = Env(tmp_path)
+    env.service.ports = replace(env.fakes.ports, fetcher=_LocalFetcher())
+    job = env.add(str(f), keep_media=True, frames="none")
+    out = _done_out(env, job)
+    media = out / "media.mp4"  # LocalMedia приводит расширение к нижнему регистру
+    assert media.read_bytes() == b"local recording bytes"
+    assert os.path.samefile(media, f)  # тот же том: жёсткая ссылка, а не копия
+    meta = _meta(out)
+    assert meta["sha256"] == sha
+    assert meta["source"] == {"kind": "file", "id": sha, "url": None, "upload_date": None, "channel": None}
+
+
+def test_keep_media_copies_when_link_impossible(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def no_link(src: object, dst: object) -> None:
+        raise OSError(errno.EXDEV, "другой том")
+
+    monkeypatch.setattr(os, "link", no_link)
+    env = Env(tmp_path)
+    out = _done_out(env, env.add(keep_media=True))
+    assert (out / "media.mp4").read_bytes() == b"synthetic media"
+    assert _meta(out)["sha256"] == hashlib.sha256(b"synthetic media").hexdigest()
+
+
+def test_source_block_for_youtube(tmp_path: Path) -> None:
+    env = Env(tmp_path, Fakes(upload_date="2025-03-14", channel="Канал Тест"))
+    meta = _meta(_done_out(env, env.add()))
+    assert meta["source"] == {
+        "kind": "youtube",
+        "id": "AbCdEfGhI_-",
+        "url": "https://www.youtube.com/watch?v=AbCdEfGhI_-",
+        "upload_date": "2025-03-14",
+        "channel": "Канал Тест",
+    }
+    assert meta["title"] == "Синтетическая лекция"  # прежние поля meta.json на месте
+
+
+def test_source_block_nulls_when_platform_gave_nothing(tmp_path: Path) -> None:
+    env = Env(tmp_path)
+    source = _meta(_done_out(env, env.add()))["source"]
+    assert source["upload_date"] is None and source["channel"] is None
+
+
+def test_keep_media_survives_service_restart(tmp_path: Path) -> None:
+    """Служба упала после шага сведений: новая служба поверх той же базы всё равно кладёт media в результат."""
+    first = Env(tmp_path, store=CrashingStore(Paths(tmp_path / "home", tmp_path / "out").db, 2))
+    job = first.add(keep_media=True)
+    with pytest.raises(Crash):
+        first.drain()
+    first.store.close()
+    second = Env(tmp_path)
+    assert second.job(job.id).keep_media is True
+    assert (_done_out(second, job) / "media.mp4").is_file()

@@ -192,6 +192,7 @@ class Service:
             "step_label": label,
             "frames": job.frames,
             "lang": job.lang,
+            "keep_media": job.keep_media,
             "attempt": job.attempt,
             "error": error,
             "now": job.now,
@@ -635,7 +636,9 @@ class Service:
         words = d / "words.json"
         subs_found = words.is_file() and _read_json(words).get("engine") == "subtitles"
         frames_on = job.frames != "none" and bool(meta.get("has_video", True))
-        nxt = next_state(step, subs_mode=job.subs, subs_found=subs_found, frames_on=frames_on)
+        nxt = next_state(
+            step, subs_mode=job.subs, subs_found=subs_found, frames_on=frames_on, keep_media=job.keep_media
+        )
         if extra is None:
             return _Outcome(nxt)
         return replace(extra, next=nxt)
@@ -651,7 +654,8 @@ class Service:
             # `lang` — что уйдёт в Krisp. База узнаёт его из итога шага (пишет цикл службы, а не поток шага).
             lang = language.choose(job.lang, info.language)
             _write_json(meta, {"title": info.title, "duration": info.duration, "has_video": info.has_video,
-                               "language": info.language, "lang": lang})  # fmt: skip
+                               "language": info.language, "lang": lang,
+                               "upload_date": info.upload_date, "channel": info.channel})  # fmt: skip
         data = _read_json(meta)
         lang = _job_lang(job, data)
         if job.title != job.source:
@@ -791,9 +795,12 @@ class Service:
                 _write_meetings(d, total, meetings)  # каждая встреча — сразу: повтор не зовёт корзину заново
         out = Path(job.out) if job.out else self.paths.out_root / jobkey.result_folder_name(job.created[:10], job.title)
         out.mkdir(parents=True, exist_ok=True)
-        for name in ("words.json", "transcript.md", "meta.json", "quality.json"):
+        for name in ("words.json", "transcript.md", "quality.json"):
             if (d / name).is_file():
                 shutil.copy2(d / name, out / name)
+        # Исходный файл записи — до удаления media.* ниже; хеш нужен для meta.json.
+        sha = _keep_media(_need_media(d), out) if job.keep_media else None
+        _write_json(out / "meta.json", _result_meta(job, d, sha))
         if (d / "slides").is_dir():
             shutil.copytree(d / "slides", out / "slides", dirs_exist_ok=True)
         # Медиа больше не нужно: качество проверено, результат скопирован (решение 29.11).
@@ -852,6 +859,51 @@ def _check_options(o: Options) -> Options:
     if o.frames == "interval" and o.every is None:
         return replace(o, every=DEFAULT_EVERY)
     return o
+
+
+def _result_meta(job: Job, d: Path, media_sha256: str | None) -> JSON:
+    """`meta.json` результата: сведения задания и блок `source` (площадка, id, ссылка, дата, канал), у записи
+    с `keep_media` — `sha256` файла `media.*`. Вид ключа — `<площадка>:<id>` (`core/jobkey.py`)."""
+    meta = _read_json(d / "meta.json") if (d / "meta.json").is_file() else {}
+    kind, _, ident = job.key.partition(":")
+    date, channel = meta.get("upload_date"), meta.get("channel")
+    meta["source"] = {
+        "kind": kind,
+        "id": ident,
+        "url": job.url,
+        "upload_date": date if isinstance(date, str) and date else None,
+        "channel": channel if isinstance(channel, str) and channel else None,
+    }
+    if media_sha256 is not None:
+        meta["sha256"] = media_sha256
+    return meta
+
+
+def _keep_media(src: Path, out: Path) -> str:
+    """Кладёт исходный файл записи в `out/media<расширение>`: жёсткая ссылка, а на другом томе — копия. Возвращает
+    sha256 файла (при копировании — за тот же проход). Запись через временное имя; старый `media.*` с другим
+    расширением от прошлого результата в той же папке убирается."""
+    dst = out / f"media{src.suffix}"
+    part = out / f"{dst.name}.part"
+    part.unlink(missing_ok=True)
+    try:
+        os.link(src, part)
+        sha = _sha256(part)
+    except OSError:
+        h = hashlib.sha256()
+        with src.open("rb") as r, part.open("wb") as w:
+            while chunk := r.read(1 << 20):
+                h.update(chunk)
+                w.write(chunk)
+            w.flush()
+            os.fsync(w.fileno())
+        shutil.copystat(src, part)
+        sha = h.hexdigest()
+    part.replace(dst)
+    for old in out.glob("media.*"):
+        if old != dst and old.is_file():
+            old.unlink()
+    return sha
 
 
 def _job_lang(job: Job, meta: JSON) -> str:
