@@ -53,10 +53,11 @@ struct EnergyTests {
   @Test func desired() {
     #expect(desiredEnergyPause(lowPower: false, thermal: .nominal) == nil)
     #expect(desiredEnergyPause(lowPower: true, thermal: .nominal) == .power)
-    #expect(desiredEnergyPause(lowPower: false, thermal: .fair) == .thermal)
+    #expect(desiredEnergyPause(lowPower: false, thermal: .fair) == nil)
     #expect(desiredEnergyPause(lowPower: false, thermal: .serious) == .thermal)
     #expect(desiredEnergyPause(lowPower: false, thermal: .critical) == .thermal)
-    #expect(desiredEnergyPause(lowPower: true, thermal: .fair) == .thermal)  // перегрев важнее
+    #expect(desiredEnergyPause(lowPower: true, thermal: .fair) == .power)  // fair — не перегрев
+    #expect(desiredEnergyPause(lowPower: true, thermal: .serious) == .thermal)  // перегрев важнее
   }
 
   @Test func actions() {
