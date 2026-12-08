@@ -5,6 +5,7 @@ import subprocess
 import types
 from pathlib import Path
 
+import numpy as np
 import pytest
 from fakes import QuietCtx
 from PIL import Image
@@ -80,10 +81,69 @@ def _run(media: Path, tmp_path: Path, mode: str, every: int | None = None, ocr: 
     return sorted(p.name for p in dest.glob("slide_*.jpg"))
 
 
+def _text_line(seed: int) -> str:
+    """Слайд 640 × 360: белый фон и «строка текста» — чёрные штрихи 2–8 px на одной высоте, рисунок от `seed`."""
+    rng = np.random.default_rng(seed)
+    boxes: list[str] = []
+    x = 40
+    while x < 600:
+        w = int(rng.integers(2, 9))
+        boxes.append(f"drawbox=x={x}:y=80:w={w}:h=30:c=black:t=fill")
+        x += w + int(rng.integers(4, 15))
+    return ",".join(boxes)
+
+
+def _text_slides(out: Path, seeds: list[int], seconds: int, extra: str = "") -> Path:
+    """Слайды, у которых меняется только строка текста на том же месте; ключевой кадр — один, в начале.
+
+    `-g 1000 -sc_threshold 0`: прежний поиск сцены по ключевым кадрам видел бы только первый слайд.
+    `extra` — фильтр поверх (голова в углу, шум).
+    """
+    args: list[str] = []
+    for s in seeds:
+        args += ["-f", "lavfi", "-i", f"color=c=white:s=640x360:r=10:d={seconds},{_text_line(s)}"]
+    chain = "".join(f"[{i}]" for i in range(len(seeds))) + f"concat=n={len(seeds)}:v=1:a=0"
+    _ffmpeg(*args, "-filter_complex", chain + extra, "-c:v", "libx264", "-g", "1000", "-sc_threshold", "0",
+            "-pix_fmt", "yuv420p", str(out))  # fmt: skip
+    return out
+
+
 @need_ffmpeg
-def test_slides_dedupes_same_picture(slides_video: Path, tmp_path: Path) -> None:
-    # сцена менялась трижды (кадры в 0, 6 и 12 с), но кадр в 6 с — тот же слайд на тёмном фоне
-    assert _run(slides_video, tmp_path, "slides") == ["slide_000000.jpg", "slide_000012.jpg"]
+def test_slides_catches_text_only_change(tmp_path: Path) -> None:
+    # баг 08.12: смена только текста на белом фоне — оценка сцены 0,02, dHash почти не меняется
+    media = _text_slides(tmp_path / "text.mp4", [1, 2, 3], 5)
+    assert _run(media, tmp_path, "slides") == ["slide_000000.jpg", "slide_000005.jpg", "slide_000010.jpg"]
+
+
+@need_ffmpeg
+def test_slides_same_picture_with_noise_is_one_frame(tmp_path: Path) -> None:
+    media = _text_slides(tmp_path / "noise.mp4", [1, 1, 1], 5, ",noise=alls=8:allf=t")
+    assert _run(media, tmp_path, "slides") == ["slide_000000.jpg"]
+
+
+@need_ffmpeg
+def test_slides_ignore_talking_head_in_corner(tmp_path: Path) -> None:
+    head = ";testsrc2=s=160x120:r=10:d=30[h];[v][h]overlay=x=470:y=230"  # движется каждый кадр
+    media = _text_slides(tmp_path / "head.mp4", [1, 2], 15, "[v]" + head)
+    assert _run(media, tmp_path, "slides") == ["slide_000000.jpg", "slide_000015.jpg"]
+
+
+@need_ffmpeg
+def test_detect_deletes_jpgs_of_non_slides(tmp_path: Path) -> None:
+    # jpg несостоявшихся кадров удаляются по ходу: на 2-часовой записи `_work` не копит 7200 файлов
+    media = _text_slides(tmp_path / "text.mp4", [1, 2], 40)
+    work = tmp_path / "work"
+    work.mkdir()
+    got = ad.detect(media, work, QuietCtx())
+    assert [(t, p.name) for t, p in got] == [(0.0, "f_00001.jpg"), (40.0, "f_00041.jpg")]
+    assert sorted(p.name for p in work.glob("f_*.jpg")) == ["f_00001.jpg", "f_00041.jpg"]
+
+
+@need_ffmpeg
+def test_slides_keep_scene_with_new_background(slides_video: Path, tmp_path: Path) -> None:
+    # фон стал темнее (6 с) — сменилась вся картинка, это новый кадр (dHash режима screen счёл бы его дублем)
+    assert _run(slides_video, tmp_path, "slides") == ["slide_000000.jpg", "slide_000006.jpg", "slide_000012.jpg"]
+    assert not list((tmp_path / "slides").glob("f_*"))
 
 
 @need_ffmpeg
@@ -111,11 +171,23 @@ def test_frames_are_images(slides_video: Path, tmp_path: Path) -> None:
 
 @need_ffmpeg
 def test_describe_writes_ocr_text(slides_video: Path, tmp_path: Path) -> None:
-    names = _run(slides_video, tmp_path, "describe", ocr=lambda p: f"текст {p.name}")
+    names = _run(slides_video, tmp_path, "describe", ocr=lambda p: f"текст {p.name}"[:18])  # короче SAME_TEXT_MIN
+    assert names == ["slide_000000.jpg", "slide_000006.jpg", "slide_000012.jpg"]
+    ocr = (tmp_path / "slides" / "_ocr.txt").read_text(encoding="utf-8")
+    assert "--- slide_000012.jpg [00:00:12] ---\nтекст slide_000012" in ocr
+    assert ocr.index("slide_000000") < ocr.index("slide_000006") < ocr.index("slide_000012")
+
+
+@need_ffmpeg
+def test_describe_drops_frame_with_same_text(slides_video: Path, tmp_path: Path) -> None:
+    # кадр в 6 с — тот же слайд на тёмном фоне: OCR тот же — кадр выброшен вместе с файлом
+    texts = {"slide_000000.jpg": "Торги: задаток двадцать процентов", "slide_000012.jpg": "Риски покупателя на торгах"}
+    texts["slide_000006.jpg"] = texts["slide_000000.jpg"]
+    names = _run(slides_video, tmp_path, "describe", ocr=lambda p: texts[p.name])
     assert names == ["slide_000000.jpg", "slide_000012.jpg"]
     ocr = (tmp_path / "slides" / "_ocr.txt").read_text(encoding="utf-8")
-    assert "--- slide_000012.jpg [00:00:12] ---\nтекст slide_000012.jpg" in ocr
-    assert ocr.index("slide_000000") < ocr.index("slide_000012")
+    assert "slide_000006" not in ocr
+    assert "--- slide_000012.jpg [00:00:12] ---\nРиски покупателя на торгах" in ocr
 
 
 def test_describe_without_ocrmac_is_clear_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
