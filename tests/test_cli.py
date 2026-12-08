@@ -3,11 +3,8 @@
 import asyncio
 import json
 import plistlib
-import shutil
 import sys
-import tempfile
 import threading
-from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -22,15 +19,6 @@ from media_transcribe.app.service import Service
 from media_transcribe.cli import EXIT_ERROR, EXIT_NOT_RUNNING, journal_listener, main
 
 MEETING = "0123456789abcdef0123456789abcdef"
-
-
-@pytest.fixture
-def home(monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
-    root = Path(tempfile.mkdtemp(prefix="mt-"))
-    monkeypatch.setenv("MT_HOME", str(root / "home"))
-    monkeypatch.setenv("MT_OUT", str(root / "out"))
-    yield root
-    shutil.rmtree(root, ignore_errors=True)
 
 
 def test_not_running(home: Path, capsys: pytest.CaptureFixture[str]) -> None:

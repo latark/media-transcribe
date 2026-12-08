@@ -13,7 +13,8 @@ Krisp не берёт длинные записи: 4 ч 06 мин отклоне
 - **Склейка** (`merge`): время слов куска сдвигается на его начало. Номера спикеров у разных кусков независимы —
   Krisp не знает, что «спикер 1» второго куска тот же человек, что «спикер 1» первого. Поэтому при нескольких
   кусках спикер — `<кусок>:<номер>` («2:1»), разные люди не сливаются молча; один кусок — номер как есть.
-  У каждого спикера в `speakers` есть имя: из Krisp или «Спикер <ключ>», — та же строка, что в `transcript.md`,
+  У каждого спикера в `speakers` есть имя: из Krisp или подпись по умолчанию на языке задания («Спикер <ключ>»
+  у русской записи, «Speaker <ключ>» у прочих, `transcript.default_name`), — та же строка, что в `transcript.md`,
   и тот же ключ, что у команды `speakers`.
 
 Чистые функции: время в секундах, тишина — список `(начало, конец)`.
@@ -21,6 +22,8 @@ Krisp не берёт длинные записи: 4 ч 06 мин отклоне
 
 from collections.abc import Mapping, Sequence
 from typing import Any, Final, cast
+
+from . import transcript
 
 KRISP_CHUNK: Final = 7200  # предел куска, с; тот же, что у `make_audio` для expert-corpus (adapters/ffmpeg.py)
 WINDOW_SECONDS: Final = 300.0  # где искать паузу для реза: последние 5 мин перед пределом
@@ -83,20 +86,21 @@ def meeting_name(key: str, date: str, n: int, total: int, job: int | None = None
     return f"mt: {key} #{n}/{total} ({tail})"
 
 
-def default_name(key: str) -> str:
-    return f"Спикер {key}"
+def default_name(key: str, lang: object = "ru") -> str:
+    return transcript.default_name(key, lang)
 
 
-def merge(parts: Sequence[tuple[int, float, Mapping[str, Any]]], total: int) -> dict[str, Any]:
+def merge(parts: Sequence[tuple[int, float, Mapping[str, Any]]], total: int, lang: str | None = None) -> dict[str, Any]:
     """Слова кусков `(номер, начало, words.json куска)` → один `words.json`. `total` — всего кусков записи
-    (с тихими): от него зависит, ставить ли номер куска перед номером спикера."""
+    (с тихими): от него зависит, ставить ли номер куска перед номером спикера. `lang` — язык задания для
+    подписей спикеров без имени; нет — язык первого куска (`transcript.label_lang`)."""
     words: list[dict[str, Any]] = []
     speakers: dict[str, str] = {}
     language = "ru"
     for i, (n, offset, data) in enumerate(parts):
-        lang = data.get("language")
-        if i == 0 and isinstance(lang, str) and lang:
-            language = lang
+        piece_lang = data.get("language")
+        if i == 0 and isinstance(piece_lang, str) and piece_lang:
+            language = piece_lang
         raw_names = data.get("speakers")
         names: Mapping[str, object] = cast(Mapping[str, object], raw_names) if isinstance(raw_names, Mapping) else {}
         raw_words = data.get("words")
@@ -114,9 +118,12 @@ def merge(parts: Sequence[tuple[int, float, Mapping[str, Any]]], total: int) -> 
                 w["sp"] = key
                 name = names.get(sp)
                 if key not in speakers:
-                    speakers[key] = name.strip() if isinstance(name, str) and name.strip() else default_name(key)
+                    real = isinstance(name, str) and name.strip() and not transcript.is_default_name(name, sp)
+                    speakers[key] = cast(str, name).strip() if real else ""
             words.append(w)
     words.sort(key=lambda w: (_t(w.get("s")), _t(w.get("e"))))
+    label = transcript.label_lang(lang, {"language": language})
+    speakers = {key: name or default_name(key, label) for key, name in speakers.items()}
     return {
         "engine": "krisp",
         "language": language,
