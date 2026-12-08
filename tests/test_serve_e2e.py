@@ -316,9 +316,12 @@ def test_serve_youtube_and_file_to_done(world: tuple[Path, Paths, FakeKrisp]) ->
     assert jobs[yt["id"]]["title"] == "Синтетический ролик"
     words = json.loads((out_yt / "words.json").read_text(encoding="utf-8"))
     assert words["engine"] == "krisp" and [w["w"] for w in words["words"]] == ["раз", "два", "три"]
-    # Спикер: номер в words.json, его имя в speakers и подпись transcript.md — одно и то же (speakerIndex 0 Krisp)
-    assert {w["sp"] for w in words["words"]} == {"1"} and words["speakers"] == {"1": "Спикер 1"}
-    assert (out_yt / "transcript.md").read_text(encoding="utf-8").startswith("**Спикер 1 | 00:00:00**\n")
+    # Спикер: номер в words.json, его имя в speakers и подпись transcript.md — одно и то же (speakerIndex 0 Krisp);
+    # язык подписи — язык задания (ролик английский: «Speaker», файл — «Спикер»)
+    assert {w["sp"] for w in words["words"]} == {"1"} and words["speakers"] == {"1": "Speaker 1"}
+    assert (out_yt / "transcript.md").read_text(encoding="utf-8").startswith("**Speaker 1 | 00:00:00**\n")
+    out_f = Path(jobs[f["id"]]["out_dir"])
+    assert (out_f / "transcript.md").read_text(encoding="utf-8").startswith("**Спикер 1 | 00:00:00**\n")
     assert sorted(p.name for p in (out_yt / "slides").iterdir()) == ["slide_000000.jpg"]
     # файл: yt-dlp не звали (субтитров у файла нет), картинки нет — кадров нет
     out_f = Path(jobs[f["id"]]["out_dir"])

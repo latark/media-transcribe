@@ -11,8 +11,10 @@
   паузы между запросами (`subtitles.SLEEP`). Гостем; отказ «нужен вход» у YouTube — один повтор с cookies профиля
   Chrome `YouTube` (как субтитры). Программа идёт через `proc.run`: отмена задания её останавливает.
 - Telegram: tg-read качает вложение поста ещё на шаге сведений (название и длительность иначе не узнать) в
-  кэш службы `<MT_HOME>/cache/telegram/<хеш ссылки>/`; шаг скачивания переносит файл оттуда. Кэша нет (служба
-  перезапускалась с уборкой, папку удалили) — скачивает заново.
+  кэш службы `<MT_HOME>/cache/telegram/<хеш ссылки>/`; шаг скачивания переносит файл оттуда. Готовый кэш
+  (`probe.json` пишется после удачной загрузки) повтор шага берёт без новой загрузки; недокачанное — удаляет и
+  качает заново, как и при пустом кэше. tg-read идёт через `proc.run`: пауза и отмена задания его останавливают,
+  предел — `FETCH_TIMEOUT`.
 - Файл: жёсткая ссылка (тот же диск) или копия в папку задания; ключ дубля по sha256 считает служба при `add`.
 - Скачанное проходит проверку медиа (`ffmpeg.probe`: размер, контейнер, звук, длительность) — иначе
   `UNAVAILABLE`.
@@ -45,7 +47,7 @@ _LEFTOVERS = (".part", ".ytdl", ".json", ".temp")
 
 type Run = Callable[[list[str], StepContext, float], subprocess.CompletedProcess[str]]
 type Check = Callable[[Path], dict[str, Any]]
-type TgDownload = Callable[[str, Path], tuple[Path, dict[str, Any]]]
+type TgDownload = Callable[[str, Path, StepContext], tuple[Path, dict[str, Any]]]
 
 
 def route(source: str) -> str:
@@ -161,12 +163,20 @@ class YtDlpMedia:
 # --- Telegram ---
 
 
+def tg_download(url: str, work: Path, ctx: StepContext, run: Run = _run_default) -> tuple[Path, dict[str, Any]]:
+    """tg-read в своей группе процессов (`proc.run`): отмена или пауза задания его останавливает."""
+    work.mkdir(parents=True, exist_ok=True)
+    try:
+        done = run(telegram.command(url, work), ctx, FETCH_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        raise MTError(E.NETWORK, f"tg-read: нет итога за {FETCH_TIMEOUT / 60:g} мин") from None
+    return telegram.collect(url, work, done)
+
+
 class TelegramMedia:
     """Вложение поста через tg-read; скачивание — на шаге сведений, в кэш службы."""
 
-    def __init__(
-        self, cache: Path, download: TgDownload = telegram.download_telegram, check: Check = ffmpeg.probe
-    ) -> None:
+    def __init__(self, cache: Path, download: TgDownload = tg_download, check: Check = ffmpeg.probe) -> None:
         self.cache = cache
         self._download = download
         self._check = check
@@ -190,7 +200,7 @@ class TelegramMedia:
         d.mkdir(parents=True)
         ctx.progress(None, "Telegram: скачиваю пост")
         with translated():
-            media, meta = self._download(url, d)
+            media, meta = self._download(url, d, ctx)
         title = meta.get("title")
         name = title if isinstance(title, str) and title else None
         rel = str(media.relative_to(d))

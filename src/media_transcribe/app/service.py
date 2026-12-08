@@ -31,7 +31,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, cast
+from typing import cast
 
 from ..core import chunks, jobkey, krisp_space, krisp_tree, language, quality, retry, transcript
 from ..core import errors as E
@@ -312,7 +312,11 @@ class Service:
             raise MTError(E.NOT_FOUND, f"нет {path}")
         return str(path)
 
-    def speakers(self, job_id: int, names: dict[str, str]) -> None:
+    def speakers(self, job_id: int, names: dict[str, str]) -> JSON:
+        """Операция `speakers`: имена спикеров в `words.json` задания (папка задания и папка результата) и
+        `transcript.md` заново. Ключ — как в подписи (`2`, у записи из кусков `1:2`); неизвестный — `BAD_REQUEST`
+        со списком ключей, пустое имя — снова подпись по умолчанию. Без `names` ничего не пишет. Ответ — ключ →
+        подпись по всем спикерам записи (`core/transcript.py`, «спикеры»)."""
         job = self._job(job_id)
         paths = [self.paths.job_dir(job_id) / "words.json"]
         if job.result_dir:
@@ -320,16 +324,28 @@ class Service:
         found = [p for p in paths if p.is_file()]
         if not found:
             raise MTError(E.NOT_FOUND, "слов ещё нет")
-        for p in found:
+        lang = self._label_lang(job, found)
+        labels: dict[str, str] = {}
+        for i, p in enumerate(found):
             data = _read_json(p)
-            spk = data.get("speakers")
-            merged: dict[str, Any] = dict(cast(dict[str, Any], spk)) if isinstance(spk, dict) else {}
-            merged.update(names)
-            data["speakers"] = merged
-            _write_json(p, data)
-            if (p.parent / "transcript.md").is_file():
-                _write_text(p.parent / "transcript.md", transcript.markdown(data))  # подписи с новыми именами
-        self._job_changed(job)
+            if names:
+                data = transcript.rename(data, names, lang)  # неизвестный ключ — ошибка до первой записи
+                _write_json(p, data)
+                if (p.parent / "transcript.md").is_file():
+                    _write_text(p.parent / "transcript.md", transcript.markdown(data, lang))  # подписи с новыми именами
+            if i == len(found) - 1:
+                labels = transcript.speaker_labels(data, lang)
+        if names:
+            self._job_changed(job)
+        return {"speakers": cast(JSON, labels)}
+
+    def _label_lang(self, job: Job, words_files: list[Path]) -> str:
+        """Язык подписей спикеров: язык задания (база, `meta.json` рядом с `words.json`)."""
+        for p in words_files:
+            meta = p.parent / "meta.json"
+            if meta.is_file():
+                return _job_lang(job, _read_json(meta))
+        return _job_lang(job, {})
 
     # --- Krisp вне заданий ---
 
@@ -368,7 +384,8 @@ class Service:
             err, space = MTError(E.INTERNAL, repr(exc)[:300]), None
         now = self._iso()
         if err is not None:
-            state = {"ok": False, "last_probe": now, "error": {"code": err.code, "message": err.message}}
+            state = {"ok": False, "last_probe": now, "meeting": meeting,
+                     "error": {"code": err.code, "message": err.message}}  # fmt: skip
             self.store.queue_set("krisp", state)
             if err.code in retry.SYSTEM_CODES:
                 self._set_pause(add={err.code})
@@ -377,7 +394,7 @@ class Service:
                 self._alert("warning", err.code, "Проба Krisp не прошла", err.message)
                 self._emit("queue.updated", self.queue_view())
             return state
-        state = {"ok": True, "last_probe": now}
+        state = {"ok": True, "last_probe": now, "meeting": meeting}
         if isinstance(space, MTError):
             state["space_error"] = {"code": space.code, "message": space.message}
         elif space is not None:
@@ -733,7 +750,8 @@ class Service:
                 if total > 1:
                     _write_json(cache, data)
             parts.append((n, float(m.get("start") or 0.0), data))
-        _write_json(d / "words.json", chunks.merge(parts, total))
+        lang = _job_lang(job, _read_json(d / "meta.json") if (d / "meta.json").is_file() else {})
+        _write_json(d / "words.json", chunks.merge(parts, total, lang))
 
     def _verifying(self, job: Job, d: Path, run: _Run) -> None:
         # Проверка качества (core/quality.py) — до уборки: в корзину Krisp встреча уходит только после неё.
@@ -750,7 +768,8 @@ class Service:
             ]
             _write_json(d / "quality.json", quality.check(words, seconds, _num(plan.get("speech_end")), pieces))
         if not (d / "transcript.md").is_file():
-            _write_text(d / "transcript.md", transcript.markdown(words))
+            meta = _read_json(d / "meta.json") if (d / "meta.json").is_file() else {}
+            _write_text(d / "transcript.md", transcript.markdown(words, _job_lang(job, meta)))
 
     def _cleaning(self, job: Job, d: Path, run: _Run) -> _Outcome:
         return _Outcome(S.CLEANING, result_dir=str(self._clean(job, d, run)))

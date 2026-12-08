@@ -24,6 +24,7 @@ from typing import Any, cast
 from ..core import errors as E
 from ..core import retry
 from ..core.errors import MTError
+from .common import net_reason
 
 type JSON = dict[str, Any]
 type Transport = Callable[[str, JSON, float], object]
@@ -67,7 +68,7 @@ def socket_call(op: str, args: JSON, timeout: float, *, sock_path: Path | None =
     except MTError:
         raise
     except OSError as exc:
-        raise MTError(E.NETWORK, f"мост: обрыв связи на {op} ({exc.__class__.__name__})") from exc
+        raise MTError(E.NETWORK, f"мост: обрыв связи на {op} ({net_reason(exc)})") from exc
     finally:
         s.close()
     try:
