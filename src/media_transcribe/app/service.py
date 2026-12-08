@@ -89,6 +89,12 @@ _IDLE_WAKE = 300.0
 KRISP_PROBE_EVERY = 24 * 3600.0
 KRISP_PROBE_SETTING = "krisp_probe_meeting"
 KRISP_LIMIT_SETTING = "krisp_limit_bytes"
+# Встречи заданий dead и cancelled остаются в Krisp на разбор столько, потом самоуборка (docs/architecture.md).
+DEAD_TRASH_AFTER = 7 * 86400.0
+# Не вышло убрать встречи задания в самоуборке — это задание не трогаем столько секунд, чтобы оно не держало очередь.
+_TRASH_RETRY = 3600.0
+# Что остаётся в папке отменённого задания, если встречи не ушли в корзину: по `krisp.json` их подберёт самоуборка.
+_KEEP_FOR_TRASH = frozenset({"krisp.json", "audio.json"})
 # Удачная проба снимает паузу только по кодам, которые проба и проверяет (мост, вход, форма ответа).
 PROBE_CLEARS = frozenset({E.SHAPE, E.NOT_LOGGED_IN, E.NO_BRIDGE})
 
@@ -151,6 +157,8 @@ class Service:
         self._krisp_chunk = krisp_chunk  # предел куска для Krisp, с; тесты ставят секунды
         self._running: dict[int, _Run] = {}
         self._delete_after: set[int] = set()
+        self._trash_after: set[int] = set()  # отменено на ходу: встречи — в корзину, когда шаг остановится
+        self._trash_retry_at: dict[int, float] = {}
         self._listeners: list[Listener] = []
         self._wake: asyncio.Event | None = None
 
@@ -288,11 +296,79 @@ class Service:
             if run:
                 run.stop.set()
             self._job_changed(updated)
+        # Встречи отменённого задания — в корзину (страж качества не нужен: задание выбросил владелец), и до
+        # удаления папки: `krisp.json` лежит в ней.
+        if job_id in self._running:
+            self._trash_after.add(job_id)  # шаг ещё пишет в папку и может загрузить встречу — позже, когда он вернётся
+            if delete_files:
+                self._delete_after.add(job_id)
+        else:
+            await self._after_cancel(job_id, delete_files)
+
+    async def _after_cancel(self, job_id: int, delete_files: bool) -> None:
+        err = await asyncio.to_thread(self._trash_meetings, job_id)
+        if err is not None:
+            self._alert("warning", err.code, "Встречи отменённого задания остались в Krisp",
+                        f"{err.message}. Уберу их сам через {int(DEAD_TRASH_AFTER // 86400)} дн.", job_id)  # fmt: skip
         if delete_files:
-            if job_id in self._running:
-                self._delete_after.add(job_id)  # шаг ещё пишет в папку — удалим, когда он вернётся
+            await asyncio.to_thread(self._delete_job_dir, job_id)
+
+    def _delete_job_dir(self, job_id: int) -> None:
+        d = self.paths.job_dir(job_id)
+        if _untrashed(d):
+            # Встречи не убраны: оставляем `krisp.json` (и план кусков) для самоуборки, остальное — прочь.
+            for p in d.iterdir():
+                if p.name in _KEEP_FOR_TRASH:
+                    continue
+                shutil.rmtree(p, True) if p.is_dir() else p.unlink(missing_ok=True)
+        else:
+            shutil.rmtree(d, True)
+
+    def _trash_meetings(self, job_id: int) -> MTError | None:
+        """Неубранные встречи задания — в корзину, без стража качества. Отметка `trashed` — по одной встрече.
+        Ошибка одной встречи не мешает остальным; возвращается первая (или None). Вызывать в потоке."""
+        d = self.paths.job_dir(job_id)
+        first: MTError | None = None
+        if not (d / "krisp.json").is_file():
+            return None
+        meetings = _meetings(d)
+        pieces = _pieces(d)
+        for i, m in enumerate(meetings):
+            if m.get("trashed"):
+                continue
+            ctx = _PieceCtx(_NoRun(), i, len(meetings), S.CLEANING)
+            try:
+                self.ports.cleaner.trash(str(m["meeting_id"]), _piece_seconds(d, pieces, int(m["n"])), ctx)
+            except MTError as err:
+                first = first or err
+                continue
+            except Exception as exc:  # ошибка адаптера без кода — временная: встреча остаётся, подберёт самоуборка
+                first = first or MTError(E.INTERNAL, repr(exc)[:300])
+                continue
+            m["trashed"] = True
+            _write_meetings(d, len(pieces), meetings)
+        return first
+
+    async def trash_stale(self) -> int | None:
+        """Самоуборка: у dead и cancelled старше `DEAD_TRASH_AFTER` неубранные встречи — в корзину. Одно задание за
+        вызов; номер обработанного (или None). Ошибка корзины не валит службу: alert и новая попытка через час."""
+        now = self._clock()
+        for job in self.store.in_states((S.DEAD, S.CANCELLED)):
+            if now - _ts(job.updated) < DEAD_TRASH_AFTER or self._trash_retry_at.get(job.id, 0.0) > now:
+                continue
+            d = self.paths.job_dir(job.id)
+            if not _untrashed(d):
+                continue
+            err = await asyncio.to_thread(self._trash_meetings, job.id)
+            if err is None:
+                self._trash_retry_at.pop(job.id, None)
+                if job.state is S.CANCELLED and set(os.listdir(d)) <= _KEEP_FOR_TRASH:
+                    await asyncio.to_thread(shutil.rmtree, d, True)  # остаток отмены с удалением файлов
             else:
-                await asyncio.to_thread(shutil.rmtree, self.paths.job_dir(job_id), True)
+                self._trash_retry_at[job.id] = now + _TRASH_RETRY
+                self._alert("warning", err.code, "Не убрал встречи старого задания из Krisp", err.message, job.id)
+            return job.id
+        return None
 
     def retry(self, job_id: int) -> None:
         job = self._job(job_id)
@@ -433,10 +509,12 @@ class Service:
         return max(0.0, _ts(last) + KRISP_PROBE_EVERY - self._clock())
 
     async def _prober(self) -> None:
-        """Проба раз в сутки, пока служба работает (без адаптера — не начинается)."""
-        if self.ports.krisp is None:
-            return
+        """Проба раз в сутки и самоуборка встреч старых заданий, пока служба работает (без адаптера — только уборка)."""
         while True:
+            await self.trash_stale()  # самоуборка dead и cancelled: одно задание за проход (раз в `_IDLE_WAKE` и реже)
+            if self.ports.krisp is None:
+                await asyncio.sleep(_IDLE_WAKE)
+                continue
             wait = self._probe_due()
             if wait > 0:
                 await asyncio.sleep(min(wait, _IDLE_WAKE))
@@ -572,9 +650,11 @@ class Service:
             self._succeed(job, step, started, outcome)
         finally:
             self._running.pop(job.id, None)
-            if job.id in self._delete_after:
+            if job.id in self._trash_after:
+                self._trash_after.discard(job.id)
+                delete = job.id in self._delete_after
                 self._delete_after.discard(job.id)
-                await asyncio.to_thread(shutil.rmtree, self.paths.job_dir(job.id), True)
+                await self._after_cancel(job.id, delete)
             current = self.store.get(job.id)
             if current:
                 self._job_changed(current)
@@ -924,6 +1004,11 @@ def _piece_seconds(d: Path, pieces: list[JSON], n: int) -> float | None:
     return None
 
 
+def _untrashed(d: Path) -> bool:
+    """В папке есть `krisp.json` с неубранной встречей."""
+    return (d / "krisp.json").is_file() and any(not m.get("trashed") for m in _meetings(d))
+
+
 def _need_quality(d: Path) -> None:
     q = d / "quality.json"
     if not q.is_file() or _read_json(q).get("ok") is not True:
@@ -1019,11 +1104,21 @@ def _write_meetings(d: Path, pieces: int, meetings: list[JSON]) -> None:
     _write_json(d / "krisp.json", {"pieces": pieces, "meetings": meetings})
 
 
+class _NoRun:
+    """Ход вне шага (отмена, самоуборка): прогресса нет, остановки нет."""
+
+    def progress(self, fraction: float | None, label: str | None = None) -> None:
+        pass
+
+    def cancelled(self) -> bool:
+        return False
+
+
 @dataclass(slots=True)
 class _PieceCtx:
     """Ход шага по кускам: доля шага = (готовые куски + доля текущего) / всего; в подписи — номер куска."""
 
-    run: _Run
+    run: _Run | _NoRun
     index: int
     total: int
     step: State
