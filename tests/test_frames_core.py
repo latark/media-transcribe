@@ -171,6 +171,85 @@ def test_scrolling_chat_is_not_new_slide() -> None:
     assert _run(frames) == [0]
 
 
+def _chat_webinar(slide_every: int, slides: int, head: bool = True) -> list[Frame]:
+    """Вебинар с колонкой чата: слайд (строка в ряду 2), чат справа (клетки 12–15 × 2–7, 24 клетки), голова слева
+    внизу (клетки 0–3 × 5–8, меняется каждую секунду). Сообщение чата — раз в 20–40 с: новая строка снизу, лента
+    уезжает вверх на 14 px (на записи 08.12 — сообщение 54 px кадра 720p). За 2–3 сообщения лента против
+    оставленного кадра уходит дальше `SCROLL_MAX` — до 09.12 это давало лишний кадр."""
+    rng = np.random.default_rng(11)
+    tall = np.full((14 * 60 + 120, 80), 255, np.uint8)
+    for m in range(60):  # сообщение: штрихи высотой 9 px в блоке 14 px
+        x = int(rng.integers(2, 10))
+        while x < 76:
+            w = int(rng.integers(2, 5))
+            tall[14 * m + 3 : 14 * m + 12, x : x + w] = 0
+            x += w + int(rng.integers(2, 7))
+    gaps = rng.integers(20, 41, 30)
+    arrivals = set(np.cumsum(gaps).tolist())
+    frames: list[Frame] = []
+    messages = 0
+    for t in range(slide_every * slides):
+        messages += t in arrivals
+        f = _slide(1 + t // slide_every)
+        f[40:160, 240:320] = tall[14 * messages : 14 * messages + 120]
+        if head:
+            f[100:180, 0:80] = rng.integers(0, 256, (80, 80), dtype=np.uint8)
+        frames.append(f)
+    return frames
+
+
+def test_chat_column_is_not_new_slide() -> None:
+    # баг 09.12: вебинар 81 мин с чатом давал 142 кадра на ~96 слайдов; лишние — от сдвигов ленты чата
+    frames = _chat_webinar(slide_every=80, slides=6)
+    assert _run(frames) == [0, 80, 160, 240, 320, 400]  # смена слайда при открытом чате — ловится
+
+
+def test_chat_column_without_head() -> None:
+    assert _run(_chat_webinar(slide_every=100, slides=4, head=False)) == [0, 100, 200, 300]
+
+
+def test_chat_warm_up_looks_ahead() -> None:
+    # начало записи: первое сообщение в две строки (30 px) — не шаг ленты и против оставленного кадра больше
+    # SCROLL_MAX; шумной колонку делают два следующих шага в пределах LIVE_WINDOW — решение их ждёт
+    tall = np.vstack([_slide(s, line_y=2)[:20] for s in range(20)])[:, 0:80]
+    offsets = [0] * 20 + [30] * 10 + [44] * 10 + [58] * 30
+    frames: list[Frame] = []
+    for off in offsets:
+        f = _slide(1)
+        f[40:160, 240:320] = tall[off : off + 120]
+        frames.append(f)
+    assert _run(frames) == [0]
+
+
+def test_many_text_only_changes_are_all_slides() -> None:
+    # строка на одном месте меняется 12 раз за 2 минуты: смена на месте — не шаг ленты, шумной клетка не станет
+    frames = [_slide(s) for s in range(1, 13) for _ in range(10)]
+    assert _run(frames) == list(range(0, 120, 10))
+
+
+def test_page_scroll_is_not_chat() -> None:
+    # прокрутка всей страницы (больше четверти кадра) — не лента чата: после неё смена строки на месте — кадр
+    page = np.vstack([_slide(s, line_y=2)[:20] for s in range(60)])
+    frames = [page[min(t // 15, 2) * 12 :][:H].copy() for t in range(120)]  # 12 px в 15 и 30 с
+    for f in frames[60:]:
+        f[44:52, 20:300] = 0  # в 60 с выделена строка: ряд 2, 14 клеток
+    assert 60 in _run(frames)
+
+
+def test_one_shift_does_not_make_noise() -> None:
+    # панель слайда (клетки 5–10 × 2–4) один раз сдвинулась вверх на 10 px, позже в ней сменился текст — кадр:
+    # шумной клетку делают два шага ленты, а не один (на записи 08.12 у клеток слайда — не больше одного за 81 мин)
+    panel = np.vstack([_slide(s, line_y=2)[:20] for s in range(10)])[:, 100:220]
+    frames: list[Frame] = []
+    for t in range(90):
+        f = np.full((H, W), 255, np.uint8)
+        f[40:100, 100:220] = panel[10:70] if t >= 30 else panel[:60]
+        if t >= 60:
+            f[40:80, 100:220] = _slide(7, line_y=2)[:40, 100:220]  # новый текст на месте, ряды 2–3
+        frames.append(f)
+    assert _run(frames) == [0, 30, 60]
+
+
 def test_short_stream_and_bad_shape() -> None:
     assert _run([]) == []
     assert _run([_slide(1), _slide(2)]) == [0, 1]
