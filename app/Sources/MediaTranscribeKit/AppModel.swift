@@ -22,6 +22,8 @@ public final class AppModel {
   public private(set) var queue: Queue?
   public private(set) var jobs: [Job] = []
   public private(set) var krispSpace: KrispSpace?
+  /// Последний запрос места не удался (место при этом может быть старым).
+  public private(set) var krispSpaceError: ServiceError?
   /// Последняя ошибка действия пользователя — показывается в окне.
   public var lastError: String?
   /// Сообщение после успешного `add` (например, «Уже в очереди»).
@@ -40,13 +42,20 @@ public final class AppModel {
   @ObservationIgnored private var pendingDone: [Job] = []
   @ObservationIgnored private var flushTask: Task<Void, Never>?
   @ObservationIgnored private var lastProbe: String?
+  @ObservationIgnored private let now: @Sendable () -> Date
+  @ObservationIgnored private var spaceAskedAt: Date?
+  @ObservationIgnored private var spaceInFlight = false
   /// Что мы сами поставили из-за энергии: на переподключении сверяем с очередью.
   @ObservationIgnored private var energyApplied: PauseReason?
   @ObservationIgnored private var energyDesired: PauseReason?
 
-  public init(client: ServiceClient, doneBatchDelay: Duration = .seconds(3)) {
+  public init(
+    client: ServiceClient, doneBatchDelay: Duration = .seconds(3),
+    now: @escaping @Sendable () -> Date = { Date() }
+  ) {
     self.client = client
     self.doneBatchDelay = doneBatchDelay
+    self.now = now
   }
 
   public var iconState: IconState {
@@ -232,9 +241,25 @@ public final class AppModel {
     }
   }
 
+  /// Окно меню открыли: место спрашиваем не чаще раза в несколько минут (после сбоя — чаще).
+  public func refreshKrispSpaceIfStale() async {
+    guard connection == .connected else { return }
+    let due = krispSpaceRefreshDue(
+      last: spaceAskedAt, failed: krispSpaceError != nil, now: now())
+    if due { await refreshKrispSpace() }
+  }
+
   public func refreshKrispSpace() async {
-    if let space: KrispSpace = try? await client.request("krisp_space").decoded() {
-      krispSpace = space
+    guard !spaceInFlight else { return }
+    spaceInFlight = true
+    spaceAskedAt = now()
+    defer { spaceInFlight = false }
+    do {
+      krispSpace = try await client.request("krisp_space").decoded()
+      krispSpaceError = nil
+    } catch {
+      krispSpaceError =
+        (error as? ServiceError) ?? ServiceError(code: "INTERNAL", message: "\(error)")
     }
   }
 
