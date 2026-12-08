@@ -42,7 +42,7 @@ public nonisolated enum EnergyAction: Sendable, Equatable {
 
 /// Какую причину паузы нужно держать сейчас. Перегрев важнее режима энергосбережения.
 public nonisolated func desiredEnergyPause(lowPower: Bool, thermal: ThermalLevel) -> PauseReason? {
-  if thermal >= .fair { return .thermal }
+  if thermal >= .serious { return .thermal }
   if lowPower { return .power }
   return nil
 }
