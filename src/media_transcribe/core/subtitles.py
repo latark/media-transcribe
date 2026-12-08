@@ -15,6 +15,8 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final, cast
 
+from . import transcript
+
 LANG_ORDER: Final = ("ru", "en")  # предпочтение языков: сначала русский, потом английский
 SUBS_MODES: Final = frozenset({"manual", "auto", "off"})
 
@@ -139,7 +141,7 @@ def dedupe_rolling(cues: Sequence[Cue]) -> list[Cue]:
     return out
 
 
-def cues_to_words(cues: Sequence[Cue], speaker: str = "0") -> list[dict[str, Any]]:
+def cues_to_words(cues: Sequence[Cue], speaker: str = "1") -> list[dict[str, Any]]:
     """Реплики → слова. Время реплики делится между словами пропорционально длине слова; конец реплики
     обрезается началом следующей (у «нарастающих» авто-субтитров реплики перекрываются), слова не уходят назад."""
     words: list[dict[str, Any]] = []
@@ -172,7 +174,7 @@ def build_words(cues: Sequence[Cue], language: str, duration: float | None = Non
         "engine": "subtitles",
         "language": language,
         "duration": round(max(duration or 0.0, last), 3),
-        "speakers": {"0": "Спикер 1"},
+        "speakers": {"1": transcript.default_name("1", language)},
         "words": words,
     }
 

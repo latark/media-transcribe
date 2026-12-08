@@ -5,8 +5,8 @@
 - **Журнал загрузок** службы — `<MT_HOME>/krisp-imports.jsonl` (`ImportJournal`), по строке на событие:
   `intent` (до `POST /import`: имя, размер, язык), `import` (после ответа: `import_id`), `ready` (`meeting_id`),
   `seen` (шаг слов: имя, источник, приложение и длительность встречи по `krisp.tree`), `failed`, `abandoned`
-  (брошенный импорт), `trashed`. Запись — append + fsync, недописанная последняя строка
-  (падение посреди записи) пропускается.
+  (брошенный импорт), `trashed`, `probe` (тестовая встреча пробы, `adapters/krisp_probe.py`: уборка её не
+  трогает). Запись — append + fsync, недописанная последняя строка (падение посреди записи) пропускается.
 - **Своя встреча** — только `ready` с именем на `mt: ` и с `intent` того же имени раньше в журнале. Только её
   служба читает словами и убирает; чужую (личную встречу владельца) — `NOT_ALLOWED`, мост не зовётся.
 - **Сбой между `intent` и `import`** (служба упала, сеть оборвалась после отправки `POST /import`): встреча могла
@@ -47,6 +47,7 @@ from ..core import krisp_space, krisp_tree, retry
 from ..core.errors import MTError
 from . import krisp_api
 from .bridge import Bridge
+from .common import net_reason
 from .errors import translated
 
 OWN_PREFIX: Final = "mt: "  # имя встречи службы: `mt: <ключ> (<дата>)` (app/service.py, шаг uploading)
@@ -137,6 +138,14 @@ class ImportJournal:
                 own[str(e["meeting_id"])] = name
         return own
 
+    def probes(self) -> set[str]:
+        """Тестовые встречи пробы (`probe`, `media-transcribe krisp probe --create`): уборка их не трогает."""
+        return {
+            str(e["meeting_id"])
+            for e in self.entries()
+            if e.get("event") == "probe" and isinstance(e.get("meeting_id"), str)
+        }
+
     def trashed(self) -> set[str]:
         return {
             str(e["meeting_id"])
@@ -184,7 +193,7 @@ def put_file(url: str, path: Path, size: int, report: Callable[[int], None]) -> 
         except urllib.error.HTTPError as exc:
             raise MTError(retry.http_code(exc.code), f"PUT файла в Krisp: HTTP {exc.code}") from None
         except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
-            raise MTError(E.NETWORK, f"PUT файла в Krisp: сеть — {exc.__class__.__name__}") from None
+            raise MTError(E.NETWORK, f"PUT файла в Krisp: сеть — {net_reason(exc)}") from None
 
 
 def _shape(msg: str) -> MTError:
@@ -403,6 +412,8 @@ class KrispCleaner:
         name = own.get(meeting_id)
         if name is None:
             raise MTError(E.NOT_ALLOWED, f"встреча {meeting_id} не из журнала загрузок службы — в корзину не убираю")
+        if meeting_id in self.journal.probes():
+            raise MTError(E.NOT_ALLOWED, f"встреча {meeting_id} — тестовая встреча пробы, в корзину не убираю")
         if meeting_id in self.journal.trashed():
             return
         try:

@@ -292,14 +292,13 @@ async def _open(c: _Conn, a: JSON) -> JSON:
 
 
 async def _speakers(c: _Conn, a: JSON) -> JSON:
-    names = a.get("names")
+    names = a.get("names", {})
     if not isinstance(names, dict):
-        raise MTError(E.BAD_REQUEST, "names — объект {номер: имя}")
+        raise MTError(E.BAD_REQUEST, "names — объект {ключ спикера: имя}")
     raw = cast(dict[str, Any], names)
     if not all(isinstance(v, str) for v in raw.values()):
         raise MTError(E.BAD_REQUEST, "имена спикеров — строки")
-    c.service.speakers(_need_int(a, "job"), {k: str(v) for k, v in raw.items()})
-    return {}
+    return c.service.speakers(_need_int(a, "job"), {k: str(v) for k, v in raw.items()})
 
 
 async def _krisp_space(c: _Conn, a: JSON) -> JSON:
