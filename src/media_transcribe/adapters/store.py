@@ -59,6 +59,8 @@ _MIGRATIONS: tuple[str, ...] = (
     """,
     # 2: язык расшифровки задания (05.12.2026); NULL — выбрать на шаге сведений (core/language.py).
     "ALTER TABLE jobs ADD COLUMN lang TEXT;",
+    # 3: оставить исходный файл записи в папке результата (09.12.2026).
+    "ALTER TABLE jobs ADD COLUMN keep_media INTEGER NOT NULL DEFAULT 0;",
 )
 
 SCHEMA_VERSION = len(_MIGRATIONS)
@@ -116,8 +118,8 @@ class SQLiteStore:
             if row is not None:
                 return _job(row), True
             cur = self._db.execute(
-                "INSERT INTO jobs (key, source, url, title, state, step, frames, every, subs, out, now, lang, created,"
-                " updated) VALUES (?, ?, ?, ?, 'queued', 'queued', ?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO jobs (key, source, url, title, state, step, frames, every, subs, out, now, lang,"
+                " keep_media, created, updated) VALUES (?, ?, ?, ?, 'queued', 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     new.key,
                     new.source,
@@ -129,6 +131,7 @@ class SQLiteStore:
                     o.out,
                     int(o.now),
                     o.lang,
+                    int(o.keep_media),
                     now,
                     now,
                 ),
@@ -274,4 +277,5 @@ def _job(r: Any) -> Job:
         created=row["created"],
         updated=row["updated"],
         lang=row["lang"],
+        keep_media=bool(row["keep_media"]),
     )

@@ -392,3 +392,24 @@ def test_local_file_missing_is_not_found(tmp_path: Path) -> None:
     with pytest.raises(MTError) as e:
         fx.LocalMedia(checked).probe(str(tmp_path / "нет.mp3"), QuietCtx())
     assert e.value.code == E.NOT_FOUND
+
+
+def test_ytdlp_probe_reads_upload_date_and_channel() -> None:
+    info = '{"title": "Р", "duration": 1, "upload_date": "20250314", "channel": "Канал", "uploader": "Автор"}'
+    p = fx.YtDlpMedia(Run(ok(info)), checked).probe(YT, QuietCtx())
+    assert (p.upload_date, p.channel) == ("2025-03-14", "Канал")
+    # канала нет — автор; дата не того вида — None, без отдельных запросов
+    info = '{"title": "Р", "duration": 1, "upload_date": "2025", "uploader": "Автор"}'
+    p = fx.YtDlpMedia(Run(ok(info)), checked).probe(YT, QuietCtx())
+    assert (p.upload_date, p.channel) == (None, "Автор")
+
+
+def test_telegram_probe_gives_post_date_from_cache(tmp_path: Path) -> None:
+    def download(url: str, work: Path, ctx: StepContext) -> tuple[Path, dict[str, Any]]:
+        media = work / "video.mp4"
+        media.write_bytes(b"tg video")
+        return media, {"title": "Пост", "recorded": "2025-01-02"}
+
+    tg = fx.TelegramMedia(tmp_path / "cache", download, lambda p: {"duration": 7.0, "video": True})
+    assert tg.probe(TG, QuietCtx()).upload_date == "2025-01-02"
+    assert tg.probe(TG, QuietCtx()).upload_date == "2025-01-02"  # из кэша probe.json
