@@ -9,6 +9,9 @@ struct MainView: View {
   @State private var frames = FramesMode.slides
   @State private var every = 10
   @State private var adding = false
+  /// Высота списка заданий по содержимому: у ScrollView в окне MenuBarExtra своей высоты нет,
+  /// и без явной рамки список схлопывался в ноль (09.12.2026 — заданий не было видно).
+  @State private var listHeight: CGFloat = 0
 
   var body: some View {
     VStack(alignment: .leading, spacing: 10) {
@@ -85,11 +88,16 @@ struct MainView: View {
       Text("Заданий пока нет").foregroundStyle(.secondary).font(.caption)
     } else {
       ScrollView {
-        LazyVStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 8) {
           ForEach(jobs) { job in JobRow(model: model, job: job) }
         }
+        .background(
+          GeometryReader { proxy in
+            Color.clear.preference(key: JobListHeightKey.self, value: proxy.size.height)
+          })
       }
-      .frame(maxHeight: 340)
+      .frame(height: min(max(listHeight, 1), 340))
+      .onPreferenceChange(JobListHeightKey.self) { listHeight = $0 }
     }
   }
 
@@ -246,4 +254,9 @@ struct StatusLines: View {
         .foregroundStyle(.secondary)
     }
   }
+}
+
+private struct JobListHeightKey: PreferenceKey {
+  static let defaultValue: CGFloat = 0
+  static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
 }
