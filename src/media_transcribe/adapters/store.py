@@ -155,6 +155,14 @@ class SQLiteStore:
         ).fetchall()
         return [_job(r) for r in rows]
 
+    def in_states(self, states: tuple[State, ...]) -> list[Job]:
+        marks = ",".join("?" * len(states))
+        rows = self._db.execute(
+            f"SELECT * FROM jobs WHERE state IN ({marks}) ORDER BY updated ASC, id ASC",  # noqa: S608 — только «?»
+            tuple(str(s) for s in states),
+        ).fetchall()
+        return [_job(r) for r in rows]
+
     def update(self, job_id: int, expect: State, now: str, **fields: object) -> Job | None:
         unknown = set(fields) - _JOB_FIELDS
         if unknown:
