@@ -327,7 +327,7 @@ LaunchAgent `com.latark.media-transcribe`: `ProcessType=Standard`, `LowPriorityI
 субтитры, скачивание) — 1, ffmpeg (звук, кадры) — 1, Krisp (загрузка, ожидание, слова, корзина) — 1; проверка
 качества — отдельно. Задание с `--now` идёт первым в очереди.
 ffmpeg — в своей группе процессов; отмена: `q` → ждать 5 с → `SIGTERM` группе → `SIGKILL`.
-Режим энергосбережения и `thermalState ≥ fair` — приложение шлёт `pause {reason:"power"}`, обратно — `resume`.
+Режим энергосбережения — приложение шлёт `pause {reason:"power"}`, `thermalState ≥ serious` — `pause {reason:"thermal"}`, обратно — `resume`. Не с `fair`: эта ступень держится часами при любой нагрузке на Mac (09.12.2026 очередь простояла так весь вечер), а служба и так идёт с `Nice=10` и `LowPriorityIO`.
 Поллинга нет: статус Krisp — с нарастающим шагом 30 с → 5 мин.
 
 ## Связь: сокет
