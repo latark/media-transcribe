@@ -258,5 +258,7 @@ struct StatusLines: View {
 
 private struct JobListHeightKey: PreferenceKey {
   static let defaultValue: CGFloat = 0
-  static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
+  static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+    value = max(value, nextValue())
+  }
 }
