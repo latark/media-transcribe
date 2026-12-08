@@ -36,10 +36,16 @@ struct MainView: View {
     }
     .padding(12)
     .frame(width: 380)
-    .onAppear(perform: fillFromClipboard)
+    .onAppear {
+      fillFromClipboard()
+      Task { await model.refreshKrispSpaceIfStale() }
+    }
     .onReceive(
       NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)
-    ) { _ in fillFromClipboard() }
+    ) { _ in
+      fillFromClipboard()
+      Task { await model.refreshKrispSpaceIfStale() }
+    }
   }
 
   // MARK: Части
@@ -117,7 +123,8 @@ struct MainView: View {
   private var footer: some View {
     VStack(alignment: .leading, spacing: 4) {
       if model.connection == .connected, let queue = model.queue {
-        StatusLines(queue: queue, space: model.krispSpace)
+        StatusLines(
+          queue: queue, space: model.krispSpace, spaceError: model.krispSpaceError)
       }
       HStack {
         Button("Настройки…") {
@@ -177,6 +184,7 @@ struct ServiceDownView: View {
 struct StatusLines: View {
   let queue: Queue
   let space: KrispSpace?
+  let spaceError: ServiceError?
 
   var body: some View {
     VStack(alignment: .leading, spacing: 2) {
@@ -188,12 +196,11 @@ struct StatusLines: View {
           Text(probe, style: .relative).foregroundStyle(.secondary)
         }
       }
-      if let space {
-        HStack(spacing: 4) {
-          Image(systemName: space.isLow ? "exclamationmark.triangle" : "internaldrive")
-          Text(spaceText(space))
-        }
+      if let error = queue.krisp.error, !queue.krisp.ok {
+        Label(pauseReasonText(error.code), systemImage: "exclamationmark.triangle")
+          .foregroundStyle(.orange)
       }
+      spaceRow
       HStack(spacing: 4) {
         Image(systemName: youtubeSymbol)
         Text(youtubeText)
@@ -215,11 +222,28 @@ struct StatusLines: View {
     }
   }
 
-  private func spaceText(_ space: KrispSpace) -> String {
-    let used = ByteCountFormatter.string(fromByteCount: space.usedBytes, countStyle: .file)
-    let meetings = "\(space.meetings) \(plural(space.meetings, "встреча", "встречи", "встреч"))"
-    guard let limit = space.limitBytes else { return "Место в Krisp: занято \(used), \(meetings)" }
-    let total = ByteCountFormatter.string(fromByteCount: limit, countStyle: .file)
-    return "Место в Krisp: \(used) из \(total), \(meetings)" + (space.isLow ? " — мало" : "")
+  @ViewBuilder private var spaceRow: some View {
+    if let space {
+      VStack(alignment: .leading, spacing: 3) {
+        Label(
+          "Krisp: " + krispSpaceText(space),
+          systemImage: space.isLow ? "exclamationmark.triangle" : "internaldrive"
+        )
+        .foregroundStyle(space.isLow ? .orange : .primary)
+        if let fraction = space.fraction {
+          ProgressView(value: fraction)
+            .tint(space.isLow ? .orange : .accentColor)
+            .accessibilityLabel("Занято в Krisp")
+            .accessibilityValue(fraction.formatted(.percent.precision(.fractionLength(0))))
+        }
+        if let spaceError {
+          Text("Обновить не удалось: " + krispSpaceErrorText(spaceError))
+            .foregroundStyle(.secondary)
+        }
+      }
+    } else if let spaceError {
+      Label("Krisp: " + krispSpaceErrorText(spaceError), systemImage: "internaldrive")
+        .foregroundStyle(.secondary)
+    }
   }
 }

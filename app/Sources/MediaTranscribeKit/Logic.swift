@@ -167,6 +167,51 @@ public nonisolated func plural(_ n: Int, _ one: String, _ few: String, _ many: S
   return many
 }
 
+// MARK: - Место в Krisp
+
+/// Размер в десятичных гигабайтах, как в Krisp и CLI: «5,2», «10»; меньше гигабайта — в мегабайтах.
+nonisolated func krispSize(_ bytes: Int64) -> String {
+  let style = FloatingPointFormatStyle<Double>.number
+    .locale(Locale(identifier: "ru_RU")).precision(.fractionLength(0...1))
+  if bytes < 1_000_000_000 {
+    return
+      "\((Double(bytes) / 1e6).formatted(.number.locale(Locale(identifier: "ru_RU")).precision(.fractionLength(0)))) МБ"
+  }
+  return (Double(bytes) / 1e9).formatted(style) + " ГБ"
+}
+
+/// «5,2 из 10 ГБ · 157 встреч»; без лимита — «занято 5,2 ГБ · 157 встреч».
+public nonisolated func krispSpaceText(_ space: KrispSpace) -> String {
+  let meetings = "\(space.meetings) \(plural(space.meetings, "встреча", "встречи", "встреч"))"
+  guard let limit = space.limitBytes, limit > 0 else {
+    return "занято \(krispSize(space.usedBytes)) · \(meetings)"
+  }
+  // Единицу пишем один раз: «5,2 из 10 ГБ», но «800 МБ из 10 ГБ».
+  let used = krispSize(space.usedBytes)
+  let total = krispSize(limit)
+  let unit = String(total.suffix(2))
+  let usedShort = used.hasSuffix(unit) ? String(used.dropLast(3)) : used
+  return "\(usedShort) из \(total) · \(meetings)"
+}
+
+/// Короткая строка вместо места, когда `krisp_space` не ответил.
+public nonisolated func krispSpaceErrorText(_ error: ServiceError?) -> String {
+  switch error?.code {
+  case "NO_BRIDGE": "нет связи с Chrome"
+  case "NOT_LOGGED_IN": "нужен вход в Krisp"
+  case "UNSUPPORTED": "служба не умеет проверять место"
+  default: "не удалось узнать место"
+  }
+}
+
+/// Пора ли снова спрашивать место: раз в несколько минут, после сбоя — чаще.
+public nonisolated func krispSpaceRefreshDue(
+  last: Date?, failed: Bool, now: Date, interval: TimeInterval = 300
+) -> Bool {
+  guard let last else { return true }
+  return now.timeIntervalSince(last) >= (failed ? min(interval, 30) : interval)
+}
+
 // MARK: - Буфер обмена и время
 
 /// Ссылка из буфера обмена, которую можно подставить в поле: одна строка с http(s).

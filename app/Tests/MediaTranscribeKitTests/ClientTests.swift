@@ -4,7 +4,7 @@ import Testing
 @testable import MediaTranscribeKit
 
 /// Ждёт условия до `seconds`; тест падает по таймауту, а не висит.
-private func waitUntil(
+func waitUntil(
   _ seconds: Double = 5, _ what: String = "условие", _ condition: () -> Bool
 ) async -> Bool {
   let deadline = Date().addingTimeInterval(seconds)
@@ -15,7 +15,7 @@ private func waitUntil(
   return condition()
 }
 
-@MainActor private func makeClient(_ server: FakeServer) -> ServiceClient {
+@MainActor func makeClient(_ server: FakeServer) -> ServiceClient {
   ServiceClient(
     socketPath: server.path, backoff: Backoff(initial: 0.05, maximum: 0.2),
     requestTimeout: .seconds(2))
