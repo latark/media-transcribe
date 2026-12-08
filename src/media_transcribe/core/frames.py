@@ -1,22 +1,28 @@
-"""Кадры: режимы, фильтр ffmpeg, перцептивный хеш и имена (docs/architecture.md, «Кадры»).
+"""Кадры: режимы, фильтры ffmpeg, смена слайда, перцептивный хеш и имена (docs/architecture.md, «Кадры»).
 
 Чистые функции. Пиксели и список кадров даёт адаптер (ffmpeg и Pillow), здесь только правила.
 
-- `plan` — режим → `Plan` (порог сцены, не реже кадра в N с, шаг по времени, нужен ли OCR);
-- `video_filter` — `Plan` → цепочка фильтров ffmpeg;
-- `dhash`, `hamming`, `is_duplicate`, `distinct` — отбор дублей (расстояние ≤ 6 — дубль);
+- `plan` — режим → `Plan` (смена слайда по клеткам, порог сцены, не реже кадра в N с, шаг по времени, OCR);
+- `video_filter` — `Plan` → цепочка фильтров ffmpeg (screen, interval); `detect_filter` — две ветки для slides;
+- `SlideDetector` — смена слайда по клеткам 16 × 9 уменьшенного ч/б кадра (slides, describe);
+- `same_text` — текст двух кадров почти один (describe: дубль по OCR);
+- `dhash`, `hamming`, `is_duplicate`, `distinct` — отбор дублей screen (расстояние ≤ 6 — дубль);
 - `frame_name` — `slide_<ЧЧММСС>.jpg`.
 """
 
+from collections import deque
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from difflib import SequenceMatcher
 from typing import Final
+
+import numpy as np
+from numpy.typing import NDArray
 
 from .errors import BAD_REQUEST, MTError
 
 FRAME_MODES: Final = frozenset({"slides", "screen", "interval", "describe", "none"})
 DEFAULT_EVERY: Final = 10  # секунд между кадрами режима interval
-SLIDES_SCENE: Final = 0.3
 SCREEN_SCENE: Final = 0.1
 SCREEN_MAX_GAP: Final = 30  # запись экрана: не реже кадра в 30 с
 SCREEN_FPS: Final = 2  # запись экрана: сцену ищем на 2 кадрах в секунду, а не на всех
@@ -24,15 +30,33 @@ DUPLICATE_DISTANCE: Final = 6  # dHash: расстояние Хэмминга н
 HASH_WIDTH: Final = 9  # dHash сравнивает соседние пиксели строки: 9 × 8 пикселей → 64 бита
 HASH_HEIGHT: Final = 8
 
+# Смена слайда (slides, describe). Калибровка 08.12.2026 — docs/architecture.md, «Кадры».
+PROBE_FPS: Final = 1  # проба: кадр в секунду, со всех кадров видео, а не только с ключевых
+PROBE_WIDTH: Final = 320  # проба — ч/б 320 × 180: клетка 20 × 20 пикселей
+PROBE_HEIGHT: Final = 180
+GRID_X: Final = 16
+GRID_Y: Final = 9
+CELL_CHANGED: Final = 16.0  # средняя разница яркости клетки (0..255) больше — клетка сменилась
+CELLS_FOR_SLIDE: Final = 6  # столько сменившихся клеток вне «живых» — новый слайд (строка текста 60 px — 8–11)
+LIVE_CHANGE: Final = 8.0  # для «живых» клеток: смена между соседними пробами
+LIVE_WINDOW: Final = 30  # «живая» клетка: окно ±30 проб …
+LIVE_SHARE: Final = 0.2  # … и менялась в ≥ 20 % из 60 пар окна (говорящая голова, видео в углу)
+SCROLL_MAX: Final = 24  # прокрутка чата: сдвиг содержимого вверх до 24 пикселей пробы (96 px кадра 720p) — не смена
+SAME_TEXT: Final = 0.95  # describe: тексты кадров похожи не меньше — кадр дубль
+SAME_TEXT_MIN: Final = 20  # … если в обоих текстах есть хотя бы 20 знаков
+
+type Gray = NDArray[np.uint8]
+type Cells = NDArray[np.float32]
+
 
 @dataclass(frozen=True, slots=True)
 class Plan:
-    """Как резать кадры. Ровно одно из `scene` и `every` задано (режим `none` — оба None)."""
+    """Как резать кадры: `detect` (смена слайда), `scene` или `every` (режим `none` — плана нет)."""
 
+    detect: bool = False  # смена слайда по клеткам (`SlideDetector`)
     scene: float | None = None  # порог смены сцены ffmpeg, 0..1
     max_gap: int | None = None  # кадр не реже чем раз в столько секунд (только вместе со `scene`)
     every: int | None = None  # кадр каждые N секунд
-    keyframes_only: bool = False  # `-skip_frame nokey`: быстро, сцену ищем только на ключевых кадрах
     dedupe: bool = False  # отбрасывать дубли по dHash
     ocr: bool = False  # текст с кадров в `_ocr.txt`
 
@@ -50,11 +74,11 @@ def plan(mode: str, every: int | None = None) -> Plan | None:
         return Plan(every=step)
     if mode == "screen":
         return Plan(scene=SCREEN_SCENE, max_gap=SCREEN_MAX_GAP, dedupe=True)
-    return Plan(scene=SLIDES_SCENE, keyframes_only=True, dedupe=True, ocr=mode == "describe")
+    return Plan(detect=True, ocr=mode == "describe")
 
 
 def video_filter(p: Plan, width: int = 1280) -> str:
-    """Цепочка `-vf`: выбор кадров, масштаб под OCR и `showinfo` (время кадра берём из его строк).
+    """Цепочка `-vf` режимов screen и interval: выбор кадров, масштаб под OCR и `showinfo` (время кадра).
 
     Первый кадр выбирается всегда: у него нет предыдущего, оценка сцены нулевая.
     """
@@ -70,6 +94,109 @@ def video_filter(p: Plan, width: int = 1280) -> str:
         else:
             pick = f"select='{cond}'"
     return f"{pick},scale={width}:-2,showinfo"
+
+
+def detect_filter(width: int = 1280) -> str:
+    """`-filter_complex` режимов slides и describe: кадр в секунду → `[probe]` (ч/б проба) и `[jpg]` (кадр).
+
+    Обе ветки получают одни и те же кадры по порядку: n-я проба — n-й файл, время — из `showinfo`.
+    """
+    return (
+        f"[0:v]fps={PROBE_FPS},showinfo,split=2[a][b];"
+        f"[a]scale={PROBE_WIDTH}:{PROBE_HEIGHT}:flags=area,format=gray[probe];"
+        f"[b]scale={width}:-2[jpg]"
+    )
+
+
+def cell_diff(a: Gray, b: Gray, scroll: int = 0) -> Cells:
+    """Средняя разница яркости по клеткам `GRID_Y × GRID_X`.
+
+    `scroll` > 0 — у каждой клетки берётся меньшая разница из сдвигов: `b` — это `a`, уехавший вверх на
+    0…scroll пикселей. Прокрученный чат или страница дают почти ноль, новый текст на месте старого — нет.
+    Только вверх: так движутся чат и прокрутка вниз; в обе стороны — вдвое дороже, а на записях вебинара
+    08.12 сдвиг вниз ловил и смены слайдов с похожими строками.
+    """
+    fa, fb = a.astype(np.float32), b.astype(np.float32)
+    h, w = fa.shape
+    per_shift: list[Cells] = []
+    for dy in range(scroll + 1):
+        d = np.full_like(fa, 255.0)  # строки, которым нет пары после сдвига, — «сменились»
+        d[: h - dy] = np.abs(fa[dy:] - fb[: h - dy])
+        per_shift.append(d.reshape(GRID_Y, h // GRID_Y, GRID_X, w // GRID_X).mean(axis=(1, 3)))
+    return np.min(np.stack(per_shift), axis=0)
+
+
+def _grow(mask: NDArray[np.bool_]) -> NDArray[np.bool_]:
+    """Маска плюс соседи по 8 направлениям: край головы меняется реже середины, но тоже «живой»."""
+    p = np.pad(mask, 1)
+    out = mask.copy()
+    for dy in (0, 1, 2):
+        for dx in (0, 1, 2):
+            out |= p[dy : dy + mask.shape[0], dx : dx + mask.shape[1]]
+    return out
+
+
+class SlideDetector:
+    """Смена слайда на потоке проб (кадр в секунду, ч/б `PROBE_HEIGHT × PROBE_WIDTH`).
+
+    Проба — новый слайд, если против последнего *оставленного* кадра сменилось не меньше `CELLS_FOR_SLIDE`
+    клеток вне «живых». «Живая» клетка менялась между соседними пробами в ≥ `LIVE_SHARE` пар окна ±`LIVE_WINDOW`
+    (говорящая голова, видео в углу) — она и её соседи не голосуют. Курсор задевает 1–4 клетки, шум сжатия
+    не доходит до порога клетки, прокрутка чата гасится сдвигом (`cell_diff`). Первая проба — всегда слайд.
+
+    `push` отдаёт номера проб, решённых к этому моменту (решение ждёт `LIVE_WINDOW` следующих проб),
+    `finish` — остальные. В памяти — не больше `LIVE_WINDOW + 1` проб.
+    """
+
+    def __init__(self) -> None:
+        self._pending: deque[tuple[int, Gray]] = deque()  # пробы без решения, по порядку
+        self._live: list[NDArray[np.bool_]] = []  # смена клеток между пробами n и n+1
+        self._prev: Gray | None = None
+        self._last: Gray | None = None  # последний оставленный кадр
+        self._count = 0
+
+    def push(self, frame: Gray) -> list[int]:
+        if frame.shape != (PROBE_HEIGHT, PROBE_WIDTH):
+            raise ValueError(f"проба {frame.shape}: ждали {(PROBE_HEIGHT, PROBE_WIDTH)}")
+        if self._prev is not None:
+            self._live.append(cell_diff(self._prev, frame) > LIVE_CHANGE)
+        self._prev = frame
+        self._pending.append((self._count, frame))
+        self._count += 1
+        out: list[int] = []
+        while self._pending and self._pending[0][0] + LIVE_WINDOW < self._count:
+            out += self._decide()
+        return out
+
+    def finish(self) -> list[int]:
+        out: list[int] = []
+        while self._pending:
+            out += self._decide()
+        return out
+
+    def _decide(self) -> list[int]:
+        i, frame = self._pending.popleft()
+        if self._last is None:
+            self._last = frame
+            return [i]
+        window = self._live[max(0, i - LIVE_WINDOW) : i + LIVE_WINDOW]
+        # доля — от полного окна: у края записи одна смена слайда не делает клетку «живой»
+        changes = np.sum(window, axis=0) if window else np.zeros((GRID_Y, GRID_X))
+        live = _grow(changes >= LIVE_SHARE * 2 * LIVE_WINDOW)
+        if ((cell_diff(self._last, frame) > CELL_CHANGED) & ~live).sum() < CELLS_FOR_SLIDE:
+            return []  # быстрый отсев: без сдвигов разница не меньше, чем с ними, — проверка ниже дала бы то же
+        if ((cell_diff(self._last, frame, SCROLL_MAX) > CELL_CHANGED) & ~live).sum() < CELLS_FOR_SLIDE:
+            return []  # только прокрутка
+        self._last = frame
+        return [i]
+
+
+def same_text(a: str, b: str) -> bool:
+    """Тексты двух кадров почти один (describe): слайд тот же, сменилось что-то без текста."""
+    na, nb = " ".join(a.split()).casefold(), " ".join(b.split()).casefold()
+    if min(len(na), len(nb)) < SAME_TEXT_MIN:
+        return False
+    return SequenceMatcher(None, na, nb, autojunk=False).ratio() >= SAME_TEXT
 
 
 def dhash(pixels: Sequence[int]) -> int:

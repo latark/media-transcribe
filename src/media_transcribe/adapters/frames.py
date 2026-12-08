@@ -1,7 +1,12 @@
-"""Кадры слайдов: ffmpeg режет по режиму, Pillow считает dHash, `ocrmac` читает текст (порт `app.ports.Frames`).
+"""Кадры слайдов: ffmpeg режет по режиму, numpy и Pillow сравнивают, `ocrmac` читает текст (порт `app.ports.Frames`).
 
 Правила режимов — `core/frames.py`; здесь только запуск программ. Время кадра берётся из строк `showinfo`
 в stderr ffmpeg, имя кадра — `slide_<ЧЧММСС>.jpg`.
+
+- slides, describe (`Plan.detect`): один проход ffmpeg, кадр в секунду в две ветки — ч/б проба в stdout
+  (`core.SlideDetector` решает, новый ли слайд) и jpg в `_work`; кадры не-слайдов удаляются по ходу.
+  describe ещё отбрасывает кадр, текст которого почти тот же, что у предыдущего (`core.same_text`).
+- screen: `select` по сцене ffmpeg, затем dHash; interval: кадр каждые N с.
 """
 
 import importlib
@@ -13,7 +18,9 @@ import subprocess
 import time
 from collections.abc import Callable
 from pathlib import Path
+from typing import IO
 
+import numpy as np
 from PIL import Image
 
 from ..app.ports import StepContext
@@ -24,6 +31,7 @@ from ..core.errors import MTError
 _PTS = re.compile(r"pts_time:\s*(-?[\d.]+)")
 GRACE = 5.0  # отмена: `q` → 5 с → SIGTERM группе → SIGKILL (docs/architecture.md, «Нагрузка»)
 TIMEOUT = 6 * 3600
+_HEAD = ["ffmpeg", "-nostdin", "-nostats", "-hide_banner", "-loglevel", "info"]
 
 type Ocr = Callable[[Path], str]
 
@@ -44,22 +52,29 @@ def image_hash(path: Path) -> int:
         return core.dhash(small.tobytes())
 
 
+def _popen(cmd: list[str], err: IO[bytes], stdout: int) -> subprocess.Popen[bytes]:
+    return subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=stdout, stderr=err, start_new_session=True)
+
+
+def _check_exit(proc: subprocess.Popen[bytes], log: Path) -> None:
+    """Код ffmpeg не 0 — последняя строка его stderr в сообщении; «No space left» — DISK_FULL."""
+    if proc.returncode != 0:
+        tail = log.read_text(encoding="utf-8", errors="replace").strip().splitlines()[-1:] or ["?"]
+        code = E.DISK_FULL if "No space left" in tail[0] else E.INTERNAL
+        raise MTError(code, f"ffmpeg: {tail[0][:300]}")
+
+
 def _run_ffmpeg(cmd: list[str], log: Path, ctx: StepContext) -> None:
     """ffmpeg в своей группе процессов; отмена — по схеме из «Нагрузки». Весь stderr — в `log`."""
     with log.open("wb") as err:
-        proc = subprocess.Popen(
-            cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=err, start_new_session=True
-        )
+        proc = _popen(cmd, err, subprocess.DEVNULL)
         deadline = time.monotonic() + TIMEOUT
         while proc.poll() is None:
             if ctx.cancelled() or time.monotonic() > deadline:
                 _stop(proc)
                 raise MTError(E.INTERNAL, "ffmpeg остановлен (отмена или предел времени)")
             time.sleep(0.2)
-    if proc.returncode != 0:
-        tail = log.read_text(encoding="utf-8", errors="replace").strip().splitlines()[-1:] or ["?"]
-        code = E.DISK_FULL if "No space left" in tail[0] else E.INTERNAL
-        raise MTError(code, f"ffmpeg: {tail[0][:300]}")
+    _check_exit(proc, log)
 
 
 def _stop(proc: subprocess.Popen[bytes]) -> None:
@@ -80,20 +95,70 @@ def _stop(proc: subprocess.Popen[bytes]) -> None:
             continue
 
 
+def _times(log: Path) -> list[float]:
+    return [float(m.group(1)) for m in _PTS.finditer(log.read_text(encoding="utf-8", errors="replace"))]
+
+
 def cut(media: Path, work: Path, plan: core.Plan, ctx: StepContext) -> list[tuple[float, Path]]:
-    """ffmpeg → `work/f_00001.jpg…` и время каждого кадра, по порядку."""
+    """screen, interval: ffmpeg → `work/f_00001.jpg…` и время каждого кадра, по порядку."""
     log = work / "ffmpeg.log"
-    cmd = ["ffmpeg", "-nostdin", "-nostats", "-hide_banner", "-loglevel", "info"]
-    if plan.keyframes_only:
-        cmd += ["-skip_frame", "nokey"]
-    cmd += ["-i", str(media), "-an", "-sn", "-vf", core.video_filter(plan), "-fps_mode", "vfr", "-q:v", "4"]
+    cmd = [*_HEAD, "-i", str(media), "-an", "-sn", "-vf", core.video_filter(plan), "-fps_mode", "vfr", "-q:v", "4"]
     cmd += ["-y", str(work / "f_%05d.jpg")]
     _run_ffmpeg(cmd, log, ctx)
-    times = [float(m.group(1)) for m in _PTS.finditer(log.read_text(encoding="utf-8", errors="replace"))]
+    times = _times(log)
     files = sorted(work.glob("f_*.jpg"))
     if len(times) != len(files):
         raise MTError(E.INTERNAL, f"ffmpeg: кадров {len(files)}, времён {len(times)}")
     return list(zip(times, files, strict=True))
+
+
+def detect(media: Path, work: Path, ctx: StepContext) -> list[tuple[float, Path]]:
+    """slides, describe: кадр в секунду, `core.SlideDetector` на пробах → кадры новых слайдов и их время."""
+    log = work / "ffmpeg.log"
+    cmd = [*_HEAD, "-i", str(media), "-an", "-sn", "-filter_complex", core.detect_filter()]
+    cmd += ["-map", "[probe]", "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "gray", "pipe:1"]
+    cmd += ["-map", "[jpg]", "-fps_mode", "passthrough", "-q:v", "4", "-y", str(work / "f_%05d.jpg")]
+    size = core.PROBE_WIDTH * core.PROBE_HEIGHT
+    detector = core.SlideDetector()
+    kept: list[int] = []
+    seen = 0  # проб прочитано
+    decided = 0  # проб с решением: кадры не-слайдов среди них удаляются сразу, `_work` не растёт
+
+    def settle(picked: list[int], upto: int) -> None:
+        nonlocal decided
+        kept.extend(picked)
+        keep = set(picked)
+        for n in range(decided, upto):
+            if n not in keep:
+                (work / f"f_{n + 1:05d}.jpg").unlink(missing_ok=True)
+        decided = upto
+
+    with log.open("wb") as err:
+        proc = _popen(cmd, err, subprocess.PIPE)
+        stdout = proc.stdout
+        if stdout is None:  # pragma: no cover — Popen с PIPE всегда даёт поток
+            raise MTError(E.INTERNAL, "ffmpeg: нет stdout")
+        deadline = time.monotonic() + TIMEOUT
+        while len(buf := stdout.read(size)) == size:
+            if ctx.cancelled() or time.monotonic() > deadline:
+                _stop(proc)
+                raise MTError(E.INTERNAL, "ffmpeg остановлен (отмена или предел времени)")
+            frame = np.frombuffer(buf, dtype=np.uint8).reshape(core.PROBE_HEIGHT, core.PROBE_WIDTH)
+            seen += 1
+            settle(detector.push(frame), max(0, seen - core.LIVE_WINDOW))
+        proc.wait()
+    _check_exit(proc, log)
+    settle(detector.finish(), seen)
+    times = _times(log)
+    if len(times) != seen:
+        raise MTError(E.INTERNAL, f"ffmpeg: проб {seen}, времён {len(times)}")
+    out: list[tuple[float, Path]] = []
+    for n in kept:
+        path = work / f"f_{n + 1:05d}.jpg"
+        if not path.exists():
+            raise MTError(E.INTERNAL, f"ffmpeg: нет кадра {path.name} (проба {n + 1} из {seen})")
+        out.append((times[n], path))
+    return out
 
 
 class FfmpegFrames:
@@ -112,10 +177,13 @@ class FfmpegFrames:
         work = dest_dir / "_work"  # внутри `slides.part`: оборвётся процесс — папку уберёт повтор шага
         work.mkdir()
         try:
-            cut_frames = cut(media, work, plan, ctx)
-            ctx.progress(None, f"Кадры: сравниваю {len(cut_frames)}")
-            if plan.dedupe:
-                cut_frames = core.distinct(cut_frames, lambda tf: image_hash(tf[1]))
+            if plan.detect:
+                cut_frames = detect(media, work, ctx)
+            else:
+                cut_frames = cut(media, work, plan, ctx)
+                ctx.progress(None, f"Кадры: сравниваю {len(cut_frames)}")
+                if plan.dedupe:
+                    cut_frames = core.distinct(cut_frames, lambda tf: image_hash(tf[1]))
             names: set[str] = set()
             kept: list[tuple[str, float, Path]] = []
             for t, src in cut_frames:
@@ -136,11 +204,18 @@ class FfmpegFrames:
                 raise MTError(E.BAD_REQUEST, "режим describe требует ocrmac (только macOS): uv sync на Mac") from None
 
     def _write_ocr(self, dest_dir: Path, kept: list[tuple[str, float, Path]], ctx: StepContext) -> None:
+        """Текст кадров в `_ocr.txt`; кадр с почти тем же текстом, что у предыдущего оставленного, удаляется."""
         chunks: list[str] = []
+        last: str | None = None
         for i, (name, t, path) in enumerate(kept):
             if ctx.cancelled():
                 raise MTError(E.INTERNAL, "распознавание остановлено")
             ctx.progress(i / len(kept), "Кадры: читаю текст")
+            text = self._ocr(path).strip()
+            if last is not None and core.same_text(last, text):
+                path.unlink()
+                continue
+            last = text
             stamp = core.clock(t)
-            chunks.append(f"--- {name} [{stamp[:2]}:{stamp[2:4]}:{stamp[4:]}] ---\n{self._ocr(path).strip()}\n")
+            chunks.append(f"--- {name} [{stamp[:2]}:{stamp[2:4]}:{stamp[4:]}] ---\n{text}\n")
         (dest_dir / "_ocr.txt").write_text("\n".join(chunks), encoding="utf-8")

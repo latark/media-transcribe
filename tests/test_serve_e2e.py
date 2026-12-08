@@ -93,10 +93,12 @@ FFMPEG = (
     + """
 a = sys.argv[1:]
 out = a[-1]
-if "-vf" in a:  # кадры: один кадр и строка showinfo
+if "-vf" in a or "-filter_complex" in a:  # кадры: один кадр и строка showinfo
     from PIL import Image
     Image.new("RGB", (16, 9), (200, 30, 30)).save(out.replace("%05d", "00001"), "JPEG")
     print("[Parsed_showinfo_1 @ 0x0] n:   0 pts:      0 pts_time:0       duration: 1", file=sys.stderr)
+    if "-filter_complex" in a:  # slides: проба 320 × 180 ч/б в stdout
+        sys.stdout.buffer.write(bytes(320 * 180))
 elif "-af" in a:  # паузы в звуке: тишины нет, запись короче предела Krisp — один кусок
     assert a[a.index("-af") + 1].startswith("silencedetect="), a
 else:  # звук
