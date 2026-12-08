@@ -85,15 +85,18 @@ public nonisolated struct Job: Codable, Sendable, Equatable, Identifiable {
 public nonisolated struct KrispStatus: Codable, Sendable, Equatable {
   public var ok: Bool
   public var lastProbe: String?
+  /// Почему проба не прошла (есть при `ok == false`).
+  public var error: ServiceError?
 
   enum CodingKeys: String, CodingKey {
-    case ok
+    case ok, error
     case lastProbe = "last_probe"
   }
 
-  public init(ok: Bool, lastProbe: String? = nil) {
+  public init(ok: Bool, lastProbe: String? = nil, error: ServiceError? = nil) {
     self.ok = ok
     self.lastProbe = lastProbe
+    self.error = error
   }
 }
 
@@ -198,6 +201,12 @@ public nonisolated struct KrispSpace: Codable, Sendable, Equatable {
   public var isLow: Bool {
     guard let limit = limitBytes, limit > 0 else { return false }
     return Double(limit - usedBytes) / Double(limit) < 0.15
+  }
+
+  /// Доля занятого места 0…1 для индикатора; без лимита — `nil`.
+  public var fraction: Double? {
+    guard let limit = limitBytes, limit > 0 else { return nil }
+    return min(1, max(0, Double(usedBytes) / Double(limit)))
   }
 }
 
