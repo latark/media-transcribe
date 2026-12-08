@@ -88,7 +88,9 @@ def test_build_words_header() -> None:
     assert data["engine"] == "subtitles"
     assert data["language"] == "ru"
     assert data["duration"] == 30.0
-    assert data["speakers"] == {"0": "Спикер 1"}
+    assert data["speakers"] == {"1": "Спикер 1"}
+    assert {w["sp"] for w in data["words"]} == {"1"}  # номер спикера с единицы, как у Krisp (до 08.12 — "0")
+    assert sub.build_words([sub.Cue(0, 2, "one two")], "en")["speakers"] == {"1": "Speaker 1"}
     assert [w["w"] for w in data["words"]] == ["раз", "два"]
 
 

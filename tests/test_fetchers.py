@@ -244,7 +244,7 @@ def test_has_video() -> None:
 def test_telegram_downloads_once_in_probe(tmp_path: Path) -> None:
     downloads: list[str] = []
 
-    def download(url: str, work: Path) -> tuple[Path, dict[str, Any]]:
+    def download(url: str, work: Path, ctx: StepContext) -> tuple[Path, dict[str, Any]]:
         downloads.append(url)
         media = work / "files" / "video.MP4"
         media.parent.mkdir(parents=True)
@@ -267,7 +267,7 @@ def test_telegram_downloads_once_in_probe(tmp_path: Path) -> None:
 
 
 def test_telegram_error_is_coded(tmp_path: Path) -> None:
-    def download(url: str, work: Path) -> tuple[Path, dict[str, Any]]:
+    def download(url: str, work: Path, ctx: StepContext) -> tuple[Path, dict[str, Any]]:
         raise MediaError("tg-read ничего не скачал")
 
     f = fx.MediaFetcher.default(tmp_path)
@@ -275,6 +275,93 @@ def test_telegram_error_is_coded(tmp_path: Path) -> None:
     with pytest.raises(MTError) as e:
         f.probe(TG, QuietCtx())
     assert e.value.code == E.NETWORK
+
+
+def test_telegram_retry_reuses_finished_download(tmp_path: Path) -> None:
+    """Пост скачан, а шаг сведений упал после (проверка медиа, остановка службы): повтор не качает заново."""
+    downloads: list[str] = []
+    fail = [True]
+
+    def download(url: str, work: Path, ctx: StepContext) -> tuple[Path, dict[str, Any]]:
+        downloads.append(url)
+        (work / "video.mp4").write_bytes(b"tg video")
+        return work / "video.mp4", {"title": "Пост"}
+
+    def check(p: Path) -> dict[str, Any]:
+        if fail.pop():
+            raise OSError("ffprobe: обрыв")
+        return {"duration": 7.0, "video": True}
+
+    fail.insert(0, False)
+    tg = fx.TelegramMedia(tmp_path / "cache", download, check)
+    with pytest.raises(MTError):
+        tg.probe(TG, QuietCtx())
+    assert tg.probe(TG, QuietCtx()).duration == 7.0
+    assert downloads == [TG]
+
+
+def test_telegram_unfinished_download_is_redone(tmp_path: Path) -> None:
+    """Прерванная загрузка (нет probe.json) не считается готовой: папка чистится, tg-read качает заново."""
+    seen: list[list[str]] = []
+
+    def download(url: str, work: Path, ctx: StepContext) -> tuple[Path, dict[str, Any]]:
+        seen.append(sorted(x.name for x in work.iterdir()))
+        (work / "v.mp4").write_bytes(b"full")
+        return work / "v.mp4", {}
+
+    tg = fx.TelegramMedia(tmp_path / "cache", download, lambda p: {"duration": 1.0})
+    leftover = tg._dir(TG)  # pyright: ignore[reportPrivateUsage]
+    leftover.mkdir(parents=True)
+    (leftover / "half.mp4").write_bytes(b"half")
+    tg.probe(TG, QuietCtx())
+    assert seen == [[]]
+
+
+def test_tg_download_runs_through_proc(tmp_path: Path) -> None:
+    """tg-read идёт через запуск шага (proc.run: своя группа процессов, отмена) с той же командой, что у lib."""
+    calls: list[tuple[list[str], float]] = []
+
+    def run(cmd: list[str], ctx: StepContext, timeout: float) -> subprocess.CompletedProcess[str]:
+        calls.append((cmd, timeout))
+        (tmp_path / "w" / "clip.mp4").write_bytes(b"x")
+        (tmp_path / "w" / "post.md").write_text("[2026-11-02 10:00] Канал (@c): Лекция о торгах\n", encoding="utf-8")
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    media, meta = fx.tg_download(TG, tmp_path / "w", QuietCtx(), run)
+    assert media == tmp_path / "w" / "clip.mp4"
+    assert meta == {"title": "Лекция о торгах", "recorded": "2026-11-02", "url": TG}
+    cmd, timeout = calls[0]
+    assert cmd[1:3] == ["download", TG] and cmd[-2:] == ["-o", str(tmp_path / "w" / "post.md")]
+    assert timeout == fx.FETCH_TIMEOUT
+
+
+def test_tg_download_errors(tmp_path: Path) -> None:
+    def code1(cmd: list[str], ctx: StepContext, timeout: float) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(cmd, 1, "", "FloodWait")
+
+    def slow(cmd: list[str], ctx: StepContext, timeout: float) -> subprocess.CompletedProcess[str]:
+        raise subprocess.TimeoutExpired(cmd, timeout)
+
+    with pytest.raises(MediaError, match="tg-read \\(код 1\\): FloodWait"):
+        fx.tg_download(TG, tmp_path / "a", QuietCtx(), code1)
+    with pytest.raises(MTError) as e:
+        fx.tg_download(TG, tmp_path / "b", QuietCtx(), slow)
+    assert e.value.code == E.NETWORK and "tg-read: нет итога" in e.value.message
+
+
+def test_tg_download_hears_cancel(tmp_path: Path) -> None:
+    """Настоящий proc.run: долгая «tg-read» (sh со sleep) останавливается отменой задания."""
+    script = tmp_path / "tg_read.sh"
+    script.write_text("#!/bin/sh\nsleep 30\n", encoding="utf-8")
+    script.chmod(0o755)
+    ctx = QuietCtx(cancelled=True)
+
+    def run(cmd: list[str], c: StepContext, timeout: float) -> subprocess.CompletedProcess[str]:
+        return fx.proc.run([str(script), *cmd[1:]], c, timeout=timeout)
+
+    with pytest.raises(MTError) as e:
+        fx.tg_download(TG, tmp_path / "w", ctx, run)
+    assert e.value.code == E.INTERNAL and "прерван" in e.value.message
 
 
 # --- файл ---

@@ -48,7 +48,7 @@ app/          SwiftPM-пакет MediaTranscribeBar (строка меню).
 
 | Порт | Адаптер |
 |---|---|
-| `fetcher` | `fetchers.MediaFetcher`: путь — `LocalMedia` (ffprobe-проверка, жёсткая ссылка или копия); `t.me` — `TelegramMedia` (tg-read качает пост ещё на шаге сведений в `<MT_HOME>/cache/telegram/`); прочие ссылки — `YtDlpMedia` (`-J`, mp4 до 1080p, cookies `YouTube` только у YouTube и только после отказа гостю). Субтитры — `subtitles.YtDlpSubtitles`, только у ссылок yt-dlp; у файла и Telegram — нет. |
+| `fetcher` | `fetchers.MediaFetcher`: путь — `LocalMedia` (ffprobe-проверка, жёсткая ссылка или копия); `t.me` — `TelegramMedia` (tg-read через `proc.run` — слышит паузу и отмену — качает пост ещё на шаге сведений в `<MT_HOME>/cache/telegram/`; готовый кэш повтор берёт без новой загрузки); прочие ссылки — `YtDlpMedia` (`-J`, mp4 до 1080p, cookies `YouTube` только у YouTube и только после отказа гостю). Субтитры — `subtitles.YtDlpSubtitles`, только у ссылок yt-dlp; у файла и Telegram — нет. |
 | `audio` | `audio.FfmpegAudio`: звук с параметрами `make_audio` (`ffmpeg.AUDIO_ARGS`), но отмена останавливает ffmpeg; тишина (`silencedetect`) и куски для Krisp без перекодирования (раздел «Krisp: куски»). Куски `make_audio` для expert-corpus — другой путь, не меняется. |
 | `frames` | `frames.FfmpegFrames` |
 | `transcriber`, `cleaner`, `krisp` | `krisp_steps.from_home(paths.home)` |
@@ -132,8 +132,9 @@ queued → probing → subtitles → fetching → audio → frames → uploading
 - Журнал загрузок `krisp-imports.jsonl` в папке службы, строка на событие, запись с `fsync` под замком:
   `intent` (имя и язык, до `POST /import`) → `import` (import_id, сразу после ответа) → `ready` (id встречи) →
   `seen` (что показал `krisp.tree` на шаге слов: имя встречи у Krisp сейчас, `meeting_source`, `app_name`,
-  `duration`) → `trashed` (то же на момент корзины, единицы длительности); `abandoned` — брошенный импорт.
-  Оборванная последняя строка пропускается.
+  `duration`) → `trashed` (то же на момент корзины, единицы длительности); `abandoned` — брошенный импорт;
+  `probe` — встреча стала тестовой встречей пробы (`krisp probe --create`): такую `KrispCleaner.trash` в корзину не
+  отправляет (`NOT_ALLOWED`). Оборванная последняя строка пропускается.
 - Повтор шага после сбоя: есть `ready` — берётся id; есть `import` без `ready` — его статус (идёт — ждём, нет —
   `abandoned` и новая загрузка); есть только `intent` — поиск своей встречи по точному имени
   (`GET /meetings?q=…&ownership=mine`), не нашлась — новая загрузка.
@@ -175,8 +176,18 @@ queued → probing → subtitles → fetching → audio → frames → uploading
   после разбора убирает только оставшиеся встречи.
 - Ежедневная проба (`krisp_probe`): `krisp.tree` на тестовой встрече, id — в настройке `krisp_probe_meeting`
   (своя загрузка синтетического звука). Задаёт её `media-transcribe krisp probe --set <id>` (операция сокета
-  `krisp_probe`: настройку пишет служба, ADR 0004) и тут же проводит пробу; `--set ""` — убрать. Системная ошибка → пауза очереди и `alert critical`; успех снимает только
-  паузы `SHAPE`/`NOT_LOGGED_IN`/`NO_BRIDGE`. Без настройки или без адаптера проба не идёт.
+  `krisp_probe`: настройку пишет служба, ADR 0004) и тут же проводит пробу; `--set ""` — убрать. Итог пробы —
+  `queue.krisp` в `status`, с полем `meeting` (текущая настройка). Системная ошибка → пауза очереди и
+  `alert critical`; успех снимает только паузы `SHAPE`/`NOT_LOGGED_IN`/`NO_BRIDGE`. Без настройки или без адаптера
+  проба не идёт.
+- Тестовую встречу создаёт `media-transcribe krisp probe --create` (`adapters/krisp_probe.py`): синтетическая
+  русская речь (`say -v Milena`, ~25 с, ffmpeg → mp3) уходит тем же путём, что кусок задания
+  (`KrispTranscriber.upload` и `wait`, журнал `intent → import → ready`), с именем `mt: probe (не удалять)` и
+  языком `ru`; в корзину не уходит, в журнале — отметка `probe`; затем `--set <id>` и проба. Отказ (`DUPLICATE`),
+  если настроенная встреча жива (проба прошла): сначала `--set ""`. Проба не прошла не потому, что встречи нет
+  (`UNAVAILABLE`, `NOT_FOUND`), — новая не создаётся, код пробы. Своя прошлая встреча пробы из журнала жива — берётся
+  она, без новой загрузки; пропала — отметка `abandoned` и новая загрузка. Команда идёт в процессе CLI (загрузка
+  долгая), служба нужна для настройки и пробы.
 - Место: сумма `storage_size` встреч (мост `krisp.list` — в мосте его ещё нет; официальный `/meetings` размера не
   отдаёт) → op `krisp_space`; лимит — настройка `krisp_limit_bytes` (по умолчанию 10 ГБ); меньше 15 % свободно —
   предупреждение после пробы.
@@ -278,7 +289,10 @@ ffmpeg — в своей группе процессов; отмена: `q` → 
 Запуск службы — LaunchAgent (`media-transcribe install`, `adapters/launchagent.py`):
 `ProgramArguments = [<python>, "-m", "media_transcribe", "serve"]`, где python — тот, кем запущен `install`
 (`uv run media-transcribe install` в папке проекта → `.venv/bin/python` проекта); `WorkingDirectory` — корень
-службы; `EnvironmentVariables` — `PATH` с Homebrew, `MT_HOME`, `MT_OUT`, `PYTHONUNBUFFERED=1`. Журнал (stdout и
+службы; `EnvironmentVariables` — `PATH` с Homebrew, `MT_HOME`, `MT_OUT`, `PYTHONUNBUFFERED=1`. Переустановка:
+`bootout` прежней службы возвращается до выхода её процесса, и `bootstrap` в это время падает с кодом 5, поэтому
+`install` ждёт, пока `launchctl print gui/<uid>/com.latark.media-transcribe` перестанет находить службу (до 30 с),
+и повторяет `bootstrap` при коде 5 (до 5 раз через 2 с); не вышло — сообщение с выводом launchctl, код 1. Журнал (stdout и
 stderr) — `~/Library/Logs/media-transcribe/service.log`, папку создаёт `install`. В журнал служба пишет запуск,
 остановку, смену состояния каждого задания (с кодом ошибки) и уведомления; подробный вывод каждой попытки — в
 таблице `attempts` базы.
@@ -292,7 +306,9 @@ media-transcribe add <ссылка|файл> [--frames slides|screen|interval|de
                      [--subs manual|auto|off] [--title T] [--out DIR] [--now] [--lang xx|auto]
 media-transcribe status [--json] | pause [id] | resume [id] | cancel <id> | retry <id>
 media-transcribe krisp space                          # место в Krisp (мост krisp.list)
-media-transcribe krisp probe [--set <id встречи>]     # проба моста сейчас; --set — задать тестовую встречу
+media-transcribe krisp probe [--set <id встречи> | --create]
+                     # проба моста сейчас; --set — задать тестовую встречу, --create — создать её (раздел «Krisp»)
+media-transcribe speakers <id> [КЛЮЧ=ИМЯ …]           # спикеры задания; с парами — переименовать
 media-transcribe serve                                # служба (её запускает launchd)
 media-transcribe install | uninstall                  # LaunchAgent
 ```
@@ -329,9 +345,19 @@ media-transcribe install | uninstall                  # LaunchAgent
 ## Спикеры
 
 Krisp отдаёт номера спикеров с нуля (`speakerIndex`). В `words.json` номер — с единицы (`sp: "1"` — первый
-спикер), и у каждого спикера есть имя в `speakers`: из Krisp или «Спикер <ключ>». Подпись в `transcript.md` берётся
-из `speakers`, без имени — «Спикер <ключ>». Так номер в `words.json`, подпись и ключ переименования совпадают (до
-04.12 подпись была на единицу больше `sp`, а `speakers` пустой).
+спикер), и у каждого спикера есть имя в `speakers`: из Krisp или подпись по умолчанию. Подпись в `transcript.md`
+берётся из `speakers`, без имени — подпись по умолчанию. Так номер в `words.json`, подпись и ключ переименования
+совпадают.
+
+**Подпись по умолчанию — на языке задания** (`lang` из `meta.json`; `auto` или нет — `language` из `words.json`,
+иначе `ru`): `ru` — «Спикер N», любой другой язык — «Speaker N» (`core/transcript.LABELS`). Имя вида «Спикер N» или
+«Speaker N» с тем же ключом считается подписью по умолчанию: при выводе оно берёт язык задания, при склейке кусков
+настоящим именем не считается.
+
+**Старые файлы** (до 04.12) нумеровали спикеров с нуля: есть `sp: "0"` (строкой или числом). Такой файл читается
+одинаково с новым: при разборе (`transcript.normalized`) номера и ключи `speakers` сдвигаются на единицу, на диске
+файл не переписывается. Переименование такого файла пишет ключ в его же нумерации (подпись «Спикер 1» — ключ `0`),
+слова не трогает.
 
 **Куски длинной записи.** Krisp расшифровывает каждый кусок отдельно и нумерует спикеров в нём заново: «спикер 1»
 второго куска — не обязательно тот же человек, что «спикер 1» первого. Сливать их по номеру — значит молча
@@ -340,8 +366,11 @@ Krisp отдаёт номера спикеров с нуля (`speakerIndex`). �
 ключи; владелец сводит их переименованием (`{"1:1": "Лектор", "2:1": "Лектор"}` — одинаковое имя в подписи). Номер
 куска в ключе — по всем кускам записи, включая тихие. У записи из одного куска ключ — просто номер.
 
-Переименование — операция сокета `speakers` (ключ как `sp` в `words.json`) и окно задания в приложении. Связь с
-`people.yaml` — дело expert-corpus.
+Переименование — операция сокета `speakers`, `media-transcribe speakers <id> 1=Имя 2=Имя` и окно задания в
+приложении. Ключ — как в подписи `transcript.md`: номер спикера, у записи из кусков — `<кусок>:<номер>`
+(`1:2=Лектор`). Без пар команда печатает спикеров задания (`ключ<TAB>подпись`). Неизвестный ключ — `BAD_REQUEST` со
+списком ключей; пустое имя (`2=`) — вернуть подпись по умолчанию. Имена пишутся в `words.json` папки задания и
+папки результата, `transcript.md` пересобирается. Связь с `people.yaml` — дело expert-corpus.
 
 ## Проверки и CI
 

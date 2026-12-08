@@ -9,13 +9,14 @@ import asyncio
 import json
 import signal
 import sys
+import tempfile
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 from typing import cast
 
 from . import __version__
-from .adapters import fetchers, krisp_steps, launchagent
+from .adapters import fetchers, krisp_probe, krisp_steps, launchagent
 from .adapters.audio import FfmpegAudio
 from .adapters.frames import FfmpegFrames
 from .adapters.socket_client import Client, NotRunning
@@ -64,12 +65,26 @@ def build_parser() -> argparse.ArgumentParser:
     rt = sub.add_parser("retry", help="повторить failed/dead с того же шага")
     rt.add_argument("id", type=int)
 
+    spk = sub.add_parser(
+        "speakers",
+        help="имена спикеров задания: ключ=имя; без имён — список",
+        description="Ключ — как в подписи transcript.md: 1, 2… У записи из кусков — <кусок>:<номер> (1:2 — второй "
+        "спикер первого куска): Krisp нумерует спикеров каждого куска заново. Одно имя на несколько ключей — "
+        "один человек. Пустое имя (2=) — снова «Спикер 2».",
+    )
+    spk.add_argument("id", type=int)
+    spk.add_argument("names", nargs="*", metavar="КЛЮЧ=ИМЯ")
+
     krisp = sub.add_parser("krisp", help="Krisp вне заданий: место, проба")
     ksub = krisp.add_subparsers(dest="krisp_cmd", required=True)
     ksub.add_parser("space", help="занятое место в хранилище Krisp")
     probe = ksub.add_parser("probe", help="проба моста на тестовой встрече (раз в сутки служба делает её сама)")
-    probe.add_argument("--set", metavar="ID", dest="meeting",
+    which = probe.add_mutually_exclusive_group()
+    which.add_argument("--set", metavar="ID", dest="meeting",
                        help="id тестовой встречи (32 hex) — запомнить и проверить; пустая строка — убрать")  # fmt: skip
+    which.add_argument("--create", action="store_true",
+                       help=f"создать тестовую встречу «{krisp_probe.NAME}»: синтетическая речь (say), загрузка "
+                            "в Krisp, затем --set на неё и проба")  # fmt: skip
 
     sub.add_parser("serve", help="служба (её запускает launchd)")
     sub.add_parser("install", help="поставить LaunchAgent")
@@ -87,13 +102,11 @@ def main(argv: list[str] | None = None) -> int:  # noqa: PLR0911 — по вых
     cmd: str = args.cmd
     if cmd == "serve":
         return run_serve(paths, real_ports(paths))
-    if cmd == "install":
-        print(f"служба поставлена: {launchagent.install(paths)}")
-        return 0
-    if cmd == "uninstall":
-        print(f"служба убрана: {launchagent.uninstall()}")
-        return 0
+    if cmd in ("install", "uninstall"):
+        return _launch(cmd, paths)
     try:
+        if cmd == "krisp" and args.krisp_cmd == "probe" and args.create:
+            return probe_create(paths)
         with Client(paths.socket) as client:
             return _remote(client, cmd, args)
     except NotRunning:
@@ -102,6 +115,18 @@ def main(argv: list[str] | None = None) -> int:  # noqa: PLR0911 — по вых
     except MTError as err:
         print(f"ошибка {err.code}: {err.message}", file=sys.stderr)
         return EXIT_ERROR
+
+
+def _launch(cmd: str, paths: Paths) -> int:
+    try:
+        if cmd == "install":
+            print(f"служба поставлена: {launchagent.install(paths)}")
+        else:
+            print(f"служба убрана: {launchagent.uninstall()}")
+    except launchagent.LaunchError as exc:
+        print(f"{cmd}: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+    return 0
 
 
 def _remote(client: Client, cmd: str, args: argparse.Namespace) -> int:  # noqa: PLR0911 — по выходу на команду
@@ -140,14 +165,71 @@ def _remote(client: Client, cmd: str, args: argparse.Namespace) -> int:  # noqa:
         client.request("retry", {"job": args.id})
         print(f"задание {args.id}: повтор")
         return 0
-    if cmd == "krisp" and args.krisp_cmd == "space":
+    if cmd == "speakers":
+        return _speakers(client, args)
+    if cmd == "krisp":
+        return _krisp(client, args)
+    raise AssertionError(cmd)
+
+
+def _krisp(client: Client, args: argparse.Namespace) -> int:
+    if args.krisp_cmd == "space":
         print(format_space(client.request("krisp_space")))
         return 0
-    if cmd == "krisp" and args.krisp_cmd == "probe":
-        state = client.request("krisp_probe", {} if args.meeting is None else {"meeting": args.meeting})
-        print(format_probe(state))
-        return 0 if state.get("ok") and state.get("last_probe") else EXIT_ERROR  # пропущенная — не проверка
-    raise AssertionError(cmd)
+    state = client.request("krisp_probe", {} if args.meeting is None else {"meeting": args.meeting})
+    print(format_probe(state))
+    return _probe_exit(state)
+
+
+def _probe_exit(state: JSON) -> int:
+    return 0 if state.get("ok") and state.get("last_probe") else EXIT_ERROR  # пропущенная — не проверка
+
+
+class _PrintCtx:
+    """Ход `probe --create` в терминал: подпись шага — строкой, когда меняется. Отмена — Ctrl-C."""
+
+    def __init__(self) -> None:
+        self._last: str | None = None
+
+    def progress(self, fraction: float | None, label: str | None = None) -> None:
+        if label and label != self._last:
+            self._last = label
+            print(label, flush=True)
+
+    def cancelled(self) -> bool:
+        return False
+
+
+def probe_create(
+    paths: Paths,
+    uploader: krisp_probe.Uploader | None = None,
+    run: krisp_probe.Run | None = None,
+    check: krisp_probe.Check | None = None,
+) -> int:
+    """`krisp probe --create` (adapters/krisp_probe.py): загрузка — из этого процесса, настройку и пробу делает
+    служба (операция `krisp_probe`, каждый раз новое соединение: ожидание Krisp идёт минуты). `uploader`, `run`,
+    `check` — подмены для тестов."""
+
+    def op(meeting: str | None) -> JSON:
+        with Client(paths.socket) as client:
+            return client.request("krisp_probe", {} if meeting is None else {"meeting": meeting})
+
+    transcriber, _, _ = krisp_steps.from_home(paths.home)
+    with tempfile.TemporaryDirectory(prefix="mt-probe-") as tmp:
+        state = krisp_probe.create(
+            uploader or transcriber, transcriber.journal, Path(tmp), op, _PrintCtx(), run=run, check=check
+        )
+    print(format_probe(state))
+    return _probe_exit(state)
+
+
+def _speakers(client: Client, args: argparse.Namespace) -> int:
+    names = parse_names(args.names)
+    if names is None:
+        print("speakers: ожидаю КЛЮЧ=ИМЯ, например 1=Анна или 1:2=Анна", file=sys.stderr)
+        return EXIT_USAGE
+    print(format_speakers(client.request("speakers", {"job": args.id, "names": names})))
+    return 0
 
 
 def format_status(res: JSON) -> str:
@@ -163,6 +245,25 @@ def format_status(res: JSON) -> str:
         tail = f" — {e['code']}: {e['message']}" if e else ""
         lines.append(f"{job['id']}\t{job['state']}\t{job['step_label']}{pct}\t{job['title']}{tail}")
     return "\n".join(lines)
+
+
+def parse_names(items: list[str]) -> dict[str, str] | None:
+    """`1=Анна 1:2=Борис` → {"1": "Анна", "1:2": "Борис"}; элемент без `=` или с пустым ключом — None."""
+    names: dict[str, str] = {}
+    for item in items:
+        key, sep, name = item.partition("=")
+        if not sep or not key.strip():
+            return None
+        names[key.strip()] = name.strip()
+    return names
+
+
+def format_speakers(res: JSON) -> str:
+    raw = res.get("speakers")
+    labels = cast(JSON, raw) if isinstance(raw, dict) else {}
+    if not labels:
+        return "спикеров нет"
+    return "\n".join(f"{key}\t{label}" for key, label in labels.items())
 
 
 def format_space(space: JSON) -> str:

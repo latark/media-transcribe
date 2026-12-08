@@ -10,12 +10,20 @@
 Рабочая папка — корень службы. stdout и stderr — `~/Library/Logs/media-transcribe/service.log`: папку launchd
 сам не создаёт, её создаёт `install`. `MT_HOME` и `MT_OUT` пишутся в окружение службы явно — служба работает с
 теми же папками, что видел `install`.
+
+Переустановка: `bootout` прежней службы возвращается раньше, чем её процесс вышел (служба гасит задания), и
+`bootstrap` в это время падает с кодом 5 («Input/output error»). Поэтому после `bootout` — ожидание, пока
+`launchctl print gui/<uid>/<метка>` перестанет находить службу (до `GONE_WAIT` с), и `bootstrap` с повтором при
+коде 5 (`BOOTSTRAP_TRIES` раз через `BOOTSTRAP_PAUSE` с). Другой код или повторы кончились — `LaunchError` с
+выводом launchctl.
 """
 
 import os
 import plistlib
 import subprocess
 import sys
+import time
+from collections.abc import Callable
 from pathlib import Path
 
 from ..app.paths import Paths
@@ -23,6 +31,19 @@ from ..app.paths import Paths
 LABEL = "com.latark.media-transcribe"
 # ffmpeg и yt-dlp из Homebrew: у launchd свой короткий PATH.
 SERVICE_PATH = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+GONE_WAIT = 30.0  # сколько ждать выхода прежней службы после bootout, с
+GONE_POLL = 0.5
+BOOTSTRAP_TRIES = 5
+BOOTSTRAP_PAUSE = 2.0
+EIO = 5  # код bootstrap, пока прежняя служба ещё выгружается
+
+type Launchctl = Callable[[list[str]], subprocess.CompletedProcess[str]]
+type Sleep = Callable[[float], None]
+type Clock = Callable[[], float]
+
+
+class LaunchError(RuntimeError):
+    """launchctl не загрузил службу: код и вывод."""
 
 
 def plist_path(home: Path | None = None) -> Path:
@@ -54,8 +75,16 @@ def plist_bytes(paths: Paths, python: str | None = None) -> bytes:
     return plistlib.dumps(plist_data(paths, python), sort_keys=False)
 
 
-def install(paths: Paths) -> Path:
-    """Пишет plist и загружает службу в сеанс пользователя (`launchctl bootstrap`)."""
+def install(
+    paths: Paths,
+    *,
+    launchctl: Launchctl | None = None,
+    sleep: Sleep = time.sleep,
+    clock: Clock = time.monotonic,
+) -> Path:
+    """Пишет plist и загружает службу в сеанс пользователя (`launchctl bootstrap`); прежнюю — выгружает и ждёт
+    её выхода (шапка модуля). `launchctl`, `sleep`, `clock` — подмены для тестов."""
+    run = launchctl or _launchctl
     paths.ensure_home()
     paths.log.parent.mkdir(parents=True, exist_ok=True)
     dest = plist_path()
@@ -63,15 +92,36 @@ def install(paths: Paths) -> Path:
     part = dest.with_name(dest.name + ".part")
     part.write_bytes(plist_bytes(paths))
     part.replace(dest)
-    _launchctl("bootout", f"{_domain()}/{LABEL}", check=False)  # прежняя версия, если была
-    _launchctl("bootstrap", _domain(), str(dest), check=True)
-    return dest
+    run(["bootout", _target()])  # прежняя версия, если была; её нет — не ошибка
+    wait_gone(run, sleep, clock)
+    for attempt in range(1, BOOTSTRAP_TRIES + 1):
+        done = run(["bootstrap", _domain(), str(dest)])
+        if done.returncode == 0:
+            return dest
+        if done.returncode != EIO or attempt == BOOTSTRAP_TRIES:
+            tail = (done.stderr or done.stdout).strip()[-300:]
+            tries = f" после {attempt} попыток" if attempt > 1 else ""
+            raise LaunchError(f"launchctl bootstrap: код {done.returncode}{tries}: {tail or 'без вывода'}")
+        sleep(BOOTSTRAP_PAUSE)
+    raise AssertionError("недостижимо")
 
 
-def uninstall() -> Path:
+def wait_gone(run: Launchctl, sleep: Sleep = time.sleep, clock: Clock = time.monotonic) -> bool:
+    """Ждёт, пока `launchctl print` перестанет находить службу, но не дольше `GONE_WAIT`. True — службы нет."""
+    deadline = clock() + GONE_WAIT
+    while run(["print", _target()]).returncode == 0:
+        if clock() >= deadline:
+            return False  # не дождались — bootstrap повторится сам при коде 5
+        sleep(GONE_POLL)
+    return True
+
+
+def uninstall(*, launchctl: Launchctl | None = None, sleep: Sleep = time.sleep) -> Path:
     """Выгружает службу и удаляет plist; база и папки заданий остаются."""
+    run = launchctl or _launchctl
     dest = plist_path()
-    _launchctl("bootout", f"{_domain()}/{LABEL}", check=False)
+    run(["bootout", _target()])
+    wait_gone(run, sleep)
     dest.unlink(missing_ok=True)
     return dest
 
@@ -80,5 +130,9 @@ def _domain() -> str:
     return f"gui/{os.getuid()}"
 
 
-def _launchctl(*args: str, check: bool) -> None:
-    subprocess.run(["/bin/launchctl", *args], check=check, capture_output=True, text=True)
+def _target() -> str:
+    return f"{_domain()}/{LABEL}"
+
+
+def _launchctl(args: list[str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(["/bin/launchctl", *args], check=False, capture_output=True, text=True, timeout=60)
