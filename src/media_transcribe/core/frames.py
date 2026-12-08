@@ -4,7 +4,8 @@
 
 - `plan` — режим → `Plan` (смена слайда по клеткам, порог сцены, не реже кадра в N с, шаг по времени, OCR);
 - `video_filter` — `Plan` → цепочка фильтров ffmpeg (screen, interval); `detect_filter` — две ветки для slides;
-- `SlideDetector` — смена слайда по клеткам 16 × 9 уменьшенного ч/б кадра (slides, describe);
+- `SlideDetector` — смена слайда по клеткам 16 × 9 уменьшенного ч/б кадра без «живых» клеток и колонки чата
+  (slides, describe);
 - `same_text` — текст двух кадров почти один (describe: дубль по OCR);
 - `dhash`, `hamming`, `is_duplicate`, `distinct` — отбор дублей screen (расстояние ≤ 6 — дубль);
 - `frame_name` — `slide_<ЧЧММСС>.jpg`.
@@ -41,9 +42,14 @@ CELLS_FOR_SLIDE: Final = 6  # столько сменившихся клеток
 LIVE_CHANGE: Final = 8.0  # для «живых» клеток: смена между соседними пробами
 LIVE_WINDOW: Final = 30  # «живая» клетка: окно ±30 проб …
 LIVE_SHARE: Final = 0.2  # … и менялась в ≥ 20 % из 60 пар окна (говорящая голова, видео в углу)
+NOISE_WINDOW: Final = 300  # колонка чата: окно — 300 пар соседних проб назад и LIVE_WINDOW вперёд …
+NOISE_PART: Final = 36  # … в паре сменилось меньше четверти кадра (36 клеток) вне «живых» — остальной кадр стоит …
+NOISE_STEPS: Final = 2  # … и клетку не меньше 2 раз объяснил сдвиг вверх (шаг ленты), а не смена на месте
 SCROLL_MAX: Final = 24  # прокрутка чата: сдвиг содержимого вверх до 24 пикселей пробы (96 px кадра 720p) — не смена
 SAME_TEXT: Final = 0.95  # describe: тексты кадров похожи не меньше — кадр дубль
 SAME_TEXT_MIN: Final = 20  # … если в обоих текстах есть хотя бы 20 знаков
+
+_CHANGED, _STEP = 0, 1  # маски пары проб в `SlideDetector`: смена клеток и шаги ленты чата
 
 type Gray = NDArray[np.uint8]
 type Cells = NDArray[np.float32]
@@ -140,17 +146,23 @@ class SlideDetector:
     """Смена слайда на потоке проб (кадр в секунду, ч/б `PROBE_HEIGHT × PROBE_WIDTH`).
 
     Проба — новый слайд, если против последнего *оставленного* кадра сменилось не меньше `CELLS_FOR_SLIDE`
-    клеток вне «живых». «Живая» клетка менялась между соседними пробами в ≥ `LIVE_SHARE` пар окна ±`LIVE_WINDOW`
-    (говорящая голова, видео в углу) — она и её соседи не голосуют. Курсор задевает 1–4 клетки, шум сжатия
-    не доходит до порога клетки, прокрутка чата гасится сдвигом (`cell_diff`). Первая проба — всегда слайд.
+    клеток вне «живых» и «шумных». «Живая» клетка менялась между соседними пробами в ≥ `LIVE_SHARE` пар окна
+    ±`LIVE_WINDOW` (говорящая голова, видео в углу) — она и её соседи не голосуют. «Шумная» — колонка чата
+    (`_steps`). Курсор задевает 1–4 клетки, шум сжатия не доходит до порога клетки, прокрутка чата между двумя
+    кадрами гасится сдвигом (`cell_diff`). Первая проба — всегда слайд.
 
     `push` отдаёт номера проб, решённых к этому моменту (решение ждёт `LIVE_WINDOW` следующих проб),
-    `finish` — остальные. В памяти — не больше `LIVE_WINDOW + 1` проб.
+    `finish` — остальные. В памяти — не больше `LIVE_WINDOW + 1` проб и по две маски 9 × 16 на
+    `NOISE_WINDOW + LIVE_WINDOW` последних пар.
     """
 
     def __init__(self) -> None:
         self._pending: deque[tuple[int, Gray]] = deque()  # пробы без решения, по порядку
-        self._live: list[NDArray[np.bool_]] = []  # смена клеток между пробами n и n+1
+        # маски 9 × 16 пары проб n и n+1 по кругу (место n % _keep): [_CHANGED] — смена клеток, [_STEP] — шаги
+        # ленты. Хранятся `NOISE_WINDOW + LIVE_WINDOW` последних пар, старшие затираются.
+        self._keep = NOISE_WINDOW + LIVE_WINDOW
+        self._masks = np.zeros((2, self._keep, GRID_Y, GRID_X), np.bool_)
+        self._pairs = 0  # пар соседних проб всего
         self._prev: Gray | None = None
         self._last: Gray | None = None  # последний оставленный кадр
         self._count = 0
@@ -159,7 +171,11 @@ class SlideDetector:
         if frame.shape != (PROBE_HEIGHT, PROBE_WIDTH):
             raise ValueError(f"проба {frame.shape}: ждали {(PROBE_HEIGHT, PROBE_WIDTH)}")
         if self._prev is not None:
-            self._live.append(cell_diff(self._prev, frame) > LIVE_CHANGE)
+            changed = cell_diff(self._prev, frame) > LIVE_CHANGE
+            slot = self._pairs % self._keep
+            self._masks[_STEP, slot] = self._step(self._prev, frame, changed)
+            self._masks[_CHANGED, slot] = changed
+            self._pairs += 1
         self._prev = frame
         self._pending.append((self._count, frame))
         self._count += 1
@@ -179,16 +195,36 @@ class SlideDetector:
         if self._last is None:
             self._last = frame
             return [i]
-        window = self._live[max(0, i - LIVE_WINDOW) : i + LIVE_WINDOW]
         # доля — от полного окна: у края записи одна смена слайда не делает клетку «живой»
-        changes = np.sum(window, axis=0) if window else np.zeros((GRID_Y, GRID_X))
-        live = _grow(changes >= LIVE_SHARE * 2 * LIVE_WINDOW)
+        live = _grow(self._sum(_CHANGED, i - LIVE_WINDOW, i + LIVE_WINDOW) >= LIVE_SHARE * 2 * LIVE_WINDOW)
+        live |= self._sum(_STEP, i - NOISE_WINDOW, i + LIVE_WINDOW) >= NOISE_STEPS  # колонка чата
         if ((cell_diff(self._last, frame) > CELL_CHANGED) & ~live).sum() < CELLS_FOR_SLIDE:
             return []  # быстрый отсев: без сдвигов разница не меньше, чем с ними, — проверка ниже дала бы то же
         if ((cell_diff(self._last, frame, SCROLL_MAX) > CELL_CHANGED) & ~live).sum() < CELLS_FOR_SLIDE:
             return []  # только прокрутка
         self._last = frame
         return [i]
+
+    def _step(self, prev: Gray, frame: Gray, changed: NDArray[np.bool_]) -> NDArray[np.bool_]:
+        """Шаг ленты: клетки пары, которые сменились, а сдвиг вверх до `SCROLL_MAX` их объясняет.
+
+        Считается, только пока остальной кадр стоит: вне «живых» (по прошлым `2 × LIVE_WINDOW` парам — будущих
+        ещё нет) сменилось меньше `NOISE_PART` клеток. Так чат, который сдвигается на каждое новое сообщение,
+        копит шаги, а смена слайда (много клеток), прокрутка всей страницы (тоже) и новый текст на месте (сдвиг
+        не объясняет) — нет. Сдвиг считается только для таких пар: на вебинаре 81 мин их 495 из 4846.
+        """
+        hot = _grow(self._sum(_CHANGED, self._pairs - 2 * LIVE_WINDOW, self._pairs) >= LIVE_SHARE * 2 * LIVE_WINDOW)
+        moved = changed & ~hot
+        if not 0 < moved.sum() < NOISE_PART:
+            return np.zeros_like(changed)
+        return moved & ~(cell_diff(prev, frame, SCROLL_MAX) > LIVE_CHANGE)
+
+    def _sum(self, kind: int, first: int, end: int) -> NDArray[np.intp]:
+        """Сколько раз клетка отмечена в масках `kind` пар `first … end - 1`, какие есть (у краёв записи — меньше)."""
+        lo, hi = max(first, self._pairs - self._keep, 0), min(end, self._pairs)
+        if lo >= hi:
+            return np.zeros((GRID_Y, GRID_X), np.intp)
+        return self._masks[kind, np.arange(lo, hi) % self._keep].sum(axis=0)
 
 
 def same_text(a: str, b: str) -> bool:
