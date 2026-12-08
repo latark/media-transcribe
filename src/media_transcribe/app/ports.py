@@ -26,6 +26,8 @@ class Probe:
     duration: float | None
     has_video: bool
     language: str | None = None  # язык записи по площадке как есть (yt-dlp `language`); нет — None
+    upload_date: str | None = None  # ГГГГ-ММ-ДД, как отдала площадка; нет — None
+    channel: str | None = None  # канал или автор по площадке; нет — None
 
 
 class StepContext(Protocol):
@@ -139,6 +141,7 @@ class Options:
     out: str | None = None
     now: bool = False
     lang: str | None = None  # язык расшифровки; None — по сведениям площадки (`core/language.py`)
+    keep_media: bool = False  # оставить исходный файл записи в папке результата (`media.<расширение>`)
     again: bool = False  # готовое задание с тем же ключом — в cancelled, ставим заново
 
 
@@ -167,6 +170,7 @@ class Job:
     created: str
     updated: str
     lang: str | None = None  # язык расшифровки; None — ещё не выбран (до шага сведений)
+    keep_media: bool = False  # оставить исходный файл записи в результате
 
 
 @dataclass(frozen=True, slots=True)

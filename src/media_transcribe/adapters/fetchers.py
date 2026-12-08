@@ -65,6 +65,17 @@ def _number(value: object) -> float | None:
     return float(value) if isinstance(value, int | float) and not isinstance(value, bool) else None
 
 
+def _text(value: object) -> str | None:
+    return value if isinstance(value, str) and value else None
+
+
+def _ymd(value: object) -> str | None:
+    """Дата выкладки yt-dlp `ГГГГММДД` → `ГГГГ-ММ-ДД`; другого вида — None."""
+    if isinstance(value, str) and len(value) == 8 and value.isdigit():
+        return f"{value[:4]}-{value[4:6]}-{value[6:]}"
+    return None
+
+
 def has_video(info: dict[str, Any]) -> bool:
     """Есть ли картинка по описанию yt-dlp: `vcodec` выбранного формата, иначе — у любого формата; неизвестно —
     да (кадры сами проверят дорожку)."""
@@ -142,6 +153,8 @@ class YtDlpMedia:
             duration=_number(info.get("duration")),
             has_video=has_video(info),
             language=language if isinstance(language, str) and language else None,
+            upload_date=_ymd(info.get("upload_date")),
+            channel=_text(info.get("channel")) or _text(info.get("uploader")),
         )
 
     def fetch(self, source: str, dest_dir: Path, ctx: StepContext) -> Path:
@@ -184,8 +197,8 @@ class TelegramMedia:
     def _dir(self, url: str) -> Path:
         return self.cache / hashlib.sha256(url.encode()).hexdigest()[:24]
 
-    def _get(self, url: str, ctx: StepContext) -> tuple[Path, str | None]:
-        """Файл поста из кэша или свежая загрузка в кэш; второе — название поста."""
+    def _get(self, url: str, ctx: StepContext) -> tuple[Path, str | None, str | None]:
+        """Файл поста из кэша или свежая загрузка в кэш; дальше — название и дата поста (ГГГГ-ММ-ДД)."""
         d = self._dir(url)
         saved = d / "probe.json"
         try:
@@ -194,8 +207,8 @@ class TelegramMedia:
             data = {}  # кэша нет или он битый — качаем заново
         media = d / str(data.get("media"))
         if data.get("media") and media.is_file():
-            title = data.get("title")
-            return media, title if isinstance(title, str) else None
+            title, recorded = data.get("title"), data.get("recorded")
+            return media, title if isinstance(title, str) else None, recorded if isinstance(recorded, str) else None
         shutil.rmtree(d, ignore_errors=True)  # недокачанное прошлой попыткой
         d.mkdir(parents=True)
         ctx.progress(None, "Telegram: скачиваю пост")
@@ -204,19 +217,24 @@ class TelegramMedia:
         title = meta.get("title")
         name = title if isinstance(title, str) and title else None
         rel = str(media.relative_to(d))
+        recorded = meta.get("recorded")
+        when = recorded if isinstance(recorded, str) and recorded else None
         part = saved.with_name("probe.json.part")
-        part.write_text(json.dumps({"media": rel, "title": name}, ensure_ascii=False), encoding="utf-8")
+        part.write_text(
+            json.dumps({"media": rel, "title": name, "recorded": when}, ensure_ascii=False), encoding="utf-8"
+        )
         part.replace(saved)
-        return media, name
+        return media, name, when
 
     def probe(self, source: str, ctx: StepContext) -> Probe:
-        media, title = self._get(source, ctx)
+        media, title, recorded = self._get(source, ctx)
         with translated():
             info = self._check(media)
-        return Probe(title=title or source, duration=_number(info.get("duration")), has_video=bool(info.get("video")))
+        return Probe(title=title or source, duration=_number(info.get("duration")), has_video=bool(info.get("video")),
+                     upload_date=recorded)  # fmt: skip
 
     def fetch(self, source: str, dest_dir: Path, ctx: StepContext) -> Path:
-        media, _ = self._get(source, ctx)
+        media, _, _ = self._get(source, ctx)
         target = dest_dir / f"media{media.suffix.lower()}"
         with translated():
             shutil.move(media, target)

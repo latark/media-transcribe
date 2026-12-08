@@ -73,6 +73,8 @@ def test_add_status_pause_through_service(home: Path, capsys: pytest.CaptureFixt
         assert "уже в очереди" in capsys.readouterr().out
         assert main(["add", str(media), "--lang", "en"]) == 0
         assert "file:" in capsys.readouterr().out
+        assert main(["add", "https://youtu.be/KKKKKKKKKKK", "--keep-media"]) == 0
+        capsys.readouterr()
         assert main(["add", "https://youtu.be/ZZZZZZZZZZZ", "--lang", "english"]) == EXIT_ERROR
         assert "BAD_REQUEST" in capsys.readouterr().err
         assert main(["pause"]) == 0
@@ -82,8 +84,14 @@ def test_add_status_pause_through_service(home: Path, capsys: pytest.CaptureFixt
         assert out.startswith("очередь: на паузе (user)")
         assert main(["status", "--json"]) == 0
         data = json.loads(capsys.readouterr().out)
-        assert len(data["jobs"]) == 2
-        assert sorted(str(j["lang"]) for j in data["jobs"]) == ["None", "en"]  # язык ссылки выберут на шаге сведений
+        assert len(data["jobs"]) == 3
+        assert {j["key"]: j["keep_media"] for j in data["jobs"]}["youtube:KKKKKKKKKKK"] is True
+        assert [j["keep_media"] for j in data["jobs"]].count(True) == 1
+        assert sorted(str(j["lang"]) for j in data["jobs"]) == [
+            "None",
+            "None",
+            "en",
+        ]  # язык ссылки выберут на шаге сведений
         assert main(["retry", "1"]) == EXIT_ERROR  # не в failed/dead
         assert "BAD_REQUEST" in capsys.readouterr().err
         assert main(["add", "https://example.org/v"]) == EXIT_ERROR

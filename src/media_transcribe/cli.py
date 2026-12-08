@@ -50,6 +50,7 @@ def build_parser() -> argparse.ArgumentParser:
     add.add_argument("--now", action="store_true", help="срочно: первым в очереди")
     add.add_argument("--lang", help="язык речи для Krisp: ru, en, de… или auto; без него — язык ролика по площадке, "
                      "у файла — ru")  # fmt: skip
+    add.add_argument("--keep-media", action="store_true", help="оставить исходный файл записи в папке результата")
     add.add_argument("--again", action="store_true", help="готовое задание с той же ссылкой — сделать заново")
 
     st = sub.add_parser("status", help="очередь и последние задания")
@@ -135,7 +136,8 @@ def _remote(client: Client, cmd: str, args: argparse.Namespace) -> int:  # noqa:
         if not jobkey.is_url(target):
             # Служба живёт в другой папке: путь к файлу — полный.
             target = str(Path(target).expanduser().resolve())
-        req: JSON = {"target": target, "frames": args.frames, "subs": args.subs, "now": args.now, "again": args.again}
+        req: JSON = {"target": target, "frames": args.frames, "subs": args.subs, "now": args.now, "again": args.again,
+               "keep_media": args.keep_media}  # fmt: skip
         for name in ("every", "title", "out", "lang"):
             value = getattr(args, name)
             if value is not None:
