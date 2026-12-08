@@ -52,7 +52,7 @@ _FORWARD: dict[State, frozenset[State]] = {
     S.QUEUED: frozenset({S.PROBING}),
     S.PROBING: frozenset({S.SUBTITLES, S.FETCHING}),
     S.SUBTITLES: frozenset({S.FETCHING, S.VERIFYING}),
-    S.FETCHING: frozenset({S.AUDIO, S.FRAMES}),
+    S.FETCHING: frozenset({S.AUDIO, S.FRAMES, S.VERIFYING}),  # в проверку — субтитры есть, кадров нет, файл оставляют
     S.AUDIO: frozenset({S.FRAMES, S.UPLOADING}),
     S.FRAMES: frozenset({S.UPLOADING, S.VERIFYING}),
     S.UPLOADING: frozenset({S.TRANSCRIBING}),
@@ -98,7 +98,7 @@ def transition(src: State, dst: State) -> State:
     return dst
 
 
-def needed_steps(*, subs_mode: str, subs_found: bool, frames_on: bool) -> tuple[State, ...]:
+def needed_steps(*, subs_mode: str, subs_found: bool, frames_on: bool, keep_media: bool = False) -> tuple[State, ...]:
     """Шаги, которые нужны заданию при известных фактах.
 
     `subs_found` до шага `subtitles` неизвестно и считается False: решение о пропусках принимается после него.
@@ -107,7 +107,7 @@ def needed_steps(*, subs_mode: str, subs_found: bool, frames_on: bool) -> tuple[
     keep = {
         S.PROBING: True,
         S.SUBTITLES: subs_mode != "off",
-        S.FETCHING: transcribe or frames_on,
+        S.FETCHING: transcribe or frames_on or keep_media,
         S.AUDIO: transcribe,
         S.FRAMES: frames_on,
         S.UPLOADING: transcribe,
@@ -119,9 +119,9 @@ def needed_steps(*, subs_mode: str, subs_found: bool, frames_on: bool) -> tuple[
     return tuple(s for s in STEPS if keep[s])
 
 
-def next_state(current: State, *, subs_mode: str, subs_found: bool, frames_on: bool) -> State:
+def next_state(current: State, *, subs_mode: str, subs_found: bool, frames_on: bool, keep_media: bool = False) -> State:
     """Следующее состояние после успешного шага `current` (или после `queued`)."""
-    steps = needed_steps(subs_mode=subs_mode, subs_found=subs_found, frames_on=frames_on)
+    steps = needed_steps(subs_mode=subs_mode, subs_found=subs_found, frames_on=frames_on, keep_media=keep_media)
     if current is S.QUEUED:
         return transition(current, steps[0])
     order = STEPS.index(current)

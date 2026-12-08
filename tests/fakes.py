@@ -53,6 +53,8 @@ class Fakes:
         silences: tuple[tuple[float, float], ...] = (),
         words_for: Callable[[str], JSON] | None = None,
         language: str | None = None,
+        upload_date: str | None = None,
+        channel: str | None = None,
     ) -> None:
         self.subs = subs
         self.words = words  # ответ Transcriber.words; нет — synthetic_words()
@@ -62,6 +64,8 @@ class Fakes:
         self.words_for = words_for  # слова по id встречи (куски); нет — self.words
         self.cuts: list[tuple[float, float]] = []
         self.has_video = has_video
+        self.upload_date = upload_date  # сведения площадки — ответ Fetcher.probe
+        self.channel = channel
         self.language = language  # язык записи по площадке — ответ Fetcher.probe
         self.title = title
         self.sleep = sleep
@@ -111,7 +115,8 @@ class FakeFetcher:
 
     def probe(self, source: str, ctx: StepContext) -> Probe:
         self.f.hit("probe")
-        return Probe(title=self.f.title, duration=3.0, has_video=self.f.has_video, language=self.f.language)
+        return Probe(title=self.f.title, duration=3.0, has_video=self.f.has_video, language=self.f.language,
+                     upload_date=self.f.upload_date, channel=self.f.channel)  # fmt: skip
 
     def subtitles(self, source: str, auto: bool, ctx: StepContext) -> JSON | None:
         self.f.hit("subtitles")
