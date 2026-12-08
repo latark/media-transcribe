@@ -210,6 +210,10 @@ class Store(Protocol):
         """Задания в queued, шагах и failed — кандидаты планировщика."""
         ...
 
+    def in_states(self, states: tuple[State, ...]) -> list[Job]:
+        """Задания в этих состояниях, старые обновления первыми."""
+        ...
+
     def update(self, job_id: int, expect: State, now: str, **fields: object) -> Job | None:
         """Меняет поля, если состояние всё ещё `expect` (иначе None). Поле `state` — последним в записи."""
         ...
