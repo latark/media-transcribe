@@ -22,7 +22,25 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
     if Self.isAvailable { UNUserNotificationCenter.current().delegate = self }
   }
 
-  /// Спрашиваем разрешение в момент включения уведомлений, а не при запуске.
+  /// Текущее разрешение системы.
+  func authorization() async -> NotificationAuthorization {
+    guard Self.isAvailable else { return .denied }
+    switch await UNUserNotificationCenter.current().notificationSettings().authorizationStatus {
+    case .notDetermined: return .notDetermined
+    case .authorized, .provisional, .ephemeral: return .authorized
+    default: return .denied
+    }
+  }
+
+  /// При первом запуске: уведомления включены по умолчанию, значит разрешение спрашиваем сразу.
+  func requestAuthorizationOnFirstLaunch() async {
+    let enabled = notificationsEnabled(
+      stored: UserDefaults.standard.object(forKey: SettingsKey.notificationsEnabled) as? Bool)
+    if shouldRequestNotificationAuthorization(enabled: enabled, status: await authorization()) {
+      _ = await requestAuthorization()
+    }
+  }
+
   func requestAuthorization() async -> Bool {
     guard Self.isAvailable else { return false }
     let granted = try? await UNUserNotificationCenter.current().requestAuthorization(
@@ -32,7 +50,8 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
 
   func post(_ content: NotificationContent) async {
     guard Self.isAvailable,
-      UserDefaults.standard.bool(forKey: SettingsKey.notificationsEnabled)
+      notificationsEnabled(
+        stored: UserDefaults.standard.object(forKey: SettingsKey.notificationsEnabled) as? Bool)
     else { return }
     let center = UNUserNotificationCenter.current()
     let settings = await center.notificationSettings()
@@ -114,5 +133,6 @@ final class AppEnvironment {
     energy = EnergyMonitor { [model] reason in model.setEnergy(desired: reason) }
     model.start()
     energy?.evaluate()
+    Task { [notifications] in await notifications.requestAuthorizationOnFirstLaunch() }
   }
 }

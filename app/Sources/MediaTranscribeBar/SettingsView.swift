@@ -5,7 +5,7 @@ import SwiftUI
 struct SettingsView: View {
   let notifications: NotificationService
   let model: AppModel
-  @AppStorage(SettingsKey.notificationsEnabled) private var notificationsEnabled = false
+  @AppStorage(SettingsKey.notificationsEnabled) private var notificationsEnabled = true
   @AppStorage(SettingsKey.showIcon) private var showIcon = true
   @State private var denied = false
   @State private var loginStatus = LoginItemService.status
@@ -74,7 +74,13 @@ struct SettingsView: View {
           .help(loginError)
       }
     }
-    .onAppear { loginStatus = LoginItemService.status }
+    .onAppear {
+      loginStatus = LoginItemService.status
+      Task {
+        let status = await notifications.authorization()
+        denied = notificationsEnabled && status == .denied
+      }
+    }
     .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification))
     {
       _ in loginStatus = LoginItemService.status

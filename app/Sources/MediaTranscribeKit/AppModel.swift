@@ -30,6 +30,8 @@ public final class AppModel {
   public private(set) var connection: ConnectionState = .connecting
   public private(set) var queue: Queue?
   public private(set) var jobs: [Job] = []
+  /// Последние тревоги без задания — строка в окне меню (хранится только в памяти).
+  public private(set) var alertFeed = AlertFeed()
   public private(set) var krispSpace: KrispSpace?
   /// Последний запрос места не удался (место при этом может быть старым).
   public private(set) var krispSpaceError: ServiceError?
@@ -117,7 +119,10 @@ public final class AppModel {
     switch event {
     case .jobUpdated(let job): upsert(job)
     case .queueUpdated(let queue): apply(queue: queue)
-    case .alert(let alert): onAlert?(alert)
+    case .alert(let alert):
+      let title = alert.job.flatMap { id in jobs.first { $0.id == id }?.title }
+      alertFeed.add(alert, jobTitle: title, visibleJobIDs: Set(visibleJobs.map(\.id)))
+      onAlert?(alert)
     case .unknown: break
     }
   }
@@ -139,6 +144,7 @@ public final class AppModel {
     let probeChanged = queue.krisp.lastProbe != lastProbe
     lastProbe = queue.krisp.lastProbe
     self.queue = queue
+    alertFeed.resolve(activePauseReasons: queue.pauseReasons)
     syncEnergy()
     if probeChanged && connection == .connected {
       Task { await self.refreshKrispSpace() }
@@ -227,6 +233,9 @@ public final class AppModel {
       report(error)
     }
   }
+
+  /// Кнопка «Скрыть» у тревоги в окне меню.
+  public func dismissAlert(id: Int) { alertFeed.dismiss(id: id) }
 
   public func pauseQueue() async { await simple("pause", ["reason": .string("user")]) }
 

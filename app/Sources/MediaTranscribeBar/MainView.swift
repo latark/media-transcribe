@@ -98,6 +98,7 @@ struct MainView: View {
         }
       }
     }
+    alertStrip
     addForm
     let jobs = model.visibleJobs
     if jobs.isEmpty {
@@ -114,6 +115,32 @@ struct MainView: View {
       }
       .frame(height: min(max(listHeight, 1), 340))
       .onPreferenceChange(JobListHeightKey.self) { listHeight = $0 }
+    }
+  }
+
+  /// Последние тревоги без задания: пауза Krisp, мало места, сбой корзины. Скрываются кнопкой.
+  @ViewBuilder private var alertStrip: some View {
+    if !model.alertFeed.items.isEmpty {
+      VStack(alignment: .leading, spacing: 4) {
+        ForEach(model.alertFeed.items) { item in
+          HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Image(
+              systemName: item.level == .info ? "info.circle" : "exclamationmark.triangle"
+            )
+            .foregroundStyle(item.level == .info ? Color.secondary : Color.orange)
+            VStack(alignment: .leading, spacing: 1) {
+              Text(item.title).font(.caption.weight(.semibold))
+              Text(item.body).font(.caption).foregroundStyle(.secondary)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 4)
+            Button("Скрыть") { model.dismissAlert(id: item.id) }
+              .buttonStyle(.borderless)
+              .font(.caption)
+              .foregroundStyle(.tint)
+          }
+        }
+      }
     }
   }
 

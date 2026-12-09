@@ -276,6 +276,49 @@ struct ModelTests {
     )
     #expect(await waitUntil { got.count == 1 })
     #expect(got.first?.code == "SHAPE")
+    #expect(model.alertFeed.items.map(\.code) == ["SHAPE"])  // без задания — ещё и строкой в окне
+    let id = model.alertFeed.items[0].id
+    model.dismissAlert(id: id)
+    #expect(model.alertFeed.items.isEmpty)
+  }
+
+  @Test func alertOfVisibleJobIsNotInFeed() async {
+    let server = FakeServer()
+    server.start()
+    defer { server.stop() }
+    let model = AppModel(client: makeClient(server))
+    model.start()
+    defer { model.stop() }
+    #expect(await waitUntil { model.jobs.count == 1 })
+    server.push(
+      #"{"event":"alert","data":{"level":"warning","code":"UNAVAILABLE","title":"Не получилось","body":"x","job":1}}"#
+    )
+    server.push(
+      #"{"event":"alert","data":{"level":"warning","code":"NO_BRIDGE","title":"Не убрал встречи старого задания из Krisp","body":"x","job":77}}"#
+    )
+    #expect(await waitUntil { model.alertFeed.items.count == 1 })
+    #expect(model.alertFeed.items[0].job == 77)
+  }
+
+  @Test func pauseAlertDisappearsWhenPauseIsLifted() async {
+    let server = FakeServer()
+    server.start()
+    defer { server.stop() }
+    let model = AppModel(client: makeClient(server))
+    model.start()
+    defer { model.stop() }
+    #expect(await waitUntil { model.queue != nil })
+    server.push(
+      #"{"event":"alert","data":{"level":"critical","code":"NO_BRIDGE","title":"Расшифровка на паузе: проба Krisp","body":"x"}}"#
+    )
+    #expect(await waitUntil { model.alertFeed.items.count == 1 })
+    server.push(
+      #"{"event":"queue.updated","data":\#(Fixtures.queue(paused: true, reasons: #"["NO_BRIDGE"]"#))}"#
+    )
+    #expect(await waitUntil { model.queue?.pauseReasons == ["NO_BRIDGE"] })
+    #expect(model.alertFeed.items.count == 1)
+    server.push(#"{"event":"queue.updated","data":\#(Fixtures.queue())}"#)
+    #expect(await waitUntil { model.alertFeed.items.isEmpty })
   }
 
   @Test func doneJobsBatchIntoOneSummary() async {

@@ -157,6 +157,16 @@ struct TextsTests {
     #expect(job.body.hasPrefix("Лекция: "))
   }
 
+  @Test func notificationsAreOnByDefaultAndAskedOnce() {
+    #expect(notificationsEnabled(stored: nil))
+    #expect(notificationsEnabled(stored: true))
+    #expect(!notificationsEnabled(stored: false))
+    #expect(shouldRequestNotificationAuthorization(enabled: true, status: .notDetermined))
+    #expect(!shouldRequestNotificationAuthorization(enabled: false, status: .notDetermined))
+    #expect(!shouldRequestNotificationAuthorization(enabled: true, status: .denied))
+    #expect(!shouldRequestNotificationAuthorization(enabled: true, status: .authorized))
+  }
+
   @Test func iconLabelsAreHuman() {
     #expect(IconState.paused.accessibilityLabel == "Media Transcribe: расшифровка на паузе")
     #expect(IconState.needsHelp.accessibilityLabel.contains("откройте меню"))

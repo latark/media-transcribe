@@ -200,6 +200,21 @@ public nonisolated struct NotificationContent: Sendable, Equatable {
   public var level: NotificationLevel
 }
 
+/// Разрешение на уведомления в системе (зеркало `UNAuthorizationStatus`, чтобы решение не зависело от системы).
+public nonisolated enum NotificationAuthorization: Sendable, Equatable {
+  case notDetermined, denied, authorized
+}
+
+/// Уведомления включены по умолчанию: пока человек не менял настройку, считаем «да».
+public nonisolated func notificationsEnabled(stored: Bool?) -> Bool { stored ?? true }
+
+/// Разрешение спрашиваем при первом запуске: включены, а система ещё не спрашивала.
+public nonisolated func shouldRequestNotificationAuthorization(
+  enabled: Bool, status: NotificationAuthorization
+) -> Bool {
+  enabled && status == .notDetermined
+}
+
 /// Одно сводное уведомление на пачку готовых заданий (всегда пассивное).
 public nonisolated func doneSummary(_ jobs: [Job]) -> NotificationContent? {
   guard let first = jobs.first else { return nil }
