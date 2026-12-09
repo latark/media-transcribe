@@ -181,6 +181,12 @@ class SQLiteStore:
             row = self._db.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
         return _job(row)
 
+    def delete(self, job_id: int, expect: State) -> bool:
+        """Удаляет задание вместе с попытками (каскадом), если оно ещё в состоянии `expect`."""
+        with self._tx():
+            cur = self._db.execute("DELETE FROM jobs WHERE id = ? AND state = ?", (job_id, str(expect)))
+        return cur.rowcount == 1
+
     # --- попытки ---
 
     def add_attempt(self, attempt: Attempt) -> None:

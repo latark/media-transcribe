@@ -70,6 +70,8 @@ def build_parser() -> argparse.ArgumentParser:
     cancel = sub.add_parser("cancel", help="отменить задание")
     cancel.add_argument("id", type=int)
     cancel.add_argument("--delete-files", action="store_true", help="удалить и папку задания")
+    forget = sub.add_parser("forget", help="убрать готовое, отменённое или неудавшееся задание из списка")
+    forget.add_argument("id", type=int)
     rt = sub.add_parser("retry", help="повторить failed/dead с того же шага")
     rt.add_argument("id", type=int)
 
@@ -184,6 +186,10 @@ def _remote(client: Client, cmd: str, args: argparse.Namespace) -> int:  # noqa:
     if cmd == "cancel":
         client.request("cancel", {"job": args.id, "delete_files": args.delete_files})
         print(f"задание {args.id} отменено")
+        return 0
+    if cmd == "forget":
+        client.request("forget", {"job": args.id})
+        print(f"задание {args.id} убрано из списка")
         return 0
     if cmd == "retry":
         client.request("retry", {"job": args.id})

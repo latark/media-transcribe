@@ -41,9 +41,11 @@ public nonisolated struct Job: Codable, Sendable, Equatable, Identifiable {
   public var created: String
   public var updated: String
   public var outDir: String?
+  /// Длительность записи, с: служба отдаёт её у готовых заданий.
+  public var duration: Double?
 
   enum CodingKeys: String, CodingKey {
-    case id, key, title, url, source, state, frames, attempt, error, created, updated
+    case id, key, title, url, source, state, frames, attempt, error, created, updated, duration
     case stepProgress = "step_progress"
     case stepLabel = "step_label"
     case outDir = "out_dir"
@@ -53,7 +55,7 @@ public nonisolated struct Job: Codable, Sendable, Equatable, Identifiable {
     id: Int, key: String = "", title: String = "", url: String? = nil, source: String? = nil,
     state: String = JobState.queued, stepProgress: Double? = nil, stepLabel: String = "",
     frames: String = "slides", attempt: Int = 0, error: JobError? = nil,
-    created: String = "", updated: String = "", outDir: String? = nil
+    created: String = "", updated: String = "", outDir: String? = nil, duration: Double? = nil
   ) {
     self.id = id
     self.key = key
@@ -69,6 +71,7 @@ public nonisolated struct Job: Codable, Sendable, Equatable, Identifiable {
     self.created = created
     self.updated = updated
     self.outDir = outDir
+    self.duration = duration
   }
 
   /// Задание закончилось и дальше не двигается само.
@@ -81,6 +84,8 @@ public nonisolated struct Job: Codable, Sendable, Equatable, Identifiable {
   public var canCancel: Bool { state != JobState.done && state != JobState.cancelled }
   public var canRetry: Bool { state == JobState.failed || state == JobState.dead }
   public var canOpen: Bool { state == JobState.done }
+  /// Убрать из списка можно только законченное задание (служба откажет, пока записи не убраны из Krisp).
+  public var canForget: Bool { isTerminal }
   /// Показывать вращающийся индикатор: шаг идёт, а доли нет.
   public var needsSpinner: Bool { isWorking && stepProgress == nil }
 }
@@ -229,11 +234,22 @@ public nonisolated struct KrispSpace: Codable, Sendable, Equatable {
     return Double(limit - usedBytes) / Double(limit) < 0.15
   }
 
+  /// Насколько заполнено: больше 80 % — предупреждение, больше 95 % — тревога.
+  public var level: SpaceLevel {
+    guard let fraction else { return .normal }
+    if fraction > 0.95 { return .critical }
+    return fraction > 0.8 ? .warning : .normal
+  }
+
   /// Доля занятого места 0…1 для индикатора; без лимита — `nil`.
   public var fraction: Double? {
     guard let limit = limitBytes, limit > 0 else { return nil }
     return min(1, max(0, Double(usedBytes) / Double(limit)))
   }
+}
+
+public nonisolated enum SpaceLevel: Sendable, Equatable {
+  case normal, warning, critical
 }
 
 /// Результат `open`.

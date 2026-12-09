@@ -495,6 +495,51 @@ struct ModelTests {
     #expect(pauses[1].args["job"] == .int(1))
   }
 
+  @Test func forgetSendsOpAndDropsJobFromList() async {
+    let server = FakeServer()
+    server.start()
+    defer { server.stop() }
+    let model = AppModel(client: makeClient(server))
+    model.start()
+    defer { model.stop() }
+    #expect(await waitUntil { model.jobs.count == 1 })
+    await model.forget(job: model.jobs[0])
+    #expect(server.receivedRequests.last { $0.op == "forget" }?.args["job"] == .int(1))
+    #expect(model.jobs.isEmpty && model.lastError == nil)
+  }
+
+  @Test func jobRemovedEventDropsJob() async {
+    let server = FakeServer()
+    server.start()
+    defer { server.stop() }
+    let model = AppModel(client: makeClient(server))
+    model.start()
+    defer { model.stop() }
+    #expect(await waitUntil { model.jobs.count == 1 })
+    server.push(#"{"event":"job.removed","data":{"id":1}}"#)
+    #expect(await waitUntil { model.jobs.isEmpty })
+  }
+
+  @Test func forgetRefusedKeepsJobAndShowsPlainText() async {
+    let server = FakeServer { r in
+      r.op == "forget"
+        ? [
+          FakeServer.fail(r.id, code: "BAD_REQUEST", message: "сначала уборка: встречи ещё в Krisp")
+        ]
+        : FakeServer.defaultHandler(r)
+    }
+    server.start()
+    defer { server.stop() }
+    let model = AppModel(client: makeClient(server))
+    model.start()
+    defer { model.stop() }
+    #expect(await waitUntil { model.jobs.count == 1 })
+    await model.forget(job: model.jobs[0])
+    #expect(model.jobs.count == 1)
+    #expect(model.lastError == forgetRefusedText)
+    #expect(model.lastErrorDetail?.contains("BAD_REQUEST") == true)
+  }
+
   @Test func openUsesPathFromService() async {
     let server = FakeServer { r in
       r.op == "open"

@@ -389,7 +389,7 @@ stderr) — `~/Library/Logs/media-transcribe/service.log`, папку созда
 ```
 media-transcribe add <ссылка|файл> [--frames slides|screen|interval|describe|none] [--every N]
                      [--subs manual|auto|off] [--title T] [--out DIR] [--now] [--lang xx|auto]
-media-transcribe status [--json] | pause [id] | resume [id] | cancel <id> | retry <id>
+media-transcribe status [--json] | pause [id] | resume [id] | cancel <id> | retry <id> | forget <id>
 media-transcribe krisp space                          # место в Krisp, всегда свежее (мост krisp.list)
 media-transcribe krisp probe [--set <id встречи> | --create]
                      # проба моста сейчас; --set — задать тестовую встречу, --create — создать её (раздел «Krisp»)

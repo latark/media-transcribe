@@ -201,6 +201,7 @@ class Service:
         self._delete_after: set[int] = set()
         self._trash_after: set[int] = set()  # отменено на ходу: встречи — в корзину, когда шаг остановится
         self._trash_retry_at: dict[int, float] = {}
+        self._durations: dict[int, float | None] = {}  # длительность записи готовых заданий: файлы читаем один раз
         self._listeners: list[Listener] = []
         self._wake: asyncio.Event | None = None
         self._space_attempt = 0.0  # когда в последний раз ходили в Krisp за местом (удачно или нет)
@@ -258,7 +259,18 @@ class Service:
             "created": job.created,
             "updated": job.updated,
             "out_dir": job.result_dir or job.out,
+            "duration": self._duration(job),
         }
+
+    def _duration(self, job: Job) -> float | None:
+        """Длительность записи, с: у готового задания из `audio.json`/`meta.json` его папки, иначе из `meta.json`
+        результата. У остальных — `None`."""
+        if job.state is not S.DONE:
+            return None
+        if job.id not in self._durations:
+            dirs = [self.paths.job_dir(job.id)] + ([Path(job.result_dir)] if job.result_dir else [])
+            self._durations[job.id] = next((sec for d in dirs if (sec := _file_duration(d))), None)
+        return self._durations[job.id]
 
     def queue_view(self) -> JSON:
         reasons = self._pause_reasons()
@@ -424,6 +436,25 @@ class Service:
                 self._alert("warning", err.code, "Не убрал встречи старого задания из Krisp", err.message, job.id)
             return job.id
         return None
+
+    def forget(self, job_id: int) -> None:
+        """Убирает завершённое задание (done, cancelled, dead) из списка и базы. Папка результата остаётся.
+        Рабочая папка задания (`jobs/<id>`) уходит, если в ней нет неубранных встреч Krisp; с ними — отказ."""
+        job = self._job(job_id)
+        if job.state not in (S.DONE, S.CANCELLED, S.DEAD) or job_id in self._running:
+            raise MTError(
+                E.BAD_REQUEST, f"убрать можно готовое, отменённое или неудавшееся задание, а это в {job.state}"
+            )
+        d = self.paths.job_dir(job_id)
+        if _untrashed(d):
+            raise MTError(E.BAD_REQUEST, "сначала уборка: встречи этого задания ещё лежат в Krisp")
+        if not self.store.delete(job_id, job.state):
+            raise MTError(E.INTERNAL, f"задание {job_id} изменилось одновременно с запросом, повторите")
+        self._durations.pop(job_id, None)
+        self._trash_retry_at.pop(job_id, None)
+        shutil.rmtree(d, True)
+        self._emit("job.removed", {"id": job_id})
+        self._emit("queue.updated", self.queue_view())
 
     def retry(self, job_id: int) -> None:
         job = self._job(job_id)
@@ -1190,6 +1221,19 @@ def _piece_seconds(d: Path, pieces: list[JSON], n: int) -> float | None:
     for name in ("audio.json", "meta.json"):
         if (d / name).is_file() and (sec := _num(_read_json(d / name).get("duration"))):
             return sec
+    return None
+
+
+def _file_duration(d: Path) -> float | None:
+    """Длительность записи из `audio.json` или `meta.json` папки; нет файлов или числа — `None`."""
+    for name in ("audio.json", "meta.json"):
+        if (d / name).is_file():
+            try:
+                sec = _num(_read_json(d / name).get("duration"))
+            except (OSError, ValueError):
+                continue
+            if sec:
+                return sec
     return None
 
 

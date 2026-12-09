@@ -17,15 +17,32 @@ struct KrispSpaceTests {
     #expect(krispSpaceText(two) == "занято 2 из 10 ГБ (22 записи)")
   }
 
-  @Test func lineShowsAgeOfCachedValue() {
+  @Test func lineIsShortAndAgeGoesToHelp() {
     let now = Date(timeIntervalSince1970: 1_800_000_000)
-    let checked = ISO8601DateFormatter().string(from: now.addingTimeInterval(-12 * 60))
+    let checked = ISO8601DateFormatter().string(from: now.addingTimeInterval(-13 * 60))
     let s = KrispSpace(
-      usedBytes: 5_170_000_000, limitBytes: 10_000_000_000, meetings: 157, checked: checked)
+      usedBytes: 5_300_000_000, limitBytes: 10_000_000_000, meetings: 159, checked: checked)
+    #expect(krispSpaceLine(s) == "Krisp: 5,3 из 10 ГБ · 159 записей")
     #expect(
-      krispSpaceLine(s, now: now) == "занято 5,2 из 10 ГБ (157 записей), проверено 12 мин назад")
+      krispSpaceHelp(s, now: now) == "Сколько места занято записями в Krisp. Проверено 13 мин назад"
+    )
     let old = KrispSpace(usedBytes: 5_170_000_000, limitBytes: 10_000_000_000, meetings: 157)
-    #expect(krispSpaceLine(old, now: now) == "занято 5,2 из 10 ГБ (157 записей)")
+    #expect(krispSpaceHelp(old, now: now) == "Сколько места занято записями в Krisp")
+    let full = KrispSpace(usedBytes: 9_000_000_000, limitBytes: 10_000_000_000, meetings: 1)
+    #expect(krispSpaceHelp(full, now: now).hasPrefix("Места мало"))
+    let noLimit = KrispSpace(usedBytes: 5_170_000_000, meetings: 1)
+    #expect(krispSpaceLine(noLimit) == "Krisp: 5,2 ГБ · 1 запись")
+  }
+
+  @Test func levelByFillThresholds() {
+    func level(_ used: Int64) -> SpaceLevel {
+      KrispSpace(usedBytes: used, limitBytes: 100, meetings: 0).level
+    }
+    #expect(level(80) == .normal)  // ровно 80 % — ещё не предупреждение
+    #expect(level(81) == .warning)
+    #expect(level(95) == .warning)
+    #expect(level(96) == .critical)
+    #expect(KrispSpace(usedBytes: 5, meetings: 0).level == .normal)  // без лимита
   }
 
   @Test func textWithoutLimit() {

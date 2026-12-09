@@ -300,27 +300,22 @@ struct StatusLines: View {
 
   @ViewBuilder private var spaceRow: some View {
     if let space {
-      VStack(alignment: .leading, spacing: 3) {
+      VStack(alignment: .leading, spacing: 2) {
         TimelineView(.periodic(from: .now, by: 60)) { context in
           Label(
-            "Место в Krisp: " + krispSpaceLine(space, now: context.date),
-            systemImage: space.isLow ? "exclamationmark.triangle" : "internaldrive")
+            krispSpaceLine(space),
+            systemImage: space.level == .normal ? "internaldrive" : "exclamationmark.triangle"
+          )
+          .foregroundStyle(space.level == .normal ? Color.primary : spaceColor(space.level))
+          .lineLimit(1)
+          .help(krispSpaceHelp(space, now: context.date))
         }
-        .foregroundStyle(space.isLow ? .orange : .primary)
-        .help(
-          space.isLow
-            ? "Места мало: удалите ненужные записи в Krisp"
-            : "Сколько места занято записями в Krisp")
         if let fraction = space.fraction {
-          ProgressView(value: fraction)
-            .tint(space.isLow ? .orange : .accentColor)
+          SpaceBar(fraction: fraction, color: spaceColor(space.level))
             .accessibilityLabel("Место в Krisp")
             .accessibilityValue(
               fraction.formatted(.percent.precision(.fractionLength(0))) + " занято, "
-                + krispSpaceText(space)
-            )
-            .help(
-              "Занято \(fraction.formatted(.percent.precision(.fractionLength(0)))) места в Krisp")
+                + krispSpaceText(space))
         }
         if let spaceError {
           Text("Обновить данные не удалось: " + krispSpaceErrorText(spaceError))
@@ -329,11 +324,37 @@ struct StatusLines: View {
       }
     } else if let spaceError {
       Label(
-        "Место в Krisp: узнать не удалось — " + krispSpaceErrorText(spaceError),
+        "Krisp: место узнать не удалось — " + krispSpaceErrorText(spaceError),
         systemImage: "internaldrive"
       )
       .foregroundStyle(.secondary)
     }
+  }
+
+  /// Больше 80 % — оранжевая полоса, больше 95 % — красная.
+  private func spaceColor(_ level: SpaceLevel) -> Color {
+    switch level {
+    case .normal: .accentColor
+    case .warning: .orange
+    case .critical: .red
+    }
+  }
+}
+
+/// Тонкая полоса заполнения под строкой места: 4 pt, без отдельного блока.
+struct SpaceBar: View {
+  let fraction: Double
+  let color: Color
+
+  var body: some View {
+    Capsule()
+      .fill(.quaternary)
+      .frame(height: 4)
+      .overlay(alignment: .leading) {
+        GeometryReader { proxy in
+          Capsule().fill(color).frame(width: proxy.size.width * min(max(fraction, 0), 1))
+        }
+      }
   }
 }
 
