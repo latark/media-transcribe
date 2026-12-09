@@ -83,4 +83,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     UserDefaults.standard.set(true, forKey: SettingsKey.showIcon)
     return true
   }
+
+  /// Иконку скрыли или закрыли окно настроек — приложение остаётся работать (уведомления, автопауза).
+  /// Иначе выход с кодом 0, и KeepAlive агента его уже не вернёт.
+  func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 }
