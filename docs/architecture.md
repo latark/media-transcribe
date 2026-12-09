@@ -256,7 +256,7 @@ Krisp не берёт длинные записи: 4 ч 06 мин отклоне
   домен с точкой — «поддомены» `TRUE`, `expirationDate: null` — срок 0, httpOnly — приставка `#HttpOnly_`. Значения
   cookies в журнал, ошибки и командную строку не попадают. Мост зовётся только когда гостю нужен вход.
 - Вход (`youtube_login`, порт `YoutubeOps`): `youtube.login` моста → `{"logged_in": bool|null, "reason": str|null}`.
-  `queue.youtube` — кэш `{logged_in, reason, checked}`: служба спрашивает мост не чаще раза в 30 минут (`_prober`),
+  `queue.youtube` — кэш `{logged_in, reason, checked}`: служба спрашивает мост не чаще раза в 2 часа (`_prober`),
   а также обновляет кэш ответом `youtube.cookies` при заходе с cookies (вход есть — `true`, нет — `false`) и сразу
   при явном `youtube_login`. Сбой моста — `logged_in: null` и причина: `PROFILE_NOT_RUNNING` — «Откройте Chrome в
   профиле youtube»; `AMBIGUOUS_PROFILE`, `WRONG_PROFILE` — «Мост: модуль youtube не привязан к профилю»;

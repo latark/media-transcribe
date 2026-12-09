@@ -61,7 +61,8 @@ struct MainView: View {
             Task { await model.resumeQueue() }
           }
           .help("Снова начать обрабатывать задания")
-        } else {
+        } else if queue.running + queue.queued > 0 {
+          // Пустую очередь останавливать нечем — кнопка только путала бы (решение владельца 10.12).
           Button("Пауза", systemImage: "pause.fill") {
             Task { await model.pauseQueue() }
           }
