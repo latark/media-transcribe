@@ -191,6 +191,16 @@ def test_run_fills_registry_at_start(tmp_path: Path) -> None:
     assert env.store.registry_get(registry.legacy_key("папка")) is not None
 
 
+def test_backfill_skips_folder_already_in_registry(tmp_path: Path) -> None:
+    """Папка уже записана под своим ключом: без блока source она не получает второй строки legacy."""
+    env = Env(tmp_path)
+    folder = env.paths.out_root / "папка"
+    env.store.registry_put(_entry(folder, key="vk:-1_2"), replace=False)
+    (folder / "meta.json").write_text(json.dumps({"title": LONG}), encoding="utf-8")
+    assert env.service.sync_registry() == 0
+    assert env.store.registry_get(registry.legacy_key("папка")) is None
+
+
 # --- add по ключу ---
 
 
@@ -223,6 +233,16 @@ def test_add_when_result_folder_deleted_is_not_repeat(tmp_path: Path) -> None:
     assert not isinstance(job, dict)
     assert job.id != first
     assert env.job(first).state is S.CANCELLED  # прежнее готовое — в отмену, как с again
+
+
+def test_add_done_job_without_registry_row_already(tmp_path: Path) -> None:
+    """Готовое задание есть, а строки в реестре нет (до заполнения): повтор узнаётся по заданию."""
+    env = Env(tmp_path)
+    job_id = _done(env)
+    with env.store._tx():  # pyright: ignore[reportPrivateUsage]
+        env.store._db.execute("DELETE FROM registry")  # pyright: ignore[reportPrivateUsage]
+    view = _add(env)
+    assert isinstance(view, dict) and view["out_dir"] == env.job(job_id).result_dir
 
 
 def test_add_registry_only_entry_already(tmp_path: Path) -> None:
@@ -342,6 +362,15 @@ def test_same_key_not_counted_as_title_match(tmp_path: Path) -> None:
     assert env.job(2).state is S.DONE
 
 
+def test_own_key_row_not_counted_as_title_match(tmp_path: Path) -> None:
+    """Строка реестра с ключом самого задания (появилась, пока оно ждало) — не повод спрашивать."""
+    env = Env(tmp_path)
+    _add(env)
+    env.store.registry_put(_entry(tmp_path / "r", key=KEY), replace=False)
+    env.drain()
+    assert env.job(1).state is S.DONE
+
+
 def test_title_equal_to_source_not_compared(tmp_path: Path) -> None:
     env = Env(tmp_path, Fakes(title=URL))
     env.store.registry_put(_entry(tmp_path / "r", title=URL), replace=False)
@@ -422,6 +451,7 @@ def test_socket_add_check_already_and_decide(short_root: Path) -> None:
             assert not bad["ok"] and bad["error"]["code"] == E.BAD_REQUEST
             wrong = await cli.request("decide", {"job": 1, "action": "maybe"})
             assert not wrong["ok"] and wrong["error"]["code"] == E.BAD_REQUEST
+            assert wrong["error"]["message"].startswith("action")  # операция есть, отказ — по action
 
     asyncio.run(go())
 
