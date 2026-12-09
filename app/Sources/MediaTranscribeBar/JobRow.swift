@@ -7,6 +7,7 @@ struct JobRow: View {
   let job: Job
   /// Подтверждение отмены показываем в строке: окно меню закрывается при потере фокуса.
   @State private var confirmingCancel = false
+  @State private var confirmingAgain = false
   @Environment(\.openWindow) private var openWindow
 
   var body: some View {
@@ -44,6 +45,20 @@ struct JobRow: View {
         .font(.caption)
         .buttonStyle(.borderless)
       }
+      if confirmingAgain {
+        HStack {
+          Text("Расшифровать эту запись ещё раз? Прежняя расшифровка останется в папке.")
+            .font(.caption)
+          Spacer()
+          Button("Расшифровать") {
+            confirmingAgain = false
+            Task { _ = await model.transcribeAgain(job: job) }
+          }
+          Button("Не надо") { confirmingAgain = false }
+        }
+        .font(.caption)
+        .buttonStyle(.borderless)
+      }
     }
     .contextMenu {
       if job.canOpen {
@@ -52,6 +67,7 @@ struct JobRow: View {
           openWindow(id: SpeakersWindow.id)
           NSApp.activate()
         }
+        Button("Расшифровать заново…") { confirmingAgain = true }
       }
     }
   }
