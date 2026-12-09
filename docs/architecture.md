@@ -241,7 +241,7 @@ Krisp не берёт длинные записи: 4 ч 06 мин отклоне
 
 - yt-dlp ставится в окружение проекта (`yt-dlp[default]`), служба раз в сутки обновляет до nightly.
 - Публичные ролики — гостем. Cookies — только если гость получил «Sign in to confirm» или ролик закрытый:
-  `--cookies-from-browser "chrome:YouTube"` (профиль `YouTube`). Первый раз
+  `--cookies-from-browser "chrome:<профиль>"` (профиль — настройка `youtube_chrome_profile`, по умолчанию «YouTube»; выбор — в настройках приложения). Вход службе видно по cookies без расшифровки; первый раз
   macOS спросит доступ к «Chrome Safe Storage» — «Разрешать всегда».
 - Паузы: `--sleep-requests 1 --sleep-interval 5 --max-sleep-interval 10`, загрузки по одной.
 - «Субтитры сначала» (`adapters/subtitles.py`, класс `YtDlpSubtitles` — порт `Fetcher.subtitles`): один заход

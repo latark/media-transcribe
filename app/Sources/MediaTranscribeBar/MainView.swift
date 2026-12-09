@@ -60,15 +60,15 @@ struct MainView: View {
       Spacer()
       if model.connection == .connected, let queue = model.queue {
         if queue.paused {
-          Button("Продолжить очередь", systemImage: "play.fill") {
+          Button("Продолжить", systemImage: "play.fill") {
             Task { await model.resumeQueue() }
           }
           .help("Снова начать обрабатывать задания")
         } else {
-          Button("Пауза очереди", systemImage: "pause.fill") {
+          Button("Пауза", systemImage: "pause.fill") {
             Task { await model.pauseQueue() }
           }
-          .help("Остановить обработку заданий, пока вы не нажмёте «Продолжить очередь»")
+          .help("Остановить расшифровку, пока вы не нажмёте «Продолжить»")
         }
       }
     }
@@ -82,6 +82,8 @@ struct MainView: View {
         ForEach(queue.pauseReasons, id: \.self) { reason in
           Label(pauseReasonText(reason), systemImage: "pause.circle")
             .font(.caption)
+            .lineLimit(nil)
+            .fixedSize(horizontal: false, vertical: true)
             .help(pauseReasonDetail(reason) ?? pauseReasonText(reason))
         }
       }
@@ -127,7 +129,7 @@ struct MainView: View {
         }
         Spacer()
         Button("Добавить", action: add)
-          .help("Поставить ссылку в очередь на расшифровку")
+          .help("Добавить ссылку в список записей, ожидающих расшифровки")
           .keyboardShortcut(.defaultAction)
           .disabled(link.trimmingCharacters(in: .whitespaces).isEmpty || adding)
       }
@@ -141,13 +143,16 @@ struct MainView: View {
     VStack(alignment: .leading, spacing: 4) {
       if model.connection == .connected, let queue = model.queue {
         StatusLines(
-          queue: queue, space: model.krispSpace, spaceError: model.krispSpaceError)
+          queue: queue, space: model.krispSpace, spaceError: model.krispSpaceError,
+          onCheckYoutube: { Task { await model.checkYoutube() } })
       }
       HStack {
         Button("Настройки…") {
           openWindow(id: SettingsWindow.id)
           NSApp.activate()
         }
+        Button("Все расшифровки") { model.openResultsFolder() }
+          .help("Открыть в Finder папку, где лежат все расшифровки")
         Spacer()
         Button("Выйти") { NSApp.terminate(nil) }
           .help("Закрыть приложение до следующего входа в систему")
@@ -204,6 +209,7 @@ struct StatusLines: View {
   let queue: Queue
   let space: KrispSpace?
   let spaceError: ServiceError?
+  let onCheckYoutube: () -> Void
 
   var body: some View {
     VStack(alignment: .leading, spacing: 2) {
@@ -223,7 +229,16 @@ struct StatusLines: View {
       spaceRow
       HStack(spacing: 4) {
         Image(systemName: youtubeSymbol)
-        Text(youtubeStatusText(loggedIn: queue.youtube.loggedIn))
+        TimelineView(.periodic(from: .now, by: 60)) { context in
+          Text(
+            youtubeStatusText(
+              loggedIn: queue.youtube.loggedIn, checked: parseISO(queue.youtube.checked),
+              now: context.date))
+        }
+        Button("Проверить") { onCheckYoutube() }
+          .buttonStyle(.borderless)
+          .foregroundStyle(.tint)
+          .help("Проверить вход в YouTube в выбранном профиле Chrome")
       }
       .help(youtubeStatusHelp(loggedIn: queue.youtube.loggedIn))
     }

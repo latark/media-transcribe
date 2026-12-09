@@ -120,6 +120,22 @@ class KrispOps(Protocol):
         ...
 
 
+class YoutubeOps(Protocol):
+    """Вход в YouTube через профиль Chrome (ADR 0006)."""
+
+    def profiles(self) -> list[JSON]:
+        """`[{"dir", "name", "user_name"?}]` — профили Chrome."""
+        ...
+
+    def use_profile(self, setting: object) -> str:
+        """Профиль для yt-dlp: из настройки, иначе профиль «YouTube». Возвращает папку профиля."""
+        ...
+
+    def login(self, profile: str) -> bool:
+        """Есть ли в профиле живые cookies входа (значения не читаются)."""
+        ...
+
+
 @dataclass(frozen=True, slots=True)
 class Ports:
     fetcher: Fetcher
@@ -128,6 +144,7 @@ class Ports:
     transcriber: Transcriber
     cleaner: Cleaner
     krisp: KrispOps | None = None  # нет — `krisp_space` отвечает UNSUPPORTED, проба не идёт
+    youtube: YoutubeOps | None = None  # нет — `youtube_login` и `chrome_profiles` отвечают UNSUPPORTED
 
 
 @dataclass(frozen=True, slots=True)

@@ -42,8 +42,8 @@ struct KrispSpaceTests {
     #expect(krispSpaceRefreshDue(last: nil, failed: false, now: t0))
     #expect(!krispSpaceRefreshDue(last: t0, failed: false, now: t0.addingTimeInterval(299)))
     #expect(krispSpaceRefreshDue(last: t0, failed: false, now: t0.addingTimeInterval(300)))
-    #expect(!krispSpaceRefreshDue(last: t0, failed: true, now: t0.addingTimeInterval(29)))
-    #expect(krispSpaceRefreshDue(last: t0, failed: true, now: t0.addingTimeInterval(30)))
+    #expect(!krispSpaceRefreshDue(last: t0, failed: true, now: t0.addingTimeInterval(59)))
+    #expect(krispSpaceRefreshDue(last: t0, failed: true, now: t0.addingTimeInterval(60)))
   }
 
   @Test func probeErrorDecodes() throws {

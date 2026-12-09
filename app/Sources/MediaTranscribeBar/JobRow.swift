@@ -51,11 +51,11 @@ struct JobRow: View {
         Button("Открыть расшифровку", systemImage: "doc.text") {
           Task { await model.open(job: job, .transcript) }
         }
-        .help("Открыть расшифровку")
+        .help("Открыть файл с расшифровкой")
         Button("Показать в Finder", systemImage: "folder") {
           Task { await model.open(job: job, .folder) }
         }
-        .help("Показать в Finder")
+        .help("Показать папку этого задания в Finder")
       }
       if job.canRetry {
         Button("Попробовать снова", systemImage: "arrow.clockwise") {

@@ -89,6 +89,11 @@ _IDLE_WAKE = 300.0
 KRISP_PROBE_EVERY = 24 * 3600.0
 KRISP_PROBE_SETTING = "krisp_probe_meeting"
 KRISP_LIMIT_SETTING = "krisp_limit_bytes"
+# Профиль Chrome со входом в YouTube; пусто — профиль «YouTube». Проверка входа — раз в сутки.
+YOUTUBE_PROFILE_SETTING = "youtube_chrome_profile"
+YOUTUBE_CHECK_EVERY = 24 * 3600.0
+# Какие настройки приложение может менять операцией `settings_set`.
+CLIENT_SETTINGS = frozenset({YOUTUBE_PROFILE_SETTING})
 # Встречи заданий dead и cancelled остаются в Krisp на разбор столько, потом самоуборка (docs/architecture.md).
 DEAD_TRASH_AFTER = 7 * 86400.0
 # Не вышло убрать встречи задания в самоуборке — это задание не трогаем столько секунд, чтобы оно не держало очередь.
@@ -221,6 +226,7 @@ class Service:
             "queued": sum(1 for j in active if j.id not in self._running),
             "krisp": krisp if isinstance(krisp, dict) else {"ok": True, "last_probe": None},
             "youtube": youtube if isinstance(youtube, dict) else {"logged_in": None},
+            "out_dir": str(self.paths.out_root),
         }
 
     def status(self) -> JSON:
@@ -466,7 +472,7 @@ class Service:
             self.store.queue_set("krisp", state)
             if err.code in retry.SYSTEM_CODES:
                 self._set_pause(add={err.code})
-                self._alert("critical", err.code, "Очередь на паузе: проба Krisp", err.message)
+                self._alert("critical", err.code, "Расшифровка на паузе: проба Krisp", err.message)
             else:
                 self._alert("warning", err.code, "Проба Krisp не прошла", err.message)
                 self._emit("queue.updated", self.queue_view())
@@ -481,6 +487,55 @@ class Service:
         self.store.queue_set("krisp", state)
         self._set_pause(remove=set(PROBE_CLEARS) & self._pause_reasons())
         return state
+
+    # --- вход в YouTube (профиль Chrome) ---
+
+    def chrome_profiles(self) -> JSON:
+        """Операция `chrome_profiles`: профили Chrome и выбранный."""
+        ops = self.ports.youtube
+        if ops is None:
+            raise MTError(E.UNSUPPORTED, "профили Chrome: адаптер не подключён")
+        return {
+            "profiles": ops.profiles(),
+            "selected": ops.use_profile(self.store.setting(YOUTUBE_PROFILE_SETTING)),
+        }
+
+    async def youtube_login(self) -> JSON:
+        """Операция `youtube_login`: есть ли вход в профиле. Итог — `queue.youtube`; cookies не читаются."""
+        ops = self.ports.youtube
+        if ops is None:
+            raise MTError(E.UNSUPPORTED, "вход YouTube: адаптер не подключён")
+        profile = ops.use_profile(self.store.setting(YOUTUBE_PROFILE_SETTING))
+        try:
+            ok = await asyncio.to_thread(ops.login, profile)
+        except Exception as exc:
+            raise MTError(E.INTERNAL, f"проверка входа YouTube не удалась: {type(exc).__name__}") from exc
+        state: JSON = {
+            "logged_in": ok,
+            "profile": profile,
+            "checked": datetime.fromtimestamp(self._clock(), UTC).isoformat(timespec="seconds"),
+        }
+        self.store.queue_set("youtube", state)
+        self._emit("queue.updated", self.queue_view())
+        return state
+
+    async def settings_set(self, key: str, value: object) -> JSON:
+        """Операция `settings_set`: настройка из белого списка; смена профиля YouTube сразу перепроверяет вход."""
+        if key not in CLIENT_SETTINGS:
+            raise MTError(E.BAD_REQUEST, f"настройка {key} не меняется через settings_set")
+        if value is not None and not isinstance(value, str):
+            raise MTError(E.BAD_REQUEST, "значение настройки — строка или null")
+        self.store.set_setting(key, (value.strip() or None) if isinstance(value, str) else None)
+        if key == YOUTUBE_PROFILE_SETTING and self.ports.youtube is not None:
+            await self.youtube_login()
+        return {}
+
+    def _youtube_due(self) -> float:
+        raw = self.store.queue_get("youtube")
+        last = cast(JSON, raw).get("checked") if isinstance(raw, dict) else None
+        if not isinstance(last, str):
+            return 0.0
+        return max(0.0, _ts(last) + YOUTUBE_CHECK_EVERY - self._clock())
 
     async def krisp_probe_now(self, meeting: str | None) -> JSON:
         """Операция `krisp_probe`: задать тестовую встречу (`meeting`, 32 hex; пустая строка — убрать) и сразу
@@ -512,6 +567,9 @@ class Service:
         """Проба раз в сутки и самоуборка встреч старых заданий, пока служба работает (без адаптера — только уборка)."""
         while True:
             await self.trash_stale()  # самоуборка dead и cancelled: одно задание за проход (раз в `_IDLE_WAKE` и реже)
+            if self.ports.youtube is not None and self._youtube_due() <= 0:
+                with contextlib.suppress(MTError):
+                    await self.youtube_login()
             if self.ports.krisp is None:
                 await asyncio.sleep(_IDLE_WAKE)
                 continue
@@ -682,7 +740,7 @@ class Service:
             # Шаг не засчитан: после снятия паузы задание продолжит этот же шаг.
             if self.store.update(job.id, step, self._iso(), **common):
                 self._set_pause(add={err.code})
-                self._alert("critical", err.code, "Очередь на паузе", err.message, job.id)
+                self._alert("critical", err.code, "Расшифровка на паузе", err.message, job.id)
             return
         if kind is retry.Kind.PERMANENT or retry.exhausted(attempt, self._policy.max_attempts):
             if self.store.update(job.id, step, self._iso(), **common, attempt=attempt, state=S.DEAD):

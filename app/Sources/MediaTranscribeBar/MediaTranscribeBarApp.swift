@@ -21,7 +21,7 @@ struct MediaTranscribeBarApp: App {
     // Своё окно, а не сцена Settings: на Tahoe SettingsLink из приложения-аксессуара не открывается.
     // Если иконка скрыта, при запуске показываем настройки — иначе до них не добраться.
     Window("Настройки Media Transcribe", id: SettingsWindow.id) {
-      SettingsView(notifications: env.notifications)
+      SettingsView(notifications: env.notifications, model: env.model)
     }
     .windowResizability(.contentSize)
     .defaultLaunchBehavior(

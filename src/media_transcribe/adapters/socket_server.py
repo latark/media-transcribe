@@ -310,6 +310,21 @@ async def _krisp_probe(c: _Conn, a: JSON) -> JSON:
     return await c.service.krisp_probe_now(_opt_str(a, "meeting"))
 
 
+async def _youtube_login(c: _Conn, a: JSON) -> JSON:
+    return await c.service.youtube_login()
+
+
+async def _chrome_profiles(c: _Conn, a: JSON) -> JSON:
+    return c.service.chrome_profiles()
+
+
+async def _settings_set(c: _Conn, a: JSON) -> JSON:
+    key = _opt_str(a, "key")
+    if key is None:
+        raise MTError(E.BAD_REQUEST, "нужен key")
+    return await c.service.settings_set(key, a.get("value"))
+
+
 async def _subscribe(c: _Conn, a: JSON) -> JSON:
     if c.unsubscribe is None:
         c.unsubscribe = c.service.subscribe(lambda event, data: c.send({"event": event, "data": data}))
@@ -328,7 +343,10 @@ _HANDLERS: dict[str, Handler] = {
     "subscribe": _subscribe,
     "krisp_space": _krisp_space,
     "krisp_probe": _krisp_probe,
+    "youtube_login": _youtube_login,
+    "chrome_profiles": _chrome_profiles,
+    "settings_set": _settings_set,
 }
 
-# Есть в протоколе, но службе пока нечем ответить (шаг 7 плана): UNSUPPORTED, а не BAD_REQUEST.
-_LATER = frozenset({"youtube_login"})
+# Есть в протоколе, но службе пока нечем ответить: UNSUPPORTED, а не BAD_REQUEST. Сейчас таких нет.
+_LATER: frozenset[str] = frozenset()

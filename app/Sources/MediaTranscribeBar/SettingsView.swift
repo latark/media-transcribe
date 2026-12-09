@@ -4,6 +4,7 @@ import SwiftUI
 
 struct SettingsView: View {
   let notifications: NotificationService
+  let model: AppModel
   @AppStorage(SettingsKey.notificationsEnabled) private var notificationsEnabled = false
   @AppStorage(SettingsKey.showIcon) private var showIcon = true
   @State private var denied = false
@@ -11,6 +12,38 @@ struct SettingsView: View {
   @State private var loginError: String?
 
   private var loginItem: LoginItemPresentation { loginItemPresentation(status: loginStatus) }
+
+  /// Выбор профиля Chrome, в котором выполнен вход в YouTube, и проверка входа.
+  @ViewBuilder private var youtubeSection: some View {
+    Picker(
+      "Аккаунт YouTube: профиль Chrome",
+      selection: Binding(
+        get: { model.selectedChromeProfile ?? "" },
+        set: { dir in Task { await model.selectChromeProfile(dir) } })
+    ) {
+      ForEach(model.chromeProfiles) { profile in
+        Text(chromeProfileLabel(profile)).tag(profile.dir)
+      }
+    }
+    .disabled(model.chromeProfiles.isEmpty)
+    HStack {
+      TimelineView(.periodic(from: .now, by: 60)) { context in
+        Text(
+          youtubeStatusText(
+            loggedIn: model.queue?.youtube.loggedIn,
+            checked: parseISO(model.queue?.youtube.checked), now: context.date)
+        )
+        .font(.caption)
+      }
+      Spacer()
+      Button("Проверить") { Task { await model.checkYoutube() } }
+        .disabled(model.youtubeChecking)
+        .help("Проверить, что в выбранном профиле Chrome выполнен вход в YouTube")
+    }
+    Text("Вход в YouTube нужен для роликов, которые отдаются только вошедшим в аккаунт.")
+      .font(.caption)
+      .foregroundStyle(.secondary)
+  }
 
   var body: some View {
     Form {
@@ -40,6 +73,7 @@ struct SettingsView: View {
         .font(.caption)
         .foregroundStyle(.secondary)
       }
+      youtubeSection
       Toggle("Показывать иконку в строке меню", isOn: $showIcon)
       Text("Служба и команда media-transcribe работают и без значка в строке меню.")
         .font(.caption)
@@ -73,7 +107,10 @@ struct SettingsView: View {
           .help(loginError)
       }
     }
-    .onAppear { loginStatus = LoginItemService.status }
+    .onAppear {
+      loginStatus = LoginItemService.status
+      Task { await model.loadChromeProfiles() }
+    }
     .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification))
     {
       _ in loginStatus = LoginItemService.status

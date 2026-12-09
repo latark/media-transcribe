@@ -39,3 +39,10 @@ SwiftPM-пакет без `.xcodeproj` (swift-tools-version 6.2, режим Swif
   («Media Transcribe») или `open ~/Applications/MediaTranscribeBar.app`. Агент указывает на тот экземпляр, который
   его зарегистрировал, поэтому держите приложение в `~/Applications`.
 - Логика выбора действия по статусу `SMAppService` — чистые функции в `MediaTranscribeKit/LoginItem.swift`.
+
+## Вход в YouTube, место в Krisp, папка результатов
+
+- В настройках — список «Аккаунт YouTube: профиль Chrome» (`chrome_profiles`, `settings_set`), статус входа и кнопка «Проверить» (`youtube_login`). Служба смотрит cookies входа без расшифровки.
+- «Место в Krisp» спрашивается с тайм-аутом 60 с (мост к Krisp отвечает до 10 с и дольше); после сбоя — повтор через минуту. Причина сбоя пишется в журнал `os_log` (subsystem `com.latark.media-transcribe.bar`, категория `krisp-space`).
+- «Все расшифровки» в меню открывает папку результатов (`queue.out_dir`, по умолчанию `~/Documents/media-transcribe`).
+- Слово «очередь» в интерфейсе не используется: «Расшифровка на паузе», «Продолжить», «Ждёт расшифровки».

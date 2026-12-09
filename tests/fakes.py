@@ -6,7 +6,7 @@ from collections import Counter, defaultdict
 from collections.abc import Callable
 from pathlib import Path
 
-from media_transcribe.app.ports import JSON, KrispOps, Ports, Probe, Silences, StepContext
+from media_transcribe.app.ports import JSON, KrispOps, Ports, Probe, Silences, StepContext, YoutubeOps
 
 RESOURCE = {
     "probe": "net",
@@ -49,6 +49,7 @@ class Fakes:
         sleep: float = 0.0,
         words: JSON | None = None,
         krisp: KrispOps | None = None,
+        youtube: YoutubeOps | None = None,
         audio_seconds: float = 3.0,
         silences: tuple[tuple[float, float], ...] = (),
         words_for: Callable[[str], JSON] | None = None,
@@ -59,6 +60,7 @@ class Fakes:
         self.subs = subs
         self.words = words  # ответ Transcriber.words; нет — synthetic_words()
         self.krisp = krisp
+        self.youtube = youtube
         self.audio_seconds = audio_seconds  # длительность звука и тишина в нём — ответ Audio.silences
         self.silences = silences
         self.words_for = words_for  # слова по id встречи (куски); нет — self.words
@@ -106,6 +108,7 @@ class Fakes:
             transcriber=FakeTranscriber(self),
             cleaner=FakeCleaner(self),
             krisp=self.krisp,
+            youtube=self.youtube,
         )
 
 

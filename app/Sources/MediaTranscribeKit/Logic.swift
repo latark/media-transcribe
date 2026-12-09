@@ -80,9 +80,9 @@ public nonisolated enum IconState: String, Sendable, Equatable, CaseIterable {
 
   public var accessibilityLabel: String {
     switch self {
-    case .idle: "Media Transcribe: очередь пуста"
+    case .idle: "Media Transcribe: заданий нет"
     case .working: "Media Transcribe: идёт работа"
-    case .paused: "Media Transcribe: очередь на паузе"
+    case .paused: "Media Transcribe: расшифровка на паузе"
     case .needsHelp: "Media Transcribe: нужно внимание, откройте меню"
     }
   }
@@ -135,7 +135,7 @@ public nonisolated func krispSpaceRefreshDue(
   last: Date?, failed: Bool, now: Date, interval: TimeInterval = 300
 ) -> Bool {
   guard let last else { return true }
-  return now.timeIntervalSince(last) >= (failed ? min(interval, 30) : interval)
+  return now.timeIntervalSince(last) >= (failed ? min(interval, 60) : interval)
 }
 
 // MARK: - Буфер обмена и время

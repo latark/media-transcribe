@@ -3,6 +3,29 @@ import Testing
 
 @testable import MediaTranscribeKit
 
+@Suite("Ошибки связи со службой")
+struct ClientErrorTextTests {
+  @Test func everyClientErrorHasOwnText() {
+    #expect(clientErrorText(.notConnected) == "Служба не запущена")
+    #expect(clientErrorText(.noSocket) == "Служба не запущена")
+    #expect(clientErrorText(.timeout) == "Служба долго не отвечает. Попробую ещё раз")
+    #expect(clientErrorText(.disconnected).contains("оборвалась"))
+    #expect(clientErrorText(.connectionFailed("x")).contains("подключиться"))
+  }
+
+  @Test func krispSpaceTextDependsOnFailureKind() {
+    #expect(serviceError(from: ClientError.timeout).code == "APP_TIMEOUT")
+    #expect(serviceError(from: ClientError.notConnected).code == "APP_NOT_CONNECTED")
+    let f = ServiceError(code: "NO_BRIDGE", message: "m")
+    #expect(serviceError(from: f) == f)
+    let timeout = krispSpaceErrorText(serviceError(from: ClientError.timeout))
+    let down = krispSpaceErrorText(serviceError(from: ClientError.notConnected))
+    #expect(timeout.contains("долго не отвечает"))
+    #expect(down.contains("служба не запущена"))
+    #expect(!timeout.contains("что-то пошло не так"))
+  }
+}
+
 @Suite("Понятные тексты")
 struct TextsTests {
   @Test func mediaCheckCodesBecomeSentences() {
@@ -43,14 +66,14 @@ struct TextsTests {
   @Test func pauseReasonsSayWhatToDo() {
     #expect(
       pauseReasonText("power")
-        == "Очередь на паузе: включён режим энергосбережения. Продолжится, когда он выключится")
+        == "Расшифровка на паузе: включён режим энергосбережения. Продолжится, когда он выключится")
     #expect(pauseReasonText("thermal").contains("Mac сильно нагрелся"))
-    #expect(pauseReasonText("user").contains("Продолжить очередь"))
+    #expect(pauseReasonText("user").contains("«Продолжить»"))
     #expect(pauseReasonText("NO_BRIDGE").contains("Откройте Chrome"))
     #expect(pauseReasonText("KRISP_NO_SPACE").contains("Удалите"))
     #expect(
       pauseReasonText("ZZZ")
-        == "Очередь на паузе: служба остановила её из-за ошибки. Подробности — в подсказке")
+        == "Расшифровка на паузе: служба остановила её из-за ошибки. Подробности — в подсказке")
     #expect(pauseReasonDetail("ZZZ") == "ZZZ")
     #expect(pauseReasonDetail("power") == nil)
     #expect(pauseReasonDetail("NO_BRIDGE") == nil)
@@ -71,7 +94,7 @@ struct TextsTests {
     #expect(jobSubtitle(plain) == "Расшифровываю в Krisp")
     let piece = Job(id: 1, state: "audio", stepLabel: "Режу звук: кусок 2 из 5")
     #expect(jobSubtitle(piece) == "Готовлю звук, часть 2 из 5")
-    #expect(jobSubtitle(Job(id: 1, state: "queued")) == "В очереди")
+    #expect(jobSubtitle(Job(id: 1, state: "queued")) == "Ждёт расшифровки")
   }
 
   @Test func failedAndDeadJobsShowReadableReason() {
@@ -103,10 +126,14 @@ struct TextsTests {
   @Test func krispProblemAndYouTube() {
     #expect(krispProblemText(code: "KRISP_NO_SPACE").hasPrefix("Krisp: в Krisp нет места"))
     #expect(krispProblemText(code: "ZZZ").contains("Подробности"))
-    #expect(youtubeStatusText(loggedIn: true) == "YouTube: вход выполнен")
-    #expect(youtubeStatusText(loggedIn: false).contains("нужен вход"))
-    #expect(youtubeStatusText(loggedIn: nil) == "YouTube: вход ещё не проверен")
-    #expect(youtubeStatusHelp(loggedIn: nil).contains("аккаунт"))
+    let t0 = Date(timeIntervalSince1970: 1_000_000)
+    #expect(youtubeStatusText(loggedIn: true, now: t0) == "YouTube: вход есть")
+    #expect(
+      youtubeStatusText(loggedIn: true, checked: t0.addingTimeInterval(-7200), now: t0)
+        == "YouTube: вход есть (проверено 2 ч назад)")
+    #expect(youtubeStatusText(loggedIn: false, now: t0).contains("нужен вход"))
+    #expect(youtubeStatusText(loggedIn: nil, now: t0) == "YouTube: вход ещё не проверен")
+    #expect(youtubeStatusHelp(loggedIn: false).contains("выберите другой профиль"))
   }
 
   @Test func framesChoicesAreExplained() {
@@ -122,7 +149,7 @@ struct TextsTests {
     let pause = notificationContent(
       for: Alert(
         level: .critical, code: "NO_BRIDGE", title: "Очередь на паузе: проба Krisp", body: "raw"))
-    #expect(pause.title == "Очередь на паузе: Krisp не отвечает")
+    #expect(pause.title == "Расшифровка на паузе: Krisp не отвечает")
     #expect(pause.body.contains("Откройте Chrome") && !pause.body.contains("raw"))
     let space = notificationContent(
       for: Alert(
@@ -136,7 +163,7 @@ struct TextsTests {
   }
 
   @Test func iconLabelsAreHuman() {
-    #expect(IconState.paused.accessibilityLabel == "Media Transcribe: очередь на паузе")
+    #expect(IconState.paused.accessibilityLabel == "Media Transcribe: расшифровка на паузе")
     #expect(IconState.needsHelp.accessibilityLabel.contains("откройте меню"))
   }
 }

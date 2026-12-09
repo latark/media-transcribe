@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import cast
 
 from . import __version__
-from .adapters import fetchers, krisp_probe, krisp_steps, launchagent
+from .adapters import chrome_profiles, fetchers, krisp_probe, krisp_steps, launchagent
 from .adapters.audio import FfmpegAudio
 from .adapters.frames import FfmpegFrames
 from .adapters.socket_client import Client, NotRunning
@@ -297,6 +297,7 @@ def real_ports(paths: Paths) -> Ports:
         transcriber=transcriber,
         cleaner=cleaner,
         krisp=ops,
+        youtube=chrome_profiles.YoutubeChrome(),
     )
 
 

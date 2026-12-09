@@ -103,13 +103,19 @@ public nonisolated struct KrispStatus: Codable, Sendable, Equatable {
 public nonisolated struct YouTubeStatus: Codable, Sendable, Equatable {
   /// `nil` — ещё не проверяли.
   public var loggedIn: Bool?
+  /// Папка профиля Chrome, который проверяли, и когда (ISO 8601).
+  public var profile: String?
+  public var checked: String?
 
   enum CodingKeys: String, CodingKey {
+    case profile, checked
     case loggedIn = "logged_in"
   }
 
-  public init(loggedIn: Bool? = nil) {
+  public init(loggedIn: Bool? = nil, profile: String? = nil, checked: String? = nil) {
     self.loggedIn = loggedIn
+    self.profile = profile
+    self.checked = checked
   }
 }
 
@@ -120,16 +126,21 @@ public nonisolated struct Queue: Codable, Sendable, Equatable {
   public var queued: Int
   public var krisp: KrispStatus
   public var youtube: YouTubeStatus
+  /// Папка с результатами; у старой службы нет.
+  public var outDir: String?
 
   enum CodingKeys: String, CodingKey {
     case paused, running, queued, krisp, youtube
     case pauseReasons = "pause_reasons"
+    case outDir = "out_dir"
   }
 
   public init(
     paused: Bool = false, pauseReasons: [String] = [], running: Int = 0, queued: Int = 0,
-    krisp: KrispStatus = KrispStatus(ok: true), youtube: YouTubeStatus = YouTubeStatus()
+    krisp: KrispStatus = KrispStatus(ok: true), youtube: YouTubeStatus = YouTubeStatus(),
+    outDir: String? = nil
   ) {
+    self.outDir = outDir
     self.paused = paused
     self.pauseReasons = pauseReasons
     self.running = running
@@ -214,11 +225,37 @@ public nonisolated struct KrispSpace: Codable, Sendable, Equatable {
 public nonisolated struct YouTubeLogin: Codable, Sendable, Equatable {
   public var loggedIn: Bool
   public var profile: String
+  public var checked: String?
 
   enum CodingKeys: String, CodingKey {
-    case profile
+    case profile, checked
     case loggedIn = "logged_in"
   }
+}
+
+/// Профиль Chrome из `chrome_profiles`: папка, имя и (если есть) почта аккаунта.
+public nonisolated struct ChromeProfile: Codable, Sendable, Equatable, Identifiable {
+  public var dir: String
+  public var name: String
+  public var userName: String?
+  public var id: String { dir }
+
+  enum CodingKeys: String, CodingKey {
+    case dir, name
+    case userName = "user_name"
+  }
+
+  public init(dir: String, name: String, userName: String? = nil) {
+    self.dir = dir
+    self.name = name
+    self.userName = userName
+  }
+}
+
+/// Результат `chrome_profiles`.
+public nonisolated struct ChromeProfiles: Codable, Sendable, Equatable {
+  public var profiles: [ChromeProfile]
+  public var selected: String
 }
 
 /// Результат `open`.

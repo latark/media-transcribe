@@ -108,6 +108,7 @@ final class AppEnvironment {
       switch target {
       case .transcript: NSWorkspace.shared.open(url)
       case .folder: NSWorkspace.shared.activateFileViewerSelecting([url])
+      case .results: NSWorkspace.shared.open(url)
       }
     }
     energy = EnergyMonitor { [model] reason in model.setEnergy(desired: reason) }

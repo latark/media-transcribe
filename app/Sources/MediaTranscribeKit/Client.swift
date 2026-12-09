@@ -247,17 +247,17 @@ public final class ServiceClient {
     for cont in all.values { cont.resume(throwing: error) }
   }
 
-  private func rawRequest(_ conn: Connection, _ op: String, _ args: JSONValue) async throws
-    -> JSONValue?
-  {
+  private func rawRequest(
+    _ conn: Connection, _ op: String, _ args: JSONValue, timeout: Duration? = nil
+  ) async throws -> JSONValue? {
     let id = nextID
     nextID += 1
     let data = try encodeRequest(id: id, op: op, args: args)
     let response = try await withCheckedThrowingContinuation {
       (cont: CheckedContinuation<Response, any Error>) in
       pending[id] = cont
-      timeouts[id] = Task { [requestTimeout] in
-        try? await Task.sleep(for: requestTimeout)
+      timeouts[id] = Task { [limit = timeout ?? requestTimeout] in
+        try? await Task.sleep(for: limit)
         if Task.isCancelled { return }
         self.timeouts[id] = nil
         self.pending.removeValue(forKey: id)?.resume(throwing: ClientError.timeout)
@@ -270,9 +270,11 @@ public final class ServiceClient {
 
   /// Запрос службе. Бросает `ServiceError` (ответ `ok:false`), `ClientError` (нет связи, таймаут).
   @discardableResult
-  public func request(_ op: String, _ args: JSONValue = .object([:])) async throws -> JSONValue {
+  public func request(
+    _ op: String, _ args: JSONValue = .object([:]), timeout: Duration? = nil
+  ) async throws -> JSONValue {
     guard handshaken, let conn = connection else { throw ClientError.notConnected }
-    return try await rawRequest(conn, op, args) ?? .object([:])
+    return try await rawRequest(conn, op, args, timeout: timeout) ?? .object([:])
   }
 }
 

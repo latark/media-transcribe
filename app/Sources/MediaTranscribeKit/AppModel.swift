@@ -1,4 +1,5 @@
 import Foundation
+import OSLog
 import Observation
 
 public enum ConnectionState: Sendable, Equatable {
@@ -12,12 +13,20 @@ public enum ConnectionState: Sendable, Equatable {
 public enum OpenTarget: String, Sendable {
   case transcript
   case folder
+  /// Общая папка со всеми расшифровками.
+  case results
 }
 
 /// Состояние приложения: очередь, задания и действия пользователя. Своей логики очереди нет —
 /// всё, что умеет приложение, есть в CLI (docs/architecture.md, «Связь: сокет»).
 @Observable
 public final class AppModel {
+  /// Сколько ждать ответа `krisp_space` и когда повторять после сбоя.
+  public var krispSpaceTimeout: Duration = .seconds(60)
+  public var krispSpaceRetryDelay: Duration = .seconds(60)
+  @ObservationIgnored private var spaceRetry: Task<Void, Never>?
+  private static let log = Logger(
+    subsystem: "com.latark.media-transcribe.bar", category: "krisp-space")
   public private(set) var connection: ConnectionState = .connecting
   public private(set) var queue: Queue?
   public private(set) var jobs: [Job] = []
@@ -176,12 +185,9 @@ public final class AppModel {
     if let e = error as? ServiceError {
       lastError = humanError(code: e.code, message: e.message)
       lastErrorDetail = errorDetail(code: e.code, message: e.message)
-    } else if let e = error as? ClientError, e == .timeout {
-      lastError = "Служба не ответила вовремя"
-      lastErrorDetail = nil
-    } else if error is ClientError {
-      lastError = "Нет связи со службой"
-      lastErrorDetail = nil
+    } else if let e = error as? ClientError {
+      lastError = clientErrorText(e)
+      lastErrorDetail = String(describing: e)
     } else {
       lastError = "Не удалось выполнить действие"
       lastErrorDetail = error.localizedDescription
@@ -203,7 +209,7 @@ public final class AppModel {
       let result: AddResult = try await client.request("add", args).decoded()
       lastError = nil
       lastErrorDetail = nil
-      lastNotice = result.existing ? "Уже в очереди: \(result.job.title)" : nil
+      lastNotice = result.existing ? "Уже в списке: \(result.job.title)" : nil
       upsert(result.job)
       return true
     } catch {
@@ -250,6 +256,54 @@ public final class AppModel {
     }
   }
 
+  /// «Все расшифровки»: открыть папку с результатами; путь — от службы.
+  public func openResultsFolder(home: String = NSHomeDirectory()) {
+    opener?(resultsFolderPath(serviceOutDir: queue?.outDir, home: home), .results)
+  }
+
+  // MARK: Вход в YouTube
+
+  public private(set) var chromeProfiles: [ChromeProfile] = []
+  public private(set) var selectedChromeProfile: String?
+  public private(set) var youtubeChecking = false
+
+  /// Кнопка «Проверить»: служба смотрит cookies выбранного профиля Chrome.
+  public func checkYoutube() async {
+    youtubeChecking = true
+    defer { youtubeChecking = false }
+    do {
+      let r: YouTubeLogin = try await client.request("youtube_login", timeout: .seconds(30))
+        .decoded()
+      queue?.youtube = YouTubeStatus(loggedIn: r.loggedIn, profile: r.profile, checked: r.checked)
+    } catch {
+      report(error)
+    }
+  }
+
+  /// Профили Chrome и выбранный — для списка в настройках.
+  public func loadChromeProfiles() async {
+    do {
+      let r: ChromeProfiles = try await client.request("chrome_profiles").decoded()
+      chromeProfiles = r.profiles
+      selectedChromeProfile = r.selected
+    } catch {
+      report(error)
+    }
+  }
+
+  /// Выбрали профиль: служба запомнит и сразу перепроверит вход (итог придёт в `queue.youtube`).
+  public func selectChromeProfile(_ dir: String) async {
+    do {
+      try await client.request(
+        "settings_set", ["key": .string("youtube_chrome_profile"), "value": .string(dir)])
+      selectedChromeProfile = dir
+      let status: StatusResult = try await client.request("status").decoded()
+      apply(queue: status.queue)
+    } catch {
+      report(error)
+    }
+  }
+
   /// Окно меню открыли: место спрашиваем не чаще раза в несколько минут (после сбоя — чаще).
   public func refreshKrispSpaceIfStale() async {
     guard connection == .connected else { return }
@@ -263,13 +317,38 @@ public final class AppModel {
     spaceInFlight = true
     spaceAskedAt = now()
     defer { spaceInFlight = false }
+    let started = now()
     do {
-      krispSpace = try await client.request("krisp_space").decoded()
+      // Мост ходит в Krisp и бывает медленным: ждём минуту, а не обычные 10 секунд.
+      krispSpace = try await client.request("krisp_space", timeout: krispSpaceTimeout).decoded()
       krispSpaceError = nil
+      spaceRetry?.cancel()
+      Self.log.info(
+        "krisp_space: ответ за \(self.now().timeIntervalSince(started), format: .fixed(precision: 1)) с"
+      )
     } catch {
-      krispSpaceError =
-        (error as? ServiceError) ?? ServiceError(code: "INTERNAL", message: "\(error)")
+      let failure = serviceError(from: error)
+      Self.log.error(
+        "krisp_space не получилось: \(errorDetail(code: failure.code, message: failure.message), privacy: .public) [\(String(describing: error), privacy: .public)]"
+      )
+      krispSpaceError = failure
+      scheduleSpaceRetry()
     }
+  }
+
+  /// После сбоя спрашиваем снова через минуту, даже если меню никто не открывает.
+  private func scheduleSpaceRetry() {
+    spaceRetry?.cancel()
+    spaceRetry = Task { [krispSpaceRetryDelay] in
+      try? await Task.sleep(for: krispSpaceRetryDelay)
+      if Task.isCancelled { return }
+      await self.retrySpace()
+    }
+  }
+
+  private func retrySpace() async {
+    guard connection == .connected, krispSpaceError != nil else { return }
+    await refreshKrispSpace()
   }
 
   // MARK: Энергия

@@ -33,7 +33,7 @@ public nonisolated func humanError(code: String, message: String = "") -> String
   case "BAD_REQUEST": return "Запрос не подошёл. Проверьте ссылку и настройки"
   case "NOT_ALLOWED": return "Эта площадка или действие не разрешены"
   case "NOT_FOUND": return "Не найдено: задание или файл уже удалены"
-  case "DUPLICATE": return "Эта запись уже есть в очереди"
+  case "DUPLICATE": return "Эта запись уже есть в списке"
   case "UNSUPPORTED": return "Служба не умеет этого. Обновите её: media-transcribe install"
   case "VERSION": return "Приложение и служба разных версий. Обновите: media-transcribe install"
   case "INTERNAL": return "Внутренняя ошибка службы. Нажмите «Попробовать снова»"
@@ -46,7 +46,8 @@ public nonisolated func humanError(code: String, message: String = "") -> String
 /// Системные проблемы, из-за которых служба ставит очередь на паузу: фраза с маленькой буквы.
 nonisolated func systemProblem(_ code: String) -> String? {
   switch code {
-  case "NOT_LOGGED_IN": "нужен вход в YouTube или Krisp. Войдите в Chrome, профиль «YouTube»"
+  case "NOT_LOGGED_IN":
+    "нужен вход в YouTube или Krisp. Войдите в них в Chrome (профиль для YouTube выбирается в настройках)"
   case "SHAPE": "Krisp ответил не так, как ожидалось. Служба проверит ещё раз"
   case "KRISP_NO_SPACE": "в Krisp нет места. Удалите ненужные записи в Krisp"
   case "DISK_FULL": "на диске Mac нет места. Освободите место"
@@ -59,16 +60,59 @@ nonisolated func capitalizedFirst(_ text: String) -> String {
   text.prefix(1).uppercased() + text.dropFirst()
 }
 
+// MARK: - Связь со службой
+
+/// Что сказать, когда запрос службе не дошёл.
+public nonisolated func clientErrorText(_ error: ClientError) -> String {
+  switch error {
+  case .notConnected, .noSocket: "Служба не запущена"
+  case .disconnected: "Связь со службой оборвалась. Подключаюсь снова"
+  case .timeout: "Служба долго не отвечает. Попробую ещё раз"
+  case .connectionFailed: "Не удаётся подключиться к службе"
+  }
+}
+
+/// Любая ошибка запроса → `ServiceError` с кодом: для ответа службы — как есть, для связи и разбора — свои коды `APP_*`.
+public nonisolated func serviceError(from error: any Error) -> ServiceError {
+  if let e = error as? ServiceError { return e }
+  if let e = error as? ClientError {
+    return ServiceError(code: "APP_" + clientErrorKind(e), message: String(describing: e))
+  }
+  if error is DecodingError {
+    return ServiceError(code: "APP_DECODE", message: String(describing: error))
+  }
+  return ServiceError(code: "APP_OTHER", message: String(describing: error))
+}
+
+nonisolated func clientErrorKind(_ error: ClientError) -> String {
+  switch error {
+  case .notConnected: "NOT_CONNECTED"
+  case .disconnected: "DISCONNECTED"
+  case .timeout: "TIMEOUT"
+  case .noSocket: "NO_SOCKET"
+  case .connectionFailed: "CONNECTION_FAILED"
+  }
+}
+
+// MARK: - Папка с результатами
+
+/// Где лежат расшифровки: путь от службы, иначе стандартная папка.
+public nonisolated func resultsFolderPath(serviceOutDir: String?, home: String) -> String {
+  if let dir = serviceOutDir, !dir.isEmpty { return dir }
+  return home + "/Documents/media-transcribe"
+}
+
 // MARK: - Пауза
 
-/// Строка про паузу очереди: причина и что делать.
+/// Строка про паузу расшифровки: причина и что делать.
 public nonisolated func pauseReasonText(_ reason: String) -> String {
   switch reason {
-  case "user": "Очередь на паузе: вы её остановили. Нажмите «Продолжить очередь»"
-  case "power": "Очередь на паузе: включён режим энергосбережения. Продолжится, когда он выключится"
-  case "thermal": "Очередь на паузе: Mac сильно нагрелся. Продолжится, когда остынет"
+  case "user": "Расшифровка на паузе: вы её остановили. Нажмите «Продолжить»"
+  case "power":
+    "Расшифровка на паузе: включён режим энергосбережения. Продолжится, когда он выключится"
+  case "thermal": "Расшифровка на паузе: Mac сильно нагрелся. Продолжится, когда остынет"
   default:
-    "Очередь на паузе: "
+    "Расшифровка на паузе: "
       + (systemProblem(reason) ?? "служба остановила её из-за ошибки. Подробности — в подсказке")
   }
 }
@@ -83,7 +127,7 @@ public nonisolated func pauseReasonDetail(_ reason: String) -> String? {
 /// Название этапа или состояния задания. `frames` — режим кадров задания: от него зависит название этапа.
 public nonisolated func stateLabel(_ state: String, frames: String = "slides") -> String {
   switch state {
-  case JobState.queued: "В очереди"
+  case JobState.queued: "Ждёт расшифровки"
   case JobState.paused: "Задание на паузе"
   case JobState.failed: "Не получилось, попробую позже"
   case JobState.dead: "Не получилось"
@@ -174,22 +218,32 @@ public nonisolated func krispProblemText(code: String) -> String {
   return "Krisp: что-то не так. Подробности — в подсказке"
 }
 
-public nonisolated func youtubeStatusText(loggedIn: Bool?) -> String {
+public nonisolated func youtubeStatusText(loggedIn: Bool?, checked: Date? = nil, now: Date)
+  -> String
+{
   switch loggedIn {
-  case true: "YouTube: вход выполнен"
-  case false: "YouTube: нужен вход. Войдите в Chrome, профиль «YouTube»"
+  case true:
+    "YouTube: вход есть" + (checked.map { " (" + krispCheckedText($0, now: now) + ")" } ?? "")
+  case false: "YouTube: нужен вход"
   default: "YouTube: вход ещё не проверен"
   }
 }
 
 public nonisolated func youtubeStatusHelp(loggedIn: Bool?) -> String {
   switch loggedIn {
-  case true: "Ролики, которые требуют входа, скачиваются."
+  case true:
+    "Ролики, которые требуют входа, скачиваются. Профиль Chrome можно сменить в настройках."
   case false:
-    "Часть роликов YouTube отдаёт только вошедшим в аккаунт. Откройте youtube.com в профиле Chrome «YouTube» и войдите."
+    "Войдите в YouTube в выбранном профиле Chrome или выберите другой профиль в настройках."
   default:
-    "Часть роликов YouTube отдаёт только вошедшим в аккаунт. Служба проверит вход при первой такой ссылке."
+    "Часть роликов YouTube отдаёт только вошедшим в аккаунт. Нажмите «Проверить»."
   }
+}
+
+/// «Имя — почта» для списка профилей Chrome.
+public nonisolated func chromeProfileLabel(_ profile: ChromeProfile) -> String {
+  guard let mail = profile.userName, !mail.isEmpty else { return profile.name }
+  return profile.name + " — " + mail
 }
 
 /// «занято 5,3 из 10 ГБ (159 записей)»; без лимита — «занято 5,2 ГБ (157 записей)».
@@ -212,6 +266,11 @@ public nonisolated func krispSpaceErrorText(_ error: ServiceError?) -> String {
   case "NO_BRIDGE": "нет связи с Chrome"
   case "NOT_LOGGED_IN": "нужен вход в Krisp"
   case "UNSUPPORTED": "обновите службу"
+  case "APP_TIMEOUT": "Krisp долго не отвечает, попробую ещё раз"
+  case "APP_NOT_CONNECTED", "APP_NO_SOCKET": "служба не запущена"
+  case "APP_DISCONNECTED": "связь со службой оборвалась, попробую ещё раз"
+  case "APP_CONNECTION_FAILED": "не удаётся подключиться к службе"
+  case "APP_DECODE": "служба ответила неожиданно, обновите её"
   default: "что-то пошло не так"
   }
 }
@@ -224,7 +283,9 @@ nonisolated func alertTitle(_ title: String) -> String {
   case "Встречи отменённого задания остались в Krisp": "Записи отменённого задания остались в Krisp"
   case "Не убрал встречи старого задания из Krisp":
     "Не удалось убрать записи старого задания из Krisp"
-  case "Очередь на паузе: проба Krisp": "Очередь на паузе: Krisp не отвечает"
+  case "Очередь на паузе: проба Krisp": "Расшифровка на паузе: Krisp не отвечает"
+  case "Очередь на паузе": "Расшифровка на паузе"
+  case "Расшифровка на паузе: проба Krisp": "Расшифровка на паузе: Krisp не отвечает"
   case "Проба Krisp не прошла": "Проверка Krisp не прошла"
   case "Не получилось": "Задание не получилось"
   default: title
