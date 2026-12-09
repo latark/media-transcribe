@@ -281,9 +281,10 @@ struct StatusLines: View {
       StatusIcon(
         queue.youtube.loggedIn == true
           ? "person.crop.circle.badge.checkmark" : "person.crop.circle")
-      Text(youtubeStatusLine(queue.youtube))
+      Text(youtubeRowText(queue.youtube, checking: youtubeChecking))
+        .lineLimit(1)
       Spacer(minLength: 4)
-      if youtubeChecking {
+      if youtubeChecking || queue.youtube.busy != nil {
         ProgressView().controlSize(.mini)
       } else {
         Button(youtubeCheckButton, action: onYouTubeCheck)

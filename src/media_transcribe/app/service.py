@@ -40,6 +40,7 @@ from ..core.errors import MTError
 from ..core.states import FINAL, WORKING, State, next_state, transition
 from .paths import Paths
 from .ports import JSON, Attempt, Job, NewJob, Options, Ports, Store
+from .profile_wake import ProfileLaunchError
 
 S = State
 
@@ -209,9 +210,12 @@ class Service:
         self._space_task: asyncio.Task[None] | None = None
         self._space_redo = False
         self._yt_attempt = 0.0  # когда в последний раз ходили в мост за входом (удачно или нет)
+        self._yt_checking = False  # идёт `youtube_login`
+        self._yt_busy: str | None = None  # `queue.youtube.busy`: "checking" | "launching" | None
         self._loop: asyncio.AbstractEventLoop | None = None
         if ports.youtube is not None:
             ports.youtube.observe(self._youtube_seen)
+            ports.youtube.observe_launch(self._youtube_launching)
 
     # --- события ---
 
@@ -276,14 +280,17 @@ class Service:
         reasons = self._pause_reasons()
         active = self.store.active()
         krisp = self.store.queue_get("krisp")
-        youtube = self.store.queue_get(YOUTUBE_KEY)
+        cache = self.store.queue_get(YOUTUBE_KEY)
+        youtube: JSON = dict(cast(JSON, cache)) if isinstance(cache, dict) else {"logged_in": None, "reason": None}
+        if self._yt_busy is not None:
+            youtube["busy"] = self._yt_busy
         return {
             "paused": bool(reasons),
             "pause_reasons": sorted(reasons),
             "running": len(self._running),
             "queued": sum(1 for j in active if j.id not in self._running),
             "krisp": krisp if isinstance(krisp, dict) else {"ok": True, "last_probe": None},
-            "youtube": youtube if isinstance(youtube, dict) else {"logged_in": None, "reason": None},
+            "youtube": youtube,
             "out_dir": str(self.paths.out_root),
         }
 
@@ -642,22 +649,53 @@ class Service:
         if loop is not None and not loop.is_closed():
             loop.call_soon_threadsafe(self._youtube_store, logged_in, None if logged_in else retry.YOUTUBE_NO_LOGIN)
 
+    def _youtube_busy(self, busy: str | None) -> None:
+        """Ход проверки входа для меню (`queue.youtube.busy`) и `queue.updated`; только в потоке цикла."""
+        if busy != self._yt_busy:
+            self._yt_busy = busy
+            self._emit("queue.updated", self.queue_view())
+
+    def _youtube_launching(self, launching: bool) -> None:
+        """Служба открывает профиль youtube (`profile_wake`, поток проверки или шага): «Открываю профиль…» в меню."""
+        loop = self._loop
+        if loop is None or loop.is_closed():
+            return
+
+        def apply() -> None:
+            self._youtube_busy("launching" if launching else ("checking" if self._yt_checking else None))
+
+        loop.call_soon_threadsafe(apply)
+
     async def youtube_login(self) -> JSON:
         """Операция `youtube_login`: `youtube.login` моста сразу, кэш входа обновляется. Ответ
-        `{"logged_in": bool | null, "reason": str | null}`: сбой моста — `null` и понятная причина, не ошибка."""
+        `{"logged_in": bool | null, "reason": str | null}`: сбой моста — `null` и понятная причина, не ошибка.
+        Профиль youtube не запущен — адаптер сам открывает его (`profile_wake`); пока идёт проверка, в
+        `queue.youtube.busy` — "checking", пока открывается профиль — "launching"."""
         ops = self.ports.youtube
         if ops is None:
             raise MTError(E.UNSUPPORTED, "вход в YouTube: адаптер не подключён")
         self._loop = asyncio.get_running_loop()
+        self._yt_checking = True
+        self._youtube_busy("checking")
         try:
             res = await asyncio.to_thread(ops.login)
         except MTError as err:
             if err.code == E.UNSUPPORTED:
+                self._yt_checking = False
+                self._youtube_busy(None)
                 raise
-            state = self._youtube_store(None, retry.youtube_reason(err.code))
+            # своя причина запуска профиля (не открылся, недавно открывали) — как есть, остальное — по коду моста
+            reason = err.message if isinstance(err, ProfileLaunchError) else retry.youtube_reason(err.code)
+            logged_in: bool | None = None
+        except Exception:  # сбой адаптера — тоже итог в строке меню, а не молчание
+            reason = retry.youtube_reason(E.INTERNAL)
+            logged_in = None
         else:
             logged_in = res.get("logged_in") is True
-            state = self._youtube_store(logged_in, None if logged_in else retry.YOUTUBE_NO_LOGIN)
+            reason = None if logged_in else retry.YOUTUBE_NO_LOGIN
+        self._yt_checking = False
+        self._yt_busy = None  # `queue.updated` уйдёт из `_youtube_store`
+        state = self._youtube_store(logged_in, reason)
         return {"logged_in": state["logged_in"], "reason": state["reason"]}
 
     def _youtube_due(self) -> float:

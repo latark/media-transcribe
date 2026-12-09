@@ -19,6 +19,7 @@ from . import __version__
 from .adapters import fetchers, krisp_probe, krisp_steps, launchagent
 from .adapters.audio import FfmpegAudio
 from .adapters.bridge import Bridge
+from .adapters.chrome_profile import ChromeProfileLauncher
 from .adapters.frames import FfmpegFrames
 from .adapters.socket_client import Client, NotRunning
 from .adapters.socket_server import AlreadyRunning, serve
@@ -26,6 +27,7 @@ from .adapters.store import SQLiteStore
 from .adapters.youtube_cookies import YoutubeCookies
 from .app.paths import Paths
 from .app.ports import JSON, Ports
+from .app.profile_wake import ProfileWake
 from .app.service import Service
 from .core import errors as E
 from .core import jobkey
@@ -353,11 +355,12 @@ def format_probe(state: JSON) -> str:
 
 def real_ports(paths: Paths) -> Ports:
     """Настоящие адаптеры: yt-dlp, tg-read, файл (`fetchers.MediaFetcher`), ffmpeg (звук, кадры), Krisp (API и
-    мост), вход в YouTube (мост). Сборка ничего не запускает и в сеть не ходит; ключ Krisp берётся из Связки при
-    первом запросе к API."""
+    мост), вход в YouTube (мост; закрытый профиль youtube служба открывает сама). Сборка ничего не запускает и в
+    сеть не ходит; ключ Krisp берётся из Связки при первом запросе к API."""
     bridge = Bridge()  # один мост на Krisp и YouTube
     transcriber, cleaner, ops = krisp_steps.from_home(paths.home, bridge)
-    youtube = YoutubeCookies(bridge, paths.home / "cookies-tmp")  # временные cookies.txt — в папке службы, не в /tmp
+    # временные cookies.txt — в папке службы, не в /tmp; профиль youtube не запущен — служба откроет его без окна
+    youtube = YoutubeCookies(bridge, paths.home / "cookies-tmp", ProfileWake(ChromeProfileLauncher()))
     return Ports(
         fetcher=fetchers.MediaFetcher.default(paths.cache, youtube.file),
         audio=FfmpegAudio(),

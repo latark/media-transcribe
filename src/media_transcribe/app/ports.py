@@ -131,6 +131,18 @@ class YoutubeOps(Protocol):
         """Подписка на каждый ответ моста о входе (да/нет): из потока шага, при заходе yt-dlp с cookies и проверке."""
         ...
 
+    def observe_launch(self, listener: Callable[[bool], None]) -> None:
+        """Подписка на запуск профиля youtube (`app/profile_wake.py`): `True` — открываем, `False` — закончили."""
+        ...
+
+
+class ProfileLauncher(Protocol):
+    """Запуск профиля Chrome, к которому мост привязал модуль youtube, без окна (ADR 0006)."""
+
+    def launch(self) -> None:
+        """Запустить и сразу вернуться; не вышло — `profile_wake.ProfileLaunchError` с понятной причиной."""
+        ...
+
 
 @dataclass(frozen=True, slots=True)
 class Ports:

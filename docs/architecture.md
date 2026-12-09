@@ -261,6 +261,18 @@ Krisp не берёт длинные записи: 4 ч 06 мин отклоне
   при явном `youtube_login`. Сбой моста — `logged_in: null` и причина: `PROFILE_NOT_RUNNING` — «Откройте Chrome в
   профиле youtube»; `AMBIGUOUS_PROFILE`, `WRONG_PROFILE` — «Мост: модуль youtube не привязан к профилю»;
   `NO_BRIDGE` — «Chrome не запущен или мост не установлен».
+- Пока идёт проверка, `queue.youtube.busy` — `checking`, пока открывается профиль — `launching` (меню пишет
+  «YouTube: проверяю…», «YouTube: открываю профиль youtube…», затем итог со временем проверки).
+- **Профиль youtube служба открывает сама** (`app/profile_wake.py`, порт `ProfileLauncher`,
+  `adapters/chrome_profile.py`; ADR 0006, «Запуск профиля»). Мост ответил `PROFILE_NOT_RUNNING` на `youtube.login`
+  или `youtube.cookies` (проверка входа, плановая проверка, скачивание с cookies) — служба запускает
+  `open -g -na "Google Chrome" --args --profile-email=<почта> --no-startup-window`: профиль без окна, расширение
+  «Мост» регистрируется из service worker. Почта — привязка `bind.youtube` из конфига моста
+  (`BRIDGE_CONFIG` или `~/.config/browser-bridge/profiles.json`); папку Chrome служба не читает. Затем до 20 с
+  повторяет запрос раз в секунду, пока мост отвечает `PROFILE_NOT_RUNNING`. Chrome запускается не чаще раза в
+  10 минут; запуск не удался, профиль не появился или запуск был недавно — `ProfileLaunchError`
+  (`PROFILE_NOT_RUNNING` с понятной причиной в `reason`). Другие ошибки моста Chrome не запускают; Chrome закрыт
+  совсем — мост отвечает `NO_BRIDGE`, и служба его тоже не запускает.
 - Паузы: `--sleep-requests 1 --sleep-interval 5 --max-sleep-interval 10`, загрузки по одной.
 - «Субтитры сначала» (`adapters/subtitles.py`, класс `YtDlpSubtitles` — порт `Fetcher.subtitles`): один заход
   `--skip-download --write-subs [--write-auto-subs] --sub-langs "ru.*,en.*" --sub-format "vtt/json3"

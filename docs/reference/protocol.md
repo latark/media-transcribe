@@ -23,7 +23,7 @@
 | `speakers` | `{"job": id, "names"?: {"1": "Имя"}}` — ключ как в подписи `transcript.md` («2:1» у кусков); пустое имя — подпись по умолчанию; без `names` — только список | `{"speakers": {ключ: подпись}}` |
 | `krisp_space` | `{"fresh"?: bool}` | `{"used_bytes": int, "meetings": int, "limit_bytes"?: int, "checked": iso}` (п. 12). Из кэша службы: в Krisp она ходит не чаще раза в 30 мин и после пробы, корзины, выгрузки; `fresh: true` — замер сейчас (мост отвечает до ~10 с, клиенту — до 60 с). Кэша ещё нет — замер сам |
 | `krisp_probe` | `{"meeting"?: "<32 hex>"}` | `queue.krisp` после пробы (п. 13) |
-| `youtube_login` | `{}` | `{"logged_in": bool\|null, "reason": str\|null}` — `youtube.login` моста сразу, кэш `queue.youtube` обновляется. Сбой моста — не ошибка: `logged_in: null` и `reason` (`PROFILE_NOT_RUNNING` — «Откройте Chrome в профиле youtube»; `AMBIGUOUS_PROFILE`/`WRONG_PROFILE` — «Мост: модуль youtube не привязан к профилю»; `NO_BRIDGE` — «Chrome не запущен или мост не установлен»). Нет входа — `false` и «YouTube: нет входа — войдите в Chrome в профиле youtube». Адаптера нет — `UNSUPPORTED`. Операции `chrome_profiles` больше нет (`BAD_REQUEST`): профиль выбирает мост |
+| `youtube_login` | `{}` | `{"logged_in": bool\|null, "reason": str\|null}` — `youtube.login` моста сразу, кэш `queue.youtube` обновляется. Сбой моста — не ошибка: `logged_in: null` и `reason` (профиль youtube не запущен — служба сама открывает его без окна и ждёт до 20 с; не вышло — причина вроде «Профиль youtube открыт, но мост не увидел его за 20 с», «Не удалось открыть Chrome в профиле youtube: …», «Профиль youtube не открылся, следующая попытка через N мин»; без адаптера запуска `PROFILE_NOT_RUNNING` — «Откройте Chrome в профиле youtube»; `AMBIGUOUS_PROFILE`/`WRONG_PROFILE` — «Мост: модуль youtube не привязан к профилю»; `NO_BRIDGE` — «Chrome не запущен или мост не установлен»). Нет входа — `false` и «YouTube: нет входа — войдите в Chrome в профиле youtube». Адаптера нет — `UNSUPPORTED`. Операции `chrome_profiles` больше нет (`BAD_REQUEST`): профиль выбирает мост |
 | `settings_get` | `{}` | `{"extra_hosts": [str], "krisp_limit_bytes": int (действующий), "krisp_limit_default_bytes": int}` |
 | `settings_set` | `{"key", "value"}` — ключи белого списка: `extra_hosts` (список доменов вида `example.org`: нижний регистр, повторы и пустое убираются; не домен — `BAD_REQUEST`; `null` или `[]` — убрать), `krisp_limit_bytes` (целое больше нуля; `null` — умолчание, тариф Core 10 ГБ; смена уходит в `queue.updated`) | `{}` |
 | `subscribe` | `{}` | `{}` — дальше идут события |
@@ -47,7 +47,8 @@ Job   = {"id": int, "key": "youtube:abc", "title": str, "url": str|null, "source
          "duration": float|null (секунды, у `done` — из `audio.json`/`meta.json`; иначе null)}
 Queue = {"paused": bool, "pause_reasons": [str], "running": int, "queued": int,
          "krisp": {"ok": bool, "last_probe": ISO|null, "meeting"?: "<32 hex>", "error"?: {"code","message"}, "space"?: {…},
-                   "space_error"?: {"code","message"}, "skipped"?: str}, "youtube": {"logged_in": bool|null, "reason"?: str|null, "checked"?: iso}, "out_dir": str}
+                   "space_error"?: {"code","message"}, "skipped"?: str}, "youtube": {"logged_in": bool|null, "reason"?: str|null, "checked"?: iso,
+                   "busy"?: "checking"|"launching"}, "out_dir": str}
 ```
 
 `lang` в `add` — язык речи для Krisp: двухбуквенный код ISO 639-1 (`en`, `en-US` обрежется до `en`) или `auto`;
@@ -117,7 +118,9 @@ sha256 файла). `url` — нормализованная ссылка, у ф
    клиент считает `warning`; неизвестные события клиент пропускает.
 10. **`youtube.logged_in`** — кэш входа (ADR 0006): `true` — вход есть, `false` — нет (`reason` — «YouTube: нет входа — …»),
     `null` — не проверен или мост не ответил (`reason` — что делать). Служба обновляет его не чаще раза в 30 минут,
-    после отказа «нет входа», после захода yt-dlp с cookies и по `youtube_login`. `krisp_space`
+    после отказа «нет входа», после захода yt-dlp с cookies и по `youtube_login`. `busy` есть только на время
+    работы: `checking` — идёт `youtube_login`, `launching` — служба открывает профиль youtube (и при скачивании).
+    `krisp_space`
     приложение запрашивает после `status` и при каждом изменении `krisp.last_probe`.
 11. **Даты** (`created`, `updated`, `last_probe`) — ISO 8601, доли секунды допустимы.
 12. **`krisp_space`.** `used_bytes` — сумма `storage_size` всех встреч аккаунта, `meetings` — их число,

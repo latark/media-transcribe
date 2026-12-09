@@ -123,6 +123,13 @@ YOUTUBE_REASONS: dict[str, str] = {
 }
 
 
+# Служба сама открывает профиль youtube (app/profile_wake.py); не вышло — причина для меню.
+YOUTUBE_LAUNCH_THROTTLED = "Профиль youtube не открылся, следующая попытка через {minutes} мин"
+YOUTUBE_LAUNCH_NOT_SEEN = "Профиль youtube открыт, но мост не увидел его за {seconds} с"
+YOUTUBE_LAUNCH_FAILED = "Не удалось открыть Chrome в профиле youtube: {why}"
+YOUTUBE_LAUNCH_NO_EMAIL = "Мост: youtube привязан не к почте — нужна привязка bridge bind youtube <почта>"
+
+
 def youtube_reason(code: str) -> str:
     """Понятная причина, почему вход в YouTube не проверен (приложение показывает её в меню)."""
     return YOUTUBE_REASONS.get(code, "Не удалось проверить вход: ошибка моста")

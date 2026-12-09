@@ -9,6 +9,9 @@ youtube; профиль служба не выбирает.
 `STALE_AFTER`) подбираются при следующем вызове. Мост ответил `logged_in: false` или прислал пустой список —
 `MTError(NOT_LOGGED_IN)` с текстом для уведомления; остальные ошибки моста идут со своими кодами.
 
+Профиль youtube не запущен (`PROFILE_NOT_RUNNING`) — с `wake` (`app/profile_wake.py`) служба сама открывает его без
+окна и повторяет запрос: и при проверке входа, и при скачивании с cookies. Без `wake` ошибка идёт как есть.
+
 `login()` — операция `youtube_login` службы (кэш она обновляет сама). Подписчики (`observe`) получают ответ моста о
 входе (да/нет) при каждом `file()`: так кэш входа в службе обновляется после захода с cookies и после отказа.
 Значения cookies не логируются никогда.
@@ -24,6 +27,7 @@ from pathlib import Path
 from typing import cast
 
 from ..app.ports import JSON
+from ..app.profile_wake import ProfileWake
 from ..core import errors as E
 from ..core import retry
 from ..core.errors import MTError
@@ -37,10 +41,18 @@ PREFIX = "yt-cookies-"
 class YoutubeCookies:
     """Порт `YoutubeOps` и источник файла cookies для yt-dlp."""
 
-    def __init__(self, bridge: Bridge, tmp_dir: Path) -> None:
+    def __init__(self, bridge: Bridge, tmp_dir: Path, wake: ProfileWake | None = None) -> None:
         self._bridge = bridge
         self._dir = tmp_dir
+        self._wake = wake
         self._listeners: list[Callable[[bool], None]] = []
+
+    def observe_launch(self, listener: Callable[[bool], None]) -> None:
+        if self._wake is not None:
+            self._wake.observe(listener)
+
+    def _ask[T](self, fn: Callable[[], T]) -> T:
+        return fn() if self._wake is None else self._wake.call(fn)
 
     def observe(self, listener: Callable[[bool], None]) -> None:
         self._listeners.append(listener)
@@ -51,7 +63,7 @@ class YoutubeCookies:
 
     def login(self) -> JSON:
         """`youtube.login` моста: `{logged_in, count}`. Ошибки моста — `MTError` с их кодами."""
-        return self._bridge.youtube_login()
+        return self._ask(self._bridge.youtube_login)
 
     def _sweep(self) -> None:
         cutoff = time.time() - STALE_AFTER
@@ -63,7 +75,7 @@ class YoutubeCookies:
     @contextmanager
     def file(self) -> Generator[Path]:
         """Путь к `cookies.txt` на время захода yt-dlp; после — файл удалён."""
-        res = self._bridge.youtube_cookies()
+        res = self._ask(self._bridge.youtube_cookies)
         cookies = cast(list[object], res["cookies"])
         if res["logged_in"] is not True or not cookies:
             self._seen(False)
