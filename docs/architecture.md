@@ -20,7 +20,7 @@
 | 0003 | Мост (browser-bridge в Chrome) вместо CDP-демона и заявок `browser.json`. |
 | 0004 | Очередь — SQLite (WAL), пишет только служба. CLI и приложение — через сокет. |
 | 0005 | Уведомления Mac шлёт приложение, а не служба. |
-| 0006 | Cookies YouTube — из отдельного профиля Chrome `YouTube` (аккаунт только для скачивания). |
+| 0006 | Cookies YouTube — через мост (`youtube.cookies`) во временный `cookies.txt`; чтение папки Chrome отклонено (macOS блокирует службу). |
 | 0007 | Репозиторий публичный на время разработки; в нём только синтетика. Пересмотр — при первой рабочей версии. |
 
 ## Слои
@@ -48,7 +48,7 @@ app/          SwiftPM-пакет MediaTranscribeBar (строка меню).
 
 | Порт | Адаптер |
 |---|---|
-| `fetcher` | `fetchers.MediaFetcher`: путь — `LocalMedia` (ffprobe-проверка, жёсткая ссылка или копия); `t.me` — `TelegramMedia` (tg-read через `proc.run` — слышит паузу и отмену — качает пост ещё на шаге сведений в `<MT_HOME>/cache/telegram/`; готовый кэш повтор берёт без новой загрузки); прочие ссылки — `YtDlpMedia` (`-J`, mp4 до 1080p, cookies `YouTube` только у YouTube и только после отказа гостю). Субтитры — `subtitles.YtDlpSubtitles`, только у ссылок yt-dlp; у файла и Telegram — нет. |
+| `fetcher` | `fetchers.MediaFetcher`: путь — `LocalMedia` (ffprobe-проверка, жёсткая ссылка или копия); `t.me` — `TelegramMedia` (tg-read через `proc.run` — слышит паузу и отмену — качает пост ещё на шаге сведений в `<MT_HOME>/cache/telegram/`; готовый кэш повтор берёт без новой загрузки); прочие ссылки — `YtDlpMedia` (`-J`, mp4 до 1080p, cookies из моста (`--cookies <временный файл>`) только у YouTube и только после отказа гостю). Субтитры — `subtitles.YtDlpSubtitles`, только у ссылок yt-dlp; у файла и Telegram — нет. |
 | `audio` | `audio.FfmpegAudio`: звук с параметрами `make_audio` (`ffmpeg.AUDIO_ARGS`), но отмена останавливает ffmpeg; тишина (`silencedetect`) и куски для Krisp без перекодирования (раздел «Krisp: куски»). Куски `make_audio` для expert-corpus — другой путь, не меняется. |
 | `frames` | `frames.FfmpegFrames` |
 | `transcriber`, `cleaner`, `krisp` | `krisp_steps.from_home(paths.home)` |
@@ -244,12 +244,21 @@ Krisp не берёт длинные записи: 4 ч 06 мин отклоне
 
 - yt-dlp ставится в окружение проекта (`yt-dlp[default]`), служба раз в сутки обновляет до nightly.
 - Публичные ролики — гостем. Cookies — только если гость получил «Sign in to confirm» или ролик закрытый:
-  `--cookies-from-browser "chrome:<профиль>"` (профиль — настройка `youtube_chrome_profile`, по умолчанию «YouTube»).
+  `--cookies <файл>`, где файл — Netscape `cookies.txt` из операции моста `youtube.cookies` (ADR 0006).
   **Службе папка Chrome закрыта:** под launchd macOS блокирует чтение `~/Library/Application Support/Google/Chrome`
-  и показывает владельцу «python3.14 заблокирован». Поэтому служба сама Chrome не читает ни при старте, ни в цикле
-  `_prober`: операции `youtube_login` и `chrome_profiles` отвечают `UNSUPPORTED` («проверка входа будет через
-  расширение моста»), модуль `adapters/chrome_profiles.py` службой не вызывается. Вход и cookies YouTube придут через
-  расширение моста — это отдельная работа. До неё повтор yt-dlp с cookies после отказа гостю читает Chrome сам.
+  и показывает владельцу «python3.14 заблокирован», поэтому `--cookies-from-browser` не используется, а служба
+  Chrome не читает ни при старте, ни в цикле. Профиль выбирает мост: `chrome.sock` сам направляет запрос в профиль,
+  к которому привязан модуль `youtube` (настройки профиля у службы нет).
+- Файл cookies (`adapters/youtube_cookies.py`, `core/netscape.py`): временный файл в `<MT_HOME>/cookies-tmp` (не
+  `/tmp`), права 0600 с создания — до записи значений, удаляется в `finally` после захода yt-dlp, и при ошибке тоже;
+  домен с точкой — «поддомены» `TRUE`, `expirationDate: null` — срок 0, httpOnly — приставка `#HttpOnly_`. Значения
+  cookies в журнал, ошибки и командную строку не попадают. Мост зовётся только когда гостю нужен вход.
+- Вход (`youtube_login`, порт `YoutubeOps`): `youtube.login` моста → `{"logged_in": bool|null, "reason": str|null}`.
+  `queue.youtube` — кэш `{logged_in, reason, checked}`: служба спрашивает мост не чаще раза в 30 минут (`_prober`),
+  а также обновляет кэш ответом `youtube.cookies` при заходе с cookies (вход есть — `true`, нет — `false`) и сразу
+  при явном `youtube_login`. Сбой моста — `logged_in: null` и причина: `PROFILE_NOT_RUNNING` — «Откройте Chrome в
+  профиле youtube»; `AMBIGUOUS_PROFILE`, `WRONG_PROFILE` — «Мост: модуль youtube не привязан к профилю»;
+  `NO_BRIDGE` — «Chrome не запущен или мост не установлен».
 - Паузы: `--sleep-requests 1 --sleep-interval 5 --max-sleep-interval 10`, загрузки по одной.
 - «Субтитры сначала» (`adapters/subtitles.py`, класс `YtDlpSubtitles` — порт `Fetcher.subtitles`): один заход
   `--skip-download --write-subs [--write-auto-subs] --sub-langs "ru.*,en.*" --sub-format "vtt/json3"
@@ -261,9 +270,10 @@ Krisp не берёт длинные записи: 4 ч 06 мин отклоне
   Файл не скачался при том, что дорожка в списке, — как «субтитров нет» (дальше Krisp).
 - Вход (`fetch_with_login_fallback`): сначала гостем; только отказ с «Sign in to confirm», «Private video»,
   «members-only», «Join this channel» (при ненулевом коде выхода) — один повторный заход с
-  `--cookies-from-browser "chrome:YouTube"`. Cookies всё равно не помогли или профиль не открылся —
-  `NOT_LOGGED_IN` (пауза очереди); закрытый ролик при входе — `UNAVAILABLE`; 429, 5xx, обрыв — `NETWORK`.
-  Браузер не открывается, CDP и мост не используются.
+  `--cookies <файл>` (файл — из моста). Мост ответил «нет входа» (`logged_in: false` или пусто) или cookies всё
+  равно не помогли — `NOT_LOGGED_IN` («YouTube: нет входа — войдите в Chrome в профиле youtube», пауза очереди);
+  прочие ошибки моста — со своими кодами; закрытый ролик при входе — `UNAVAILABLE`; 429, 5xx, обрыв — `NETWORK`.
+  Браузер не открывается, CDP не используется.
 
 ## Кадры
 

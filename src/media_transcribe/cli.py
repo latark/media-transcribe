@@ -18,10 +18,12 @@ from typing import cast
 from . import __version__
 from .adapters import fetchers, krisp_probe, krisp_steps, launchagent
 from .adapters.audio import FfmpegAudio
+from .adapters.bridge import Bridge
 from .adapters.frames import FfmpegFrames
 from .adapters.socket_client import Client, NotRunning
 from .adapters.socket_server import AlreadyRunning, serve
 from .adapters.store import SQLiteStore
+from .adapters.youtube_cookies import YoutubeCookies
 from .app.paths import Paths
 from .app.ports import JSON, Ports
 from .app.service import Service
@@ -96,9 +98,9 @@ def build_parser() -> argparse.ArgumentParser:
         "settings",
         help="настройки службы: без аргументов — показать; ключ значение — изменить",
         description="Ключи: extra_hosts (домены через запятую, например example.org,example.com; пусто — убрать), "
-        "krisp_limit_bytes (байт; 0 или пусто — вернуть умолчание), youtube_chrome_profile (папка профиля Chrome).",
+        "krisp_limit_bytes (байт; 0 или пусто — вернуть умолчание).",
     )
-    st_cmd.add_argument("key", nargs="?", help="extra_hosts | krisp_limit_bytes | youtube_chrome_profile")
+    st_cmd.add_argument("key", nargs="?", help="extra_hosts | krisp_limit_bytes")
     st_cmd.add_argument("value", nargs="?", help="новое значение; пустая строка — вернуть умолчание")
 
     sub.add_parser("serve", help="служба (её запускает launchd)")
@@ -228,7 +230,6 @@ def format_settings(res: JSON) -> str:
     return "\n".join([
         f"extra_hosts\t{', '.join(hosts) if hosts else '— (только известные площадки)'}",
         f"krisp_limit_bytes\t{limit}{' (по умолчанию)' if default else ''}",
-        f"youtube_chrome_profile\t{res.get('youtube_chrome_profile') or '— (профиль «YouTube»)'}",
     ])  # fmt: skip
 
 
@@ -346,15 +347,19 @@ def format_probe(state: JSON) -> str:
 
 def real_ports(paths: Paths) -> Ports:
     """Настоящие адаптеры: yt-dlp, tg-read, файл (`fetchers.MediaFetcher`), ffmpeg (звук, кадры), Krisp (API и
-    мост). Сборка ничего не запускает и в сеть не ходит; ключ Krisp берётся из Связки при первом запросе к API."""
-    transcriber, cleaner, ops = krisp_steps.from_home(paths.home)
+    мост), вход в YouTube (мост). Сборка ничего не запускает и в сеть не ходит; ключ Krisp берётся из Связки при
+    первом запросе к API."""
+    bridge = Bridge()  # один мост на Krisp и YouTube
+    transcriber, cleaner, ops = krisp_steps.from_home(paths.home, bridge)
+    youtube = YoutubeCookies(bridge, paths.home / "cookies-tmp")  # временные cookies.txt — в папке службы, не в /tmp
     return Ports(
-        fetcher=fetchers.MediaFetcher.default(paths.cache),
+        fetcher=fetchers.MediaFetcher.default(paths.cache, youtube.file),
         audio=FfmpegAudio(),
         frames=FfmpegFrames(),
         transcriber=transcriber,
         cleaner=cleaner,
         krisp=ops,
+        youtube=youtube,
     )
 
 

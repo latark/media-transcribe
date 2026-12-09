@@ -232,11 +232,21 @@ public nonisolated func krispProblemText(code: String) -> String {
   return "Krisp: что-то не так. Подробности — в подсказке"
 }
 
-/// Вход в YouTube служба не проверяет: папка Chrome ей закрыта, проверка будет через расширение моста.
-public nonisolated let youtubeStatusText = "YouTube: вход не проверяется"
+/// Строка про вход в YouTube: служба проверяет его через мост (профиль `youtube` в Chrome).
+public nonisolated func youtubeStatusLine(_ status: YouTubeStatus) -> String {
+  switch status.loggedIn {
+  case true: return "YouTube: вход есть"
+  case false: return "YouTube: нет входа — войдите в Chrome в профиле youtube"
+  default:
+    if let reason = status.reason, !reason.isEmpty { return "YouTube: " + reason }
+    return "YouTube: вход не проверен"
+  }
+}
+
+public nonisolated let youtubeCheckButton = "Проверить вход"
 
 public nonisolated let youtubeStatusHelp =
-  "Часть роликов YouTube отдаёт только вошедшим в аккаунт. Проверка входа появится позже."
+  "Часть роликов YouTube отдаёт только вошедшим в аккаунт. Вход проверяется через расширение «Мост» в профиле youtube."
 
 /// Строка про место: «занято 5,2 из 10 ГБ (157 записей), проверено 12 мин назад».
 public nonisolated func krispSpaceLine(_ space: KrispSpace, now: Date) -> String {

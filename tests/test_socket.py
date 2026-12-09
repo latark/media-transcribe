@@ -17,6 +17,7 @@ from media_transcribe import __version__
 from media_transcribe.adapters.socket_server import AlreadyRunning, Server
 from media_transcribe.adapters.store import SQLiteStore
 from media_transcribe.app.paths import SOCKET_PATH_MAX, Paths
+from media_transcribe.app.ports import Ports
 from media_transcribe.app.service import Service
 
 URL = "https://www.youtube.com/watch?v=AbCdEfGhI_-"
@@ -58,12 +59,12 @@ class Conn:
 
 @asynccontextmanager
 async def running(
-    root: Path, *, workers: bool = False, fakes: Fakes | None = None
+    root: Path, *, workers: bool = False, fakes: Fakes | None = None, ports: Ports | None = None
 ) -> AsyncGenerator[tuple[Paths, Service]]:
     paths = Paths(home=root / "home", out_root=root / "out")
     paths.ensure_home()
     store = SQLiteStore(paths.db)
-    service = Service(store, (fakes or Fakes()).ports, paths)
+    service = Service(store, ports or (fakes or Fakes()).ports, paths)
     server = Server(service, paths)
     await server.start()
     stop = asyncio.Event()

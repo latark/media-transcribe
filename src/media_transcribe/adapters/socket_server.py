@@ -314,10 +314,6 @@ async def _youtube_login(c: _Conn, a: JSON) -> JSON:
     return await c.service.youtube_login()
 
 
-async def _chrome_profiles(c: _Conn, a: JSON) -> JSON:
-    return c.service.chrome_profiles()
-
-
 async def _settings_set(c: _Conn, a: JSON) -> JSON:
     key = _opt_str(a, "key")
     if key is None:
@@ -348,7 +344,6 @@ _HANDLERS: dict[str, Handler] = {
     "krisp_space": _krisp_space,
     "krisp_probe": _krisp_probe,
     "youtube_login": _youtube_login,
-    "chrome_profiles": _chrome_profiles,
     "settings_set": _settings_set,
     "settings_get": _settings_get,
 }

@@ -3,7 +3,9 @@
 Внешних программ нет: yt-dlp — подмена запуска, ffprobe — подмена проверки, tg-read — подмена загрузки.
 """
 
+import contextlib
 import subprocess
+from collections.abc import Generator
 from pathlib import Path
 from typing import Any
 
@@ -19,7 +21,7 @@ from media_transcribe.core.errors import MediaError, MTError
 YT = "https://www.youtube.com/watch?v=AbCdEfGhI_-"
 RUTUBE = "https://rutube.ru/video/0123456789abcdef0123456789abcdef/"
 TG = "https://t.me/somechannel/42"
-BOT = "ERROR: [youtube] x: Sign in to confirm you’re not a bot. Use --cookies-from-browser"
+BOT = "ERROR: [youtube] x: Sign in to confirm you’re not a bot. Use --cookies"
 
 
 @pytest.mark.parametrize(
@@ -154,7 +156,7 @@ def test_ytdlp_probe_reads_info() -> None:
     p = fx.YtDlpMedia(run, checked).probe(YT, QuietCtx())
     assert p == Probe("Ролик", 61.5, False)
     assert run.cmds[0][-2:] == ["--", YT] and "-J" in run.cmds[0]
-    assert "--cookies-from-browser" not in run.cmds[0]
+    assert not any(a.startswith("--cookies") for a in run.cmds[0])
 
 
 def test_ytdlp_probe_passes_language_as_is() -> None:
@@ -164,17 +166,101 @@ def test_ytdlp_probe_passes_language_as_is() -> None:
         assert fx.YtDlpMedia(run, checked).probe(YT, QuietCtx()).language == want
 
 
-def test_ytdlp_youtube_login_retry_with_cookies() -> None:
+class Cookies:
+    """Подмена источника cookies: путь к настоящему файлу на время захода, счётчик обращений."""
+
+    def __init__(self, tmp: Path, exc: Exception | None = None) -> None:
+        self.tmp = tmp
+        self.exc = exc
+        self.asked = 0
+        self.path: Path | None = None
+
+    def __call__(self) -> contextlib.AbstractContextManager[Path]:
+        self.asked += 1
+        if self.exc is not None:
+            raise self.exc
+        self.path = self.tmp / "c.txt"
+        self.path.write_text("# Netscape HTTP Cookie File\n", encoding="utf-8")
+        return self._cm()
+
+    @contextlib.contextmanager
+    def _cm(self) -> Generator[Path]:
+        assert self.path is not None
+        try:
+            yield self.path
+        finally:
+            self.path.unlink(missing_ok=True)
+
+
+def test_ytdlp_youtube_login_retry_with_cookies(tmp_path: Path) -> None:
     run = Run(fail(BOT), ok('{"title": "Т"}'))
-    assert fx.YtDlpMedia(run, checked).probe(YT, QuietCtx()).title == "Т"
-    assert "--cookies-from-browser" not in run.cmds[0]
-    assert run.cmds[1][run.cmds[1].index("--cookies-from-browser") + 1] == "chrome:YouTube"
+    cookies = Cookies(tmp_path)
+    assert fx.YtDlpMedia(run, checked, cookies).probe(YT, QuietCtx()).title == "Т"
+    assert not any(a.startswith("--cookies") for a in run.cmds[0])  # гость — без cookies и без моста
+    assert cookies.asked == 1
+    assert cookies.path is not None
+    assert run.cmds[1][run.cmds[1].index("--cookies") + 1] == str(cookies.path)
+    assert "--cookies-from-browser" not in run.cmds[1]
+    assert not cookies.path.exists()  # файл убран после захода
+
+
+def test_ytdlp_commands_use_cookies_file(tmp_path: Path) -> None:
+    c = tmp_path / "c.txt"
+    assert fx.fetch_command(YT, tmp_path, c)[-4:-1] == ["--cookies", str(c), "--"]
+    assert fx.probe_command(YT, c)[-4:-1] == ["--cookies", str(c), "--"]
+    assert not any(a.startswith("--cookies") for a in fx.fetch_command(YT, tmp_path, None))
+    assert not any(a.startswith("--cookies") for a in fx.probe_command(YT, None))
+
+
+def test_ytdlp_fetch_login_retry_with_cookies(tmp_path: Path) -> None:
+    run = Run(fail(BOT), ok())
+    (tmp_path / "x").mkdir()
+    cookies = Cookies(tmp_path / "x")
+    dest = tmp_path / "dl"
+    dest.mkdir()
+    assert fx.YtDlpMedia(run, checked, cookies).fetch(YT, dest, QuietCtx()).name == "media.mp4"
+    assert "--cookies" not in run.cmds[0] and "--cookies" in run.cmds[1]
+    assert cookies.asked == 1
+
+
+def test_ytdlp_not_logged_in_stops_before_second_run(tmp_path: Path) -> None:
+    """Мост: нет входа — NOT_LOGGED_IN с текстом для уведомления; yt-dlp второй раз не запускается."""
+    run = Run(fail(BOT))
+    cookies = Cookies(tmp_path, MTError(E.NOT_LOGGED_IN, "YouTube: нет входа — войдите в Chrome в профиле youtube"))
+    with pytest.raises(MTError) as e:
+        fx.YtDlpMedia(run, checked, cookies).probe(YT, QuietCtx())
+    assert e.value.code == E.NOT_LOGGED_IN and "профиле youtube" in e.value.message
+    assert len(run.cmds) == 1
+
+
+def test_ytdlp_bridge_error_keeps_its_code(tmp_path: Path) -> None:
+    run = Run(fail(BOT))
+    cookies = Cookies(tmp_path, MTError(E.PROFILE_NOT_RUNNING, "мост: профиль не запущен"))
+    with pytest.raises(MTError) as e:
+        fx.YtDlpMedia(run, checked, cookies).probe(YT, QuietCtx())
+    assert e.value.code == E.PROFILE_NOT_RUNNING
+
+
+def test_ytdlp_guest_success_never_asks_cookies(tmp_path: Path) -> None:
+    run = Run(ok('{"title": "Т"}'))
+    cookies = Cookies(tmp_path)
+    fx.YtDlpMedia(run, checked, cookies).probe(YT, QuietCtx())
+    assert cookies.asked == 0
+
+
+def test_ytdlp_without_cookie_source_stays_guest() -> None:
+    run = Run(fail(BOT))
+    with pytest.raises(MTError) as e:
+        fx.YtDlpMedia(run, checked).probe(YT, QuietCtx())
+    assert e.value.code == E.INTERNAL and len(run.cmds) == 1
 
 
 def test_ytdlp_cookies_only_for_youtube() -> None:
     run = Run(fail(BOT))
+    cookies = Cookies(Path("/nonexistent"))
     with pytest.raises(MTError):
-        fx.YtDlpMedia(run, checked).probe(RUTUBE, QuietCtx())
+        fx.YtDlpMedia(run, checked, cookies).probe(RUTUBE, QuietCtx())
+    assert cookies.asked == 0
     assert len(run.cmds) == 1  # профиль YouTube для чужой площадки не открываем
 
 
@@ -192,10 +278,11 @@ def test_ytdlp_errors_have_codes(stderr: str, code: str) -> None:
     assert e.value.code == code
 
 
-def test_ytdlp_cookies_did_not_help_is_not_logged_in() -> None:
+def test_ytdlp_cookies_did_not_help_is_not_logged_in(tmp_path: Path) -> None:
     with pytest.raises(MTError) as e:
-        fx.YtDlpMedia(Run(fail(BOT), fail(BOT)), checked).probe(YT, QuietCtx())
+        fx.YtDlpMedia(Run(fail(BOT), fail(BOT)), checked, Cookies(tmp_path)).probe(YT, QuietCtx())
     assert e.value.code == E.NOT_LOGGED_IN
+    assert "профиле youtube" in e.value.message
 
 
 def test_ytdlp_timeout_is_network() -> None:

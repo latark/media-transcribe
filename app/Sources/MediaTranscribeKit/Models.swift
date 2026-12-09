@@ -112,20 +112,21 @@ public nonisolated struct KrispStatus: Codable, Sendable, Equatable {
 }
 
 public nonisolated struct YouTubeStatus: Codable, Sendable, Equatable {
-  /// `nil` — ещё не проверяли.
+  /// `nil` — вход не проверен (не проверяли или мост не ответил; тогда есть `reason`).
   public var loggedIn: Bool?
-  /// Папка профиля Chrome, который проверяли, и когда (ISO 8601).
-  public var profile: String?
+  /// Понятная причина, если вход проверить не удалось или его нет (текст для меню).
+  public var reason: String?
+  /// Когда проверяли (ISO 8601).
   public var checked: String?
 
   enum CodingKeys: String, CodingKey {
-    case profile, checked
+    case reason, checked
     case loggedIn = "logged_in"
   }
 
-  public init(loggedIn: Bool? = nil, profile: String? = nil, checked: String? = nil) {
+  public init(loggedIn: Bool? = nil, reason: String? = nil, checked: String? = nil) {
     self.loggedIn = loggedIn
-    self.profile = profile
+    self.reason = reason
     self.checked = checked
   }
 }
