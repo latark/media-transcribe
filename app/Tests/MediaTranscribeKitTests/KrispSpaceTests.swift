@@ -17,6 +17,17 @@ struct KrispSpaceTests {
     #expect(krispSpaceText(two) == "занято 2 из 10 ГБ (22 записи)")
   }
 
+  @Test func lineShowsAgeOfCachedValue() {
+    let now = Date(timeIntervalSince1970: 1_800_000_000)
+    let checked = ISO8601DateFormatter().string(from: now.addingTimeInterval(-12 * 60))
+    let s = KrispSpace(
+      usedBytes: 5_170_000_000, limitBytes: 10_000_000_000, meetings: 157, checked: checked)
+    #expect(
+      krispSpaceLine(s, now: now) == "занято 5,2 из 10 ГБ (157 записей), проверено 12 мин назад")
+    let old = KrispSpace(usedBytes: 5_170_000_000, limitBytes: 10_000_000_000, meetings: 157)
+    #expect(krispSpaceLine(old, now: now) == "занято 5,2 из 10 ГБ (157 записей)")
+  }
+
   @Test func textWithoutLimit() {
     let s = KrispSpace(usedBytes: 5_170_000_000, meetings: 3)
     #expect(krispSpaceText(s) == "занято 5,2 ГБ (3 записи)")
@@ -40,8 +51,8 @@ struct KrispSpaceTests {
   @Test func refreshThrottle() {
     let t0 = Date(timeIntervalSince1970: 1000)
     #expect(krispSpaceRefreshDue(last: nil, failed: false, now: t0))
-    #expect(!krispSpaceRefreshDue(last: t0, failed: false, now: t0.addingTimeInterval(299)))
-    #expect(krispSpaceRefreshDue(last: t0, failed: false, now: t0.addingTimeInterval(300)))
+    #expect(!krispSpaceRefreshDue(last: t0, failed: false, now: t0.addingTimeInterval(59)))
+    #expect(krispSpaceRefreshDue(last: t0, failed: false, now: t0.addingTimeInterval(60)))
     #expect(!krispSpaceRefreshDue(last: t0, failed: true, now: t0.addingTimeInterval(59)))
     #expect(krispSpaceRefreshDue(last: t0, failed: true, now: t0.addingTimeInterval(60)))
   }

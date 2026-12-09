@@ -303,7 +303,7 @@ async def _speakers(c: _Conn, a: JSON) -> JSON:
 
 
 async def _krisp_space(c: _Conn, a: JSON) -> JSON:
-    return await c.service.krisp_space()
+    return await c.service.krisp_space(_opt_bool(a, "fresh"))
 
 
 async def _krisp_probe(c: _Conn, a: JSON) -> JSON:

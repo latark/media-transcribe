@@ -207,7 +207,10 @@ queued → probing → subtitles → fetching → audio → frames → uploading
   долгая), служба нужна для настройки и пробы.
 - Место: сумма `storage_size` встреч (мост `krisp.list` — в мосте его ещё нет; официальный `/meetings` размера не
   отдаёт) → op `krisp_space`; лимит — настройка `krisp_limit_bytes` (по умолчанию 10 ГБ); меньше 15 % свободно —
-  предупреждение после пробы.
+  предупреждение после пробы. Мост открывает в Chrome владельца видимое окно и отвечает около 10 с, поэтому место
+  лежит в кэше `queue.krisp_space` (с полем `checked`): служба ходит в Krisp не чаще раза в 30 минут (цикл
+  `_prober`) и вне очереди — после пробы, после корзины и после выгрузки встречи. Операция `krisp_space` отдаёт кэш,
+  `{"fresh": true}` обновляет принудительно; консоль (`krisp space`) обновляет всегда. Ошибка замера кэш не стирает.
 - `transcript.md` пишется на шаге `verifying` (`core/transcript.py`) и заново после переименования спикеров.
 - Браузер ручного пути (`adapters/sites.py`, `tools/krisp_*.py`) и порт демона CDP — из
   `~/.config/cdp-daemon/default.json`, по умолчанию Chrome на 9334 (Comet выведен 04.12.2026).
@@ -377,7 +380,7 @@ stderr) — `~/Library/Logs/media-transcribe/service.log`, папку созда
 media-transcribe add <ссылка|файл> [--frames slides|screen|interval|describe|none] [--every N]
                      [--subs manual|auto|off] [--title T] [--out DIR] [--now] [--lang xx|auto]
 media-transcribe status [--json] | pause [id] | resume [id] | cancel <id> | retry <id>
-media-transcribe krisp space                          # место в Krisp (мост krisp.list)
+media-transcribe krisp space                          # место в Krisp, всегда свежее (мост krisp.list)
 media-transcribe krisp probe [--set <id встречи> | --create]
                      # проба моста сейчас; --set — задать тестовую встречу, --create — создать её (раздел «Krisp»)
 media-transcribe speakers <id> [КЛЮЧ=ИМЯ …]           # спикеры задания; с парами — переименовать

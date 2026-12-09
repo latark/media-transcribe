@@ -237,10 +237,11 @@ struct StatusLines: View {
   @ViewBuilder private var spaceRow: some View {
     if let space {
       VStack(alignment: .leading, spacing: 3) {
-        Label(
-          "Место в Krisp: " + krispSpaceText(space),
-          systemImage: space.isLow ? "exclamationmark.triangle" : "internaldrive"
-        )
+        TimelineView(.periodic(from: .now, by: 60)) { context in
+          Label(
+            "Место в Krisp: " + krispSpaceLine(space, now: context.date),
+            systemImage: space.isLow ? "exclamationmark.triangle" : "internaldrive")
+        }
         .foregroundStyle(space.isLow ? .orange : .primary)
         .help(
           space.isLow

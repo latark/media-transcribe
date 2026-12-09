@@ -89,6 +89,10 @@ _IDLE_WAKE = 300.0
 KRISP_PROBE_EVERY = 24 * 3600.0
 KRISP_PROBE_SETTING = "krisp_probe_meeting"
 KRISP_LIMIT_SETTING = "krisp_limit_bytes"
+# Место в Krisp — кэш в `queue.krisp_space`: мост открывает в Chrome окно и отвечает около 10 с, поэтому в Krisp
+# ходим не чаще раза в полчаса (и вне очереди — после пробы, корзины и выгрузки).
+KRISP_SPACE_KEY = "krisp_space"
+KRISP_SPACE_EVERY = 30 * 60.0
 # Профиль Chrome для yt-dlp; пусто — профиль «YouTube». Службе папка Chrome закрыта: вход не проверяется.
 YOUTUBE_PROFILE_SETTING = "youtube_chrome_profile"
 YOUTUBE_LOGIN_TEXT = "проверка входа будет через расширение моста"
@@ -166,6 +170,10 @@ class Service:
         self._trash_retry_at: dict[int, float] = {}
         self._listeners: list[Listener] = []
         self._wake: asyncio.Event | None = None
+        self._space_attempt = 0.0  # когда в последний раз ходили в Krisp за местом (удачно или нет)
+        self._space_lock: asyncio.Lock | None = None
+        self._space_task: asyncio.Task[None] | None = None
+        self._space_redo = False
 
     # --- события ---
 
@@ -313,6 +321,7 @@ class Service:
 
     async def _after_cancel(self, job_id: int, delete_files: bool) -> None:
         err = await asyncio.to_thread(self._trash_meetings, job_id)
+        self._space_changed()
         if err is not None:
             self._alert("warning", err.code, "Встречи отменённого задания остались в Krisp",
                         f"{err.message}. Уберу их сам через {int(DEAD_TRASH_AFTER // 86400)} дн.", job_id)  # fmt: skip
@@ -366,6 +375,7 @@ class Service:
             if not _untrashed(d):
                 continue
             err = await asyncio.to_thread(self._trash_meetings, job.id)
+            self._space_changed()
             if err is None:
                 self._trash_retry_at.pop(job.id, None)
                 if job.state is S.CANCELLED and set(os.listdir(d)) <= _KEEP_FOR_TRASH:
@@ -432,12 +442,68 @@ class Service:
 
     # --- Krisp вне заданий ---
 
-    async def krisp_space(self) -> JSON:
-        """Операция `krisp_space`: занятое место в хранилище Krisp (сумма размеров встреч)."""
+    def _space_cache(self) -> JSON | None:
+        raw = self.store.queue_get(KRISP_SPACE_KEY)
+        if not isinstance(raw, dict) or not isinstance(cast(JSON, raw).get("used_bytes"), int):
+            return None
+        out = dict(cast(JSON, raw))
+        out.pop("limit_bytes", None)
+        out["limit_bytes"] = self._krisp_limit()  # предел могли поменять после замера
+        return out
+
+    def _space_store(self, space: JSON) -> JSON:
+        cached: JSON = {**space, "checked": self._iso()}
+        self.store.queue_set(KRISP_SPACE_KEY, cached)
+        return cached
+
+    async def krisp_space(self, fresh: bool = False) -> JSON:
+        """Операция `krisp_space`: занятое место в Krisp — из кэша (`checked` — когда замерено). Идёт в Krisp
+        сама, только если кэша нет или просят `fresh`: мост открывает окно в Chrome и отвечает около 10 с."""
+        if self.ports.krisp is None:
+            raise MTError(E.UNSUPPORTED, "место в Krisp: адаптер не подключён")
+        cache = None if fresh else self._space_cache()
+        if cache is not None:
+            return cache
+        return await self._space_refresh()
+
+    async def _space_refresh(self) -> JSON:
+        """Замер места в Krisp (в потоке) и запись кэша; ошибку отдаём вызывающему, старый кэш не трогаем."""
         ops = self.ports.krisp
         if ops is None:
             raise MTError(E.UNSUPPORTED, "место в Krisp: адаптер не подключён")
-        return await asyncio.to_thread(ops.space, self._krisp_limit())
+        if self._space_lock is None:
+            self._space_lock = asyncio.Lock()
+        async with self._space_lock:
+            self._space_attempt = self._clock()
+            limit = self._krisp_limit()
+            space = await asyncio.to_thread(ops.space, limit)
+            cached = self._space_store(space)
+        self._emit("queue.updated", self.queue_view())
+        return self._space_cache() or cached
+
+    def _space_due(self) -> float:
+        """Сколько секунд до планового замера (0 — пора): кэш старше получаса или его нет."""
+        cache = self.store.queue_get(KRISP_SPACE_KEY)
+        raw = cast(JSON, cache).get("checked") if isinstance(cache, dict) else None
+        last = max(self._space_attempt, _ts(raw) if isinstance(raw, str) else 0.0)
+        return max(0.0, last + KRISP_SPACE_EVERY - self._clock())
+
+    def _space_changed(self) -> None:
+        """В Krisp что-то загрузили или убрали: замер вне очереди, в фоне, без наложения друг на друга."""
+        if self.ports.krisp is None:
+            return
+        if self._space_task is not None and not self._space_task.done():
+            self._space_redo = True
+            return
+        self._space_task = asyncio.get_running_loop().create_task(self._space_background())
+
+    async def _space_background(self) -> None:
+        while True:
+            self._space_redo = False
+            with contextlib.suppress(Exception):  # не вышло — остаётся прежний кэш, следующий замер по расписанию
+                await self._space_refresh()
+            if not self._space_redo:
+                return
 
     async def krisp_probe(self) -> JSON:
         """Ежедневная проба: `krisp.tree` тестовой встречи (настройка `krisp_probe_meeting`). Системная ошибка
@@ -482,6 +548,8 @@ class Service:
             state["space_error"] = {"code": space.code, "message": space.message}
         elif space is not None:
             state["space"] = space
+            self._space_store(space)
+            self._space_attempt = self._clock()
             if krisp_space.low_free(space):
                 self._alert("warning", E.KRISP_NO_SPACE, "В Krisp мало места", _space_text(space))
         self.store.queue_set("krisp", state)
@@ -540,6 +608,9 @@ class Service:
             if self.ports.krisp is None:
                 await asyncio.sleep(_IDLE_WAKE)
                 continue
+            if self._space_due() <= 0:
+                with contextlib.suppress(Exception):  # мост недоступен — кэш остаётся, следующая попытка через полчаса
+                    await self._space_refresh()
             wait = self._probe_due()
             if wait > 0:
                 await asyncio.sleep(min(wait, _IDLE_WAKE))
@@ -675,6 +746,8 @@ class Service:
             self._succeed(job, step, started, outcome)
         finally:
             self._running.pop(job.id, None)
+            if step in (S.UPLOADING, S.CLEANING):
+                self._space_changed()  # встречу загрузили или убрали в корзину — место в Krisp изменилось
             if job.id in self._trash_after:
                 self._trash_after.discard(job.id)
                 delete = job.id in self._delete_after

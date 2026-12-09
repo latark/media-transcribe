@@ -17,7 +17,7 @@ class NotRunning(ConnectionError):
 
 
 class Client:
-    def __init__(self, path: Path, *, client: str = "cli", timeout: float = 30.0) -> None:
+    def __init__(self, path: Path, *, client: str = "cli", timeout: float = 60.0) -> None:
         self._sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self._sock.settimeout(timeout)
         try:

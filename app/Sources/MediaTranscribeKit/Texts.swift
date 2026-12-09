@@ -224,6 +224,13 @@ public nonisolated let youtubeStatusText = "YouTube: вход не провер�
 public nonisolated let youtubeStatusHelp =
   "Часть роликов YouTube отдаёт только вошедшим в аккаунт. Проверка входа появится позже."
 
+/// Строка про место: «занято 5,2 из 10 ГБ (157 записей), проверено 12 мин назад».
+public nonisolated func krispSpaceLine(_ space: KrispSpace, now: Date) -> String {
+  let base = krispSpaceText(space)
+  guard let checked = parseISO(space.checked) else { return base }
+  return base + ", " + krispCheckedText(checked, now: now)
+}
+
 /// «занято 5,3 из 10 ГБ (159 записей)»; без лимита — «занято 5,2 ГБ (157 записей)».
 public nonisolated func krispSpaceText(_ space: KrispSpace) -> String {
   let records = "\(space.meetings) \(plural(space.meetings, "запись", "записи", "записей"))"

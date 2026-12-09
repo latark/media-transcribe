@@ -483,6 +483,7 @@ class FakeKrispOps:
         self.probe_error: MTError | None = None
         self.used = 100
         self.probed: list[str] = []
+        self.space_calls = 0
 
     def probe(self, meeting_id: str) -> JSON:
         self.probed.append(meeting_id)
@@ -491,6 +492,7 @@ class FakeKrispOps:
         return {"ok": True, "words": 3}
 
     def space(self, limit_bytes: int | None) -> JSON:
+        self.space_calls += 1
         return {"used_bytes": self.used, "meetings": 2, "limit_bytes": limit_bytes}
 
 
@@ -538,6 +540,118 @@ def test_krisp_space_without_adapter_unsupported(tmp_path: Path) -> None:
     assert e.value.code == E.UNSUPPORTED
     env = Env(tmp_path / "2", Fakes(krisp=FakeKrispOps()))
     assert asyncio.run(env.service.krisp_space())["limit_bytes"] == 10 * 1000**3
+
+
+def test_krisp_space_is_served_from_cache(tmp_path: Path) -> None:
+    ops = FakeKrispOps()
+    env = Env(tmp_path, Fakes(krisp=ops))
+    first = asyncio.run(env.service.krisp_space())
+    assert ops.space_calls == 1
+    assert isinstance(first["checked"], str)
+    again = asyncio.run(env.service.krisp_space())
+    assert ops.space_calls == 1  # из кэша, в Krisp не ходили
+    assert again == first
+    ops.used = 555
+    assert asyncio.run(env.service.krisp_space(fresh=True))["used_bytes"] == 555
+    assert ops.space_calls == 2
+    assert asyncio.run(env.service.krisp_space())["used_bytes"] == 555  # кэш обновлён
+    assert ops.space_calls == 2
+    # Кэш в базе: после перезапуска службы тоже без обращения к Krisp.
+    env2 = Env(tmp_path, Fakes(krisp=ops), store=env.store)
+    assert asyncio.run(env2.service.krisp_space())["used_bytes"] == 555
+    assert ops.space_calls == 2
+
+
+def test_krisp_space_limit_follows_setting_without_new_call(tmp_path: Path) -> None:
+    ops = FakeKrispOps()
+    env = Env(tmp_path, Fakes(krisp=ops))
+    asyncio.run(env.service.krisp_space())
+    env.store.set_setting("krisp_limit_bytes", 4242)
+    assert asyncio.run(env.service.krisp_space())["limit_bytes"] == 4242
+    assert ops.space_calls == 1
+
+
+def test_krisp_space_fresh_error_keeps_old_cache(tmp_path: Path) -> None:
+    ops = FakeKrispOps()
+    env = Env(tmp_path, Fakes(krisp=ops))
+    asyncio.run(env.service.krisp_space())
+
+    def boom(limit_bytes: int | None) -> JSON:
+        raise MTError(E.NO_BRIDGE, "моста нет")
+
+    ops.space = boom  # type: ignore[method-assign]
+    with pytest.raises(MTError) as e:
+        asyncio.run(env.service.krisp_space(fresh=True))
+    assert e.value.code == E.NO_BRIDGE
+    assert asyncio.run(env.service.krisp_space())["used_bytes"] == 100
+
+
+def test_prober_refreshes_space_only_after_half_hour(tmp_path: Path) -> None:
+    ops = FakeKrispOps()
+    env = Env(tmp_path, Fakes(krisp=ops))
+    now = [1_800_000_000.0]
+    env.service._clock = lambda: now[0]  # pyright: ignore[reportPrivateUsage]
+    asyncio.run(env.service.krisp_space())
+    assert ops.space_calls == 1
+
+    async def run_prober() -> None:
+        stop = asyncio.Event()
+        asyncio.get_running_loop().call_later(0.3, stop.set)
+        await env.service.run(stop)
+
+    asyncio.run(run_prober())
+    assert ops.space_calls == 1  # кэшу минута — в Krisp не ходим
+    now[0] += 29 * 60
+    asyncio.run(run_prober())
+    assert ops.space_calls == 1
+    now[0] += 2 * 60  # прошло 31 минута
+    asyncio.run(run_prober())
+    assert ops.space_calls == 2
+    asyncio.run(run_prober())
+    assert ops.space_calls == 2  # попытка записана — снова не раньше чем через полчаса
+
+
+def test_prober_failed_space_refresh_is_not_retried_in_a_loop(tmp_path: Path) -> None:
+    ops = FakeKrispOps()
+
+    def boom(limit_bytes: int | None) -> JSON:
+        ops.space_calls += 1
+        raise MTError(E.NO_BRIDGE, "моста нет")
+
+    ops.space = boom  # type: ignore[method-assign]
+    env = Env(tmp_path, Fakes(krisp=ops))
+
+    async def go() -> None:
+        stop = asyncio.Event()
+        asyncio.get_running_loop().call_later(0.3, stop.set)
+        await env.service.run(stop)
+
+    asyncio.run(go())
+    asyncio.run(go())  # служба та же: неудачная попытка помнится, до получаса снова не ходим
+    assert ops.space_calls == 1
+
+
+def test_probe_stores_space_cache(tmp_path: Path) -> None:
+    ops = FakeKrispOps()
+    env = Env(tmp_path, Fakes(krisp=ops))
+    env.store.set_setting("krisp_probe_meeting", PROBE_MEETING)
+    asyncio.run(env.service.krisp_probe())
+    assert ops.space_calls == 1
+    assert asyncio.run(env.service.krisp_space())["used_bytes"] == 100
+    assert ops.space_calls == 1
+
+
+def test_space_refreshed_after_upload_and_trash(tmp_path: Path) -> None:
+    ops = FakeKrispOps()
+    env = Env(tmp_path, Fakes(krisp=ops))
+
+    async def go() -> None:
+        await env.service.add(URL, Options())
+        await env.service.drain()
+        await asyncio.sleep(0.2)  # замер идёт в фоне
+
+    asyncio.run(go())
+    assert ops.space_calls >= 1  # после выгрузки и после корзины
 
 
 def test_krisp_probe_now_sets_and_clears_meeting(tmp_path: Path) -> None:

@@ -195,17 +195,20 @@ public nonisolated struct KrispSpace: Codable, Sendable, Equatable {
   public var usedBytes: Int64
   public var limitBytes: Int64?
   public var meetings: Int
+  /// Когда служба в последний раз спрашивала Krisp (ISO 8601): место берётся из её кэша.
+  public var checked: String?
 
   enum CodingKeys: String, CodingKey {
-    case meetings
+    case meetings, checked
     case usedBytes = "used_bytes"
     case limitBytes = "limit_bytes"
   }
 
-  public init(usedBytes: Int64, limitBytes: Int64? = nil, meetings: Int) {
+  public init(usedBytes: Int64, limitBytes: Int64? = nil, meetings: Int, checked: String? = nil) {
     self.usedBytes = usedBytes
     self.limitBytes = limitBytes
     self.meetings = meetings
+    self.checked = checked
   }
 
   /// Свободно меньше 15 % лимита (`docs/architecture.md`, «Krisp»).

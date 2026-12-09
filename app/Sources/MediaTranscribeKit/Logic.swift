@@ -130,9 +130,9 @@ nonisolated func krispSize(_ bytes: Int64) -> String {
   return (Double(bytes) / 1e9).formatted(style) + " ГБ"
 }
 
-/// Пора ли снова спрашивать место: раз в несколько минут, после сбоя — чаще.
+/// Пора ли снова спрашивать место у службы: она отдаёт кэш (в Krisp не ходит), поэтому можно раз в минуту.
 public nonisolated func krispSpaceRefreshDue(
-  last: Date?, failed: Bool, now: Date, interval: TimeInterval = 300
+  last: Date?, failed: Bool, now: Date, interval: TimeInterval = 60
 ) -> Bool {
   guard let last else { return true }
   return now.timeIntervalSince(last) >= (failed ? min(interval, 60) : interval)

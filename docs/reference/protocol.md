@@ -20,7 +20,7 @@
 | `retry` | `{"job": id}` | `{}` |
 | `open` | `{"job": id, "what": "transcript\|folder"}` | `{"path": "..."}` (открывает клиент) |
 | `speakers` | `{"job": id, "names"?: {"1": "Имя"}}` — ключ как в подписи `transcript.md` («2:1» у кусков); пустое имя — подпись по умолчанию; без `names` — только список | `{"speakers": {ключ: подпись}}` |
-| `krisp_space` | `{}` | `{"used_bytes": int, "meetings": int, "limit_bytes"?: int}` (п. 12) |
+| `krisp_space` | `{"fresh"?: bool}` | `{"used_bytes": int, "meetings": int, "limit_bytes"?: int, "checked": iso}` (п. 12). Из кэша службы: в Krisp она ходит не чаще раза в 30 мин и после пробы, корзины, выгрузки; `fresh: true` — замер сейчас (мост отвечает до ~10 с, клиенту — до 60 с). Кэша ещё нет — замер сам |
 | `krisp_probe` | `{"meeting"?: "<32 hex>"}` | `queue.krisp` после пробы (п. 13) |
 | `youtube_login` | `{}` | `UNSUPPORTED`: «проверка входа будет через расширение моста». Службе папка Chrome закрыта (macOS блокирует чтение под launchd); `queue.youtube` всегда `{"logged_in": null}` |
 | `chrome_profiles` | `{}` | `UNSUPPORTED`, как `youtube_login` |

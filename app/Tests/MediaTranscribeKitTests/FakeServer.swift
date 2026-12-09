@@ -144,7 +144,13 @@ nonisolated final class FakeServer: @unchecked Sendable {
           #"{"queue":\#(Fixtures.queue()),"jobs":[\#(Fixtures.job(id: 1, state: "transcribing"))]}"#
         )
       ]
-    case "krisp_space": [ok(r.id, #"{"used_bytes":1000,"limit_bytes":10000,"meetings":3}"#)]
+    case "krisp_space":
+      [
+        ok(
+          r.id,
+          #"{"used_bytes":1000,"limit_bytes":10000,"meetings":3,"checked":"2026-12-09T10:00:00+00:00"}"#
+        )
+      ]
     default: [ok(r.id)]
     }
   }

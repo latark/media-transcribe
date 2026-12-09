@@ -30,6 +30,10 @@ from .core.errors import MTError
 
 EXIT_ERROR, EXIT_USAGE, EXIT_NOT_RUNNING = 1, 2, 3
 
+TIMED_OUT = (
+    "служба не ответила за 60 секунд. Если это место в Krisp, мост мог не открыть окно в Chrome; "
+    "посмотрите: media-transcribe status"
+)
 NOT_RUNNING = (
     "служба media-transcribe не запущена.\n"
     "Поставить её в автозапуск: media-transcribe install; запустить разово в этом окне: media-transcribe serve"
@@ -116,6 +120,12 @@ def main(argv: list[str] | None = None) -> int:  # noqa: PLR0911 — по вых
     except MTError as err:
         print(f"ошибка {err.code}: {err.message}", file=sys.stderr)
         return EXIT_ERROR
+    except TimeoutError:
+        print(TIMED_OUT, file=sys.stderr)
+        return EXIT_ERROR
+    except (OSError, ValueError) as exc:  # сокет оборвался, служба прислала не JSON
+        print(f"связь со службой оборвалась ({exc}). Посмотрите: media-transcribe status", file=sys.stderr)
+        return EXIT_ERROR
 
 
 def _launch(cmd: str, paths: Paths) -> int:
@@ -176,7 +186,7 @@ def _remote(client: Client, cmd: str, args: argparse.Namespace) -> int:  # noqa:
 
 def _krisp(client: Client, args: argparse.Namespace) -> int:
     if args.krisp_cmd == "space":
-        print(format_space(client.request("krisp_space")))
+        print(format_space(client.request("krisp_space", {"fresh": True})))  # из консоли — всегда свежее
         return 0
     state = client.request("krisp_probe", {} if args.meeting is None else {"meeting": args.meeting})
     print(format_probe(state))
