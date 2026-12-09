@@ -178,7 +178,7 @@ def tree(mid: str) -> JSON:
         "app_name": "Manual Import",
         "transcripts": [
             {"id": "t", "status": "uploaded", "language": "ru", "updated_at": "2026-12-04",
-             "speech_data": [{"speakerIndex": 0, "speech": {"start": 0, "end": 2.8, "text": "раз два три",
+             "speech_data": [{"speakerIndex": 1, "speech": {"start": 0, "end": 2.8, "text": "раз два три",
                                                             "wordStartTime": [0, 1, 2]}}]},
         ],
         "speakers": None,

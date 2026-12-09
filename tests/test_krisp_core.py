@@ -40,16 +40,16 @@ def tree(**over: Any) -> dict[str, Any]:
                 "variant": "default",
                 "updated_at": "2026-12-04T00:01:00Z",
                 "speech_data": [
-                    {"speakerIndex": 0,
+                    {"speakerIndex": 1,
                      "speech": {"start": 0.5, "end": 3.0, "text": "Добрый день, коллеги.", "confidence": [1, 1, 1],
                                 "wordStartTime": [0.5, 1.0, 2.0]}},
-                    {"speakerIndex": 1,
+                    {"speakerIndex": 2,
                      "speech": {"start": 4.0, "end": 6.0, "text": "Вопрос", "confidence": [1],
                                 "wordStartTime": [4.0]}},
                 ],
             },
         ],
-        "speakers": {"0": {"first_name": "Анна", "last_name": "Тестова"}, "1": "Гость"},
+        "speakers": {"1": {"first_name": "Анна", "last_name": "Тестова"}, "2": "Гость"},
     }  # fmt: skip
     t.update(over)
     return t
@@ -315,3 +315,20 @@ def test_bridge_codes_system_ones_pause_queue() -> None:
     assert retry.bridge_code("HTTP") == E.NETWORK
     assert retry.bridge_code("что-то новое") == E.INTERNAL
     assert retry.bridge_code(None) == E.INTERNAL
+
+
+def test_krisp_speaker_numbers_kept_as_is() -> None:
+    """Krisp нумерует спикеров с единицы (15 встреч 10.12.2026): единственный спикер — «1», а не «2»."""
+    t = tree()
+    for item in t["transcripts"][1]["speech_data"]:
+        item["speakerIndex"] = 1
+    t["speakers"] = {"1": {}}
+    w = krisp_tree.words_json(t)
+    assert {x["sp"] for x in w["words"]} == {"1"}
+    assert set(w.get("speakers") or {"1": ""}) == {"1"}
+
+
+def test_speaker_names_as_list_count_from_one() -> None:
+    t = tree()
+    t["speakers"] = ["Анна", "Гость"]
+    assert krisp_tree.words_json(t)["speakers"] == {"1": "Анна", "2": "Гость"}
