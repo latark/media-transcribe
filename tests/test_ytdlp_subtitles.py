@@ -81,7 +81,7 @@ class FakeCookies:
 
 
 def ask(f: FakeYtDlp, cookies: ad.CookieSource | None = None, *, auto: bool = False) -> dict[str, Any] | None:
-    return ad.YtDlpSubtitles(f, cookies).subtitles("https://example.com/v", auto, QuietCtx())
+    return ad.YtDlpSubtitles(f, cookies).subtitles("https://www.youtube.com/watch?v=abcdefghijk", auto, QuietCtx())
 
 
 def test_manual_track_guest_run() -> None:
@@ -102,7 +102,7 @@ def test_manual_track_guest_run() -> None:
     assert "--no-simulate" in cmd
     assert cmd[cmd.index("--sleep-interval") + 1 :][:3] == ["5", "--max-sleep-interval", "10"]
     assert cmd[cmd.index("--sleep-requests") + 1] == "1"
-    assert cmd[-2:] == ["--", "https://example.com/v"]
+    assert cmd[-2:] == ["--", "https://www.youtube.com/watch?v=abcdefghijk"]
 
 
 def test_manual_beats_auto_when_both() -> None:
@@ -308,3 +308,20 @@ def test_proc_timeout_and_output(tmp_path: Path) -> None:
     assert (done.returncode, done.stdout, done.stderr) == (3, "вывод\n", "ошибка\n")
     with pytest.raises(subprocess.TimeoutExpired):
         proc.run(["sleep", "30"], QuietCtx(), timeout=0.3)
+
+
+def test_cookies_only_for_youtube_links(tmp_path: Path) -> None:
+    """Не YouTube: отказ «нужен вход» не зовёт мост — cookies YouTube туда не идут."""
+    calls: list[list[str]] = []
+
+    def run(cmd: list[str]) -> subprocess.CompletedProcess[str]:
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 1, "", "ERROR: Sign in to confirm you're not a bot")
+
+    @contextlib.contextmanager
+    def cookies() -> Generator[Path]:
+        raise AssertionError("мост вызван для не-YouTube ссылки")
+        yield tmp_path
+
+    res, used = ad.fetch_with_login_fallback("https://vimeo.com/123", tmp_path, False, run, cookies)
+    assert used is False and res.returncode == 1 and len(calls) == 1

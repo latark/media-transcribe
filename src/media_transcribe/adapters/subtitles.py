@@ -19,7 +19,7 @@ from typing import Any, cast
 
 from ..app.ports import JSON, StepContext
 from ..core import errors as E
-from ..core import retry
+from ..core import jobkey, retry
 from ..core import subtitles as core
 from ..core.errors import MTError
 from . import proc
@@ -108,9 +108,11 @@ def fetch_with_login_fallback(
     url: str, out_dir: Path, auto: bool, run: Runner, cookies: CookieSource | None = None
 ) -> tuple[subprocess.CompletedProcess[str], bool]:
     """Заход гостем; отказ «нужен вход» — один повторный заход с cookies из моста (мост зовём только тогда).
-    Возвращает ответ и «были ли cookies». Нет входа или сбой моста — `MTError` с кодом моста."""
+    Возвращает ответ и «были ли cookies». Нет входа или сбой моста — `MTError` с кодом моста.
+    Cookies YouTube — только для ссылок YouTube, как в загрузке медиа (fetchers)."""
     first = run(command(url, out_dir, auto, None))
-    if first.returncode == 0 or cookies is None or not needs_login(first.stderr + first.stdout):
+    youtube = jobkey.site_of(url) == "youtube"
+    if first.returncode == 0 or cookies is None or not youtube or not needs_login(first.stderr + first.stdout):
         return first, False
     with cookies() as path:
         return run(command(url, out_dir, auto, path)), True
