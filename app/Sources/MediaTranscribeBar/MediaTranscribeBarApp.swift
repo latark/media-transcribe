@@ -4,6 +4,7 @@ import SwiftUI
 
 @main
 struct MediaTranscribeBarApp: App {
+  @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
   private let env = AppEnvironment()
   @AppStorage(SettingsKey.showIcon) private var showIcon = true
 
@@ -12,7 +13,7 @@ struct MediaTranscribeBarApp: App {
       MainView(model: env.model)
     } label: {
       let state = env.model.iconState
-      Image(systemName: state.symbolName)
+      Image(nsImage: MenuBarGlyph.image(for: state.badge))
         .accessibilityLabel(state.accessibilityLabel)
     }
     .menuBarExtraStyle(.window)

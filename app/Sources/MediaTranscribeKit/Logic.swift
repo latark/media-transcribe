@@ -60,16 +60,21 @@ public nonisolated func energyActions(applied: PauseReason?, desired: PauseReaso
 
 // MARK: - Иконка
 
+/// Пометка состояния на шаблонном значке строки меню (рисует приложение).
+public nonisolated enum IconBadge: Sendable, Equatable {
+  case none, ring, pause, alert
+}
+
 public nonisolated enum IconState: String, Sendable, Equatable, CaseIterable {
   case idle, working, paused, needsHelp
 
-  /// Монохромные SF Symbols: система сама красит шаблон под тему меню.
-  public var symbolName: String {
+  /// Значок всегда свой (волна → строки, как у иконки приложения); состояние — пометка в углу.
+  public var badge: IconBadge {
     switch self {
-    case .idle: "waveform"
-    case .working: "arrow.triangle.2.circlepath"
-    case .paused: "pause.circle"
-    case .needsHelp: "exclamationmark.triangle"
+    case .idle: .none
+    case .working: .ring
+    case .paused: .pause
+    case .needsHelp: .alert
     }
   }
 

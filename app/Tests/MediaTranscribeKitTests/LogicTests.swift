@@ -42,9 +42,20 @@ struct IconTests {
     #expect(iconState(connected: true, queue: q, jobs: []) == .needsHelp)
   }
 
-  @Test func symbolsAreDistinctAndTemplateOnly() {
-    let names = IconState.allCases.map(\.symbolName)
-    #expect(Set(names).count == names.count)
+  @Test func badgesAreDistinctAndIdleIsBare() {
+    let badges = IconState.allCases.map(\.badge)
+    #expect(badges.count == 4)
+    for (i, a) in badges.enumerated() {
+      for b in badges[(i + 1)...] { #expect(a != b) }
+    }
+    #expect(IconState.idle.badge == .none)
+    #expect(IconState.needsHelp.badge == .alert)
+    #expect(IconState.paused.badge == .pause)
+  }
+
+  @Test func accessibilityLabelsAreDistinct() {
+    let labels = IconState.allCases.map(\.accessibilityLabel)
+    #expect(Set(labels).count == labels.count)
   }
 }
 

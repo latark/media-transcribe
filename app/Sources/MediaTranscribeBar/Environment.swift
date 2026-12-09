@@ -7,6 +7,8 @@ import UserNotifications
 enum SettingsKey {
   static let notificationsEnabled = "notificationsEnabled"
   static let showIcon = "showIcon"
+  /// Пользователь выключил автозапуск: при запуске агента заново не регистрируем.
+  static let loginItemDisabled = "loginItemDisabled"
 }
 
 /// Уведомления Mac. Работают только из .app с идентификатором пакета (ADR 0005).

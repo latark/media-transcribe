@@ -440,6 +440,24 @@ Krisp отдаёт номера спикеров с нуля (`speakerIndex`). �
 списком ключей; пустое имя (`2=`) — вернуть подпись по умолчанию. Имена пишутся в `words.json` папки задания и
 папки результата, `transcript.md` пересобирается. Связь с `people.yaml` — дело expert-corpus.
 
+## Приложение в строке меню: значок и автозапуск
+
+Служба (launchd, `media-transcribe install`) и приложение живут отдельно: служба работает и без иконки.
+Чтобы иконка не пропадала после закрытия, сбоя или перезагрузки, приложение держит собственный агент.
+
+- Агент `Contents/Library/LaunchAgents/com.latark.media-transcribe.bar.plist` кладёт `app/scripts/bundle.sh`;
+  регистрирует его приложение через `SMAppService.agent(plistName:)` при запуске, пока пользователь не выключил
+  автозапуск в настройках (флаг `loginItemDisabled`). `RunAtLoad` — запуск при входе;
+  `KeepAlive {SuccessfulExit: false}` — launchd поднимает процесс после сбоя, но не после «Выйти»
+  (`NSApp.terminate` завершает процесс с кодом 0), `ProcessType` Interactive.
+- Второй экземпляр (ручной запуск и агент) выходит с кодом 0 по проверке `NSRunningApplication` и не
+  перезапускается. Повторный `open` возвращает скрытую иконку (`applicationShouldHandleReopen`).
+- Приложения нет в Dock (`LSUIElement`, политика активации не меняется).
+- Значок приложения генерирует `app/scripts/make-icon.swift` при сборке; значок строки меню — шаблон из кода с
+  пометкой состояния (колечко, пауза, «!»), тот же мотив «волна → строки».
+- Выбор действия по статусу `SMAppService` — чистые функции `MediaTranscribeKit/LoginItem.swift` с тестами.
+  Подробности и запуск вручную — `app/README.md`.
+
 ## Проверки и CI
 
 `make check`: `ruff format --check`, `ruff check` (E,F,B,I,UP,SIM,PL,RUF,S), `pyright --strict`, `lint-imports`,
