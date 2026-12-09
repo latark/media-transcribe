@@ -24,7 +24,8 @@
 | `krisp_probe` | `{"meeting"?: "<32 hex>"}` | `queue.krisp` после пробы (п. 13) |
 | `youtube_login` | `{}` | `UNSUPPORTED`: «проверка входа будет через расширение моста». Службе папка Chrome закрыта (macOS блокирует чтение под launchd); `queue.youtube` всегда `{"logged_in": null}` |
 | `chrome_profiles` | `{}` | `UNSUPPORTED`, как `youtube_login` |
-| `settings_set` | `{"key", "value"}` — ключи белого списка: `youtube_chrome_profile` (папка профиля; пусто — профиль «YouTube»); вход не перепроверяется | `{}` |
+| `settings_get` | `{}` | `{"youtube_chrome_profile": str\|null, "extra_hosts": [str], "krisp_limit_bytes": int (действующий), "krisp_limit_default_bytes": int}` |
+| `settings_set` | `{"key", "value"}` — ключи белого списка: `youtube_chrome_profile` (папка профиля; пусто — профиль «YouTube»; вход не перепроверяется), `extra_hosts` (список доменов вида `example.org`: нижний регистр, повторы и пустое убираются; не домен — `BAD_REQUEST`; `null` или `[]` — убрать), `krisp_limit_bytes` (целое больше нуля; `null` — умолчание, тариф Core 10 ГБ; смена уходит в `queue.updated`) | `{}` |
 | `subscribe` | `{}` | `{}` — дальше идут события |
 
 ## События (после `subscribe`)

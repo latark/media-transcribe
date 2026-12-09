@@ -10,6 +10,11 @@ struct SettingsView: View {
   @State private var denied = false
   @State private var loginStatus = LoginItemService.status
   @State private var loginError: String?
+  @State private var hostsField = ""
+  @State private var limitField = ""
+  @State private var hostsError: String?
+  @State private var limitError: String?
+  @State private var saved: String?
 
   private var loginItem: LoginItemPresentation { loginItemPresentation(status: loginStatus) }
 
@@ -73,6 +78,11 @@ struct SettingsView: View {
           .foregroundStyle(.secondary)
           .help(loginError)
       }
+      serviceSection
+    }
+    .task(id: model.connection) {
+      await model.loadServiceSettings()
+      fillFields()
     }
     .onAppear {
       loginStatus = LoginItemService.status
@@ -88,5 +98,83 @@ struct SettingsView: View {
     .formStyle(.grouped)
     .frame(width: 420)
     .padding()
+  }
+
+  private var connected: Bool { model.connection == .connected }
+
+  @ViewBuilder
+  private var serviceSection: some View {
+    Section("Служба расшифровки") {
+      if !connected {
+        Text("Служба сейчас не отвечает, поэтому эти настройки недоступны.")
+          .font(.caption)
+          .foregroundStyle(.secondary)
+      }
+      VStack(alignment: .leading, spacing: 4) {
+        HStack {
+          TextField("Дополнительные сайты", text: $hostsField)
+            .onSubmit { Task { await saveHosts() } }
+          Button("Сохранить") { Task { await saveHosts() } }
+            .disabled(
+              !connected || hostsField == hostsText(model.serviceSettings?.extraHosts ?? []))
+        }
+        Text(hostsError ?? hostsHelp)
+          .font(.caption)
+          .foregroundStyle(hostsError == nil ? Color.secondary : Color.red)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+      VStack(alignment: .leading, spacing: 4) {
+        HStack {
+          TextField("Лимит места Krisp, ГБ", text: $limitField)
+            .onSubmit { Task { await saveLimit() } }
+          Button("Сохранить") { Task { await saveLimit() } }
+            .disabled(!connected || limitField == currentLimitText)
+        }
+        Text(
+          limitError
+            ?? "По умолчанию \(limitGBText(model.serviceSettings?.krispLimitDefaultBytes ?? 10_000_000_000)) ГБ (тариф Core). Пустое поле вернёт это значение."
+        )
+        .font(.caption)
+        .foregroundStyle(limitError == nil ? Color.secondary : Color.red)
+        .fixedSize(horizontal: false, vertical: true)
+      }
+      if let saved {
+        Text(saved).font(.caption).foregroundStyle(.secondary)
+      }
+    }
+  }
+
+  private var currentLimitText: String {
+    model.serviceSettings.map { limitGBText($0.krispLimitBytes) } ?? ""
+  }
+
+  private func fillFields() {
+    guard let s = model.serviceSettings else { return }
+    hostsField = hostsText(s.extraHosts)
+    limitField = limitGBText(s.krispLimitBytes)
+  }
+
+  private func saveHosts() async {
+    saved = nil
+    hostsError = await model.saveExtraHosts(parseHosts(hostsField))
+    if hostsError == nil {
+      hostsField = hostsText(model.serviceSettings?.extraHosts ?? [])
+      saved = "Сайты сохранены."
+    }
+  }
+
+  private func saveLimit() async {
+    saved = nil
+    let text = limitField.trimmingCharacters(in: .whitespaces)
+    let bytes = limitBytes(fromGB: text)
+    if !text.isEmpty && bytes == nil {
+      limitError = "Введите число гигабайт, например 10 или 7,5."
+      return
+    }
+    limitError = await model.saveKrispLimit(bytes: bytes)
+    if limitError == nil {
+      limitField = currentLimitText
+      saved = "Лимит сохранён."
+    }
   }
 }

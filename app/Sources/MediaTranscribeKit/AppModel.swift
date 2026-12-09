@@ -41,6 +41,8 @@ public final class AppModel {
   public var lastErrorDetail: String?
   /// Сообщение после успешного `add` (например, «Уже в очереди»).
   public var lastNotice: String?
+  /// Настройки службы для окна «Настройки»; `nil` — ещё не получены.
+  public private(set) var serviceSettings: ServiceSettings?
   /// Задание, у которого открыто окно «Имена спикеров».
   public var speakersJob: Job?
 
@@ -235,6 +237,43 @@ public final class AppModel {
     return await add(
       target: target,
       options: AddOptions(frames: FramesMode(rawValue: job.frames) ?? .slides, again: true))
+  }
+
+  // MARK: Настройки службы
+
+  /// Прочитать настройки службы; при сбое `serviceSettings` не меняется.
+  public func loadServiceSettings() async {
+    guard connection == .connected else { return }
+    if let loaded: ServiceSettings = try? await client.request("settings_get").decoded() {
+      serviceSettings = loaded
+    }
+  }
+
+  /// Сохранить дополнительные сайты. Возвращает текст ошибки для окна или `nil`, если всё записано.
+  public func saveExtraHosts(_ hosts: [String]) async -> String? {
+    await saveSetting("extra_hosts", .array(hosts.map { JSONValue.string($0) }))
+  }
+
+  /// Сохранить предел места в Krisp; `nil` — вернуть значение по умолчанию.
+  public func saveKrispLimit(bytes: Int?) async -> String? {
+    let error = await saveSetting("krisp_limit_bytes", bytes.map { JSONValue.int($0) } ?? .null)
+    if error == nil { await refreshKrispSpace() }
+    return error
+  }
+
+  private func saveSetting(_ key: String, _ value: JSONValue) async -> String? {
+    do {
+      _ = try await client.request("settings_set", ["key": .string(key), "value": value])
+      await loadServiceSettings()
+      return nil
+    } catch let e as ServiceError {
+      return e.code == "BAD_REQUEST" && !e.message.isEmpty
+        ? e.message : humanError(code: e.code, message: e.message)
+    } catch let e as ClientError {
+      return clientErrorText(e)
+    } catch {
+      return "Не удалось сохранить настройку"
+    }
   }
 
   // MARK: Спикеры

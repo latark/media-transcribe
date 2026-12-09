@@ -325,6 +325,10 @@ async def _settings_set(c: _Conn, a: JSON) -> JSON:
     return await c.service.settings_set(key, a.get("value"))
 
 
+async def _settings_get(c: _Conn, a: JSON) -> JSON:
+    return c.service.settings_get()
+
+
 async def _subscribe(c: _Conn, a: JSON) -> JSON:
     if c.unsubscribe is None:
         c.unsubscribe = c.service.subscribe(lambda event, data: c.send({"event": event, "data": data}))
@@ -346,6 +350,7 @@ _HANDLERS: dict[str, Handler] = {
     "youtube_login": _youtube_login,
     "chrome_profiles": _chrome_profiles,
     "settings_set": _settings_set,
+    "settings_get": _settings_get,
 }
 
 # Есть в протоколе, но службе пока нечем ответить: UNSUPPORTED, а не BAD_REQUEST. Сейчас таких нет.

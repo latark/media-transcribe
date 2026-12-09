@@ -23,6 +23,7 @@ import hashlib
 import json
 import os
 import random
+import re
 import shutil
 import threading
 import time
@@ -96,8 +97,10 @@ KRISP_SPACE_EVERY = 30 * 60.0
 # Профиль Chrome для yt-dlp; пусто — профиль «YouTube». Службе папка Chrome закрыта: вход не проверяется.
 YOUTUBE_PROFILE_SETTING = "youtube_chrome_profile"
 YOUTUBE_LOGIN_TEXT = "проверка входа будет через расширение моста"
-# Какие настройки приложение может менять операцией `settings_set`.
-CLIENT_SETTINGS = frozenset({YOUTUBE_PROFILE_SETTING})
+EXTRA_HOSTS_SETTING = "extra_hosts"
+# Какие настройки приложение и CLI читают и меняют операциями `settings_get` и `settings_set`.
+CLIENT_SETTINGS = frozenset({YOUTUBE_PROFILE_SETTING, EXTRA_HOSTS_SETTING, KRISP_LIMIT_SETTING})
+_HOST = re.compile(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+")
 # Встречи заданий dead и cancelled остаются в Krisp на разбор столько, потом самоуборка (docs/architecture.md).
 DEAD_TRASH_AFTER = 7 * 86400.0
 # Не вышло убрать встречи задания в самоуборке — это задание не трогаем столько секунд, чтобы оно не держало очередь.
@@ -143,6 +146,35 @@ class _Outcome:
     title: str | None = None
     result_dir: str | None = None
     lang: str | None = None
+
+
+def _hosts_value(value: object) -> list[str]:
+    """Домены владельца для `extra_hosts`: список строк вида `example.org` (без схемы, пути и пробелов)."""
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise MTError(E.BAD_REQUEST, 'extra_hosts — список доменов, например ["example.org"]')
+    out: list[str] = []
+    for item in cast(list[object], value):
+        if not isinstance(item, str):
+            raise MTError(E.BAD_REQUEST, "extra_hosts — список строк")
+        host = item.strip().lower().strip(".")
+        if not host:
+            continue
+        if not _HOST.fullmatch(host):
+            raise MTError(E.BAD_REQUEST, f"«{item}» — не домен. Нужно имя сайта без http:// и без пути: example.org")
+        if host not in out:
+            out.append(host)
+    return out
+
+
+def _limit_value(value: object) -> int | None:
+    """Предел места Krisp в байтах: целое больше нуля; `null` — вернуть умолчание (тариф Core)."""
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise MTError(E.BAD_REQUEST, "krisp_limit_bytes — целое число байт больше нуля или null")
+    return value
 
 
 class Service:
@@ -249,9 +281,7 @@ class Service:
         if not target:
             raise MTError(E.BAD_REQUEST, "пустая ссылка")
         if jobkey.is_url(target):
-            extra = self.store.setting("extra_hosts")
-            hosts = [str(h) for h in cast(list[object], extra)] if isinstance(extra, list) else []
-            link = jobkey.parse(target, hosts)
+            link = jobkey.parse(target, self._extra_hosts())
             new = NewJob(key=link.key, source=link.url, url=link.url, title=opts.title or link.url, options=opts)
         else:
             try:
@@ -570,14 +600,36 @@ class Service:
         """Операция `youtube_login`: вход будет проверять расширение моста; службе папка Chrome закрыта."""
         raise MTError(E.UNSUPPORTED, YOUTUBE_LOGIN_TEXT)
 
+    def settings_get(self) -> JSON:
+        """Операция `settings_get`: настройки из белого списка. `krisp_limit_bytes` — действующий предел
+        (по умолчанию тариф Core), `extra_hosts` — список доменов, `youtube_chrome_profile` — строка или null."""
+        profile = self.store.setting(YOUTUBE_PROFILE_SETTING)
+        return {
+            YOUTUBE_PROFILE_SETTING: profile if isinstance(profile, str) else None,
+            EXTRA_HOSTS_SETTING: self._extra_hosts(),
+            KRISP_LIMIT_SETTING: self._krisp_limit(),
+            "krisp_limit_default_bytes": krisp_space.CORE_LIMIT_BYTES,
+        }
+
     async def settings_set(self, key: str, value: object) -> JSON:
-        """Операция `settings_set`: настройка из белого списка; смена профиля YouTube сразу перепроверяет вход."""
+        """Операция `settings_set`: настройка из белого списка, значение проверяется по типу ключа (`null` — вернуть
+        умолчание). Смена профиля YouTube вход не перепроверяет; смена предела места сразу уходит в `queue.updated`."""
         if key not in CLIENT_SETTINGS:
             raise MTError(E.BAD_REQUEST, f"настройка {key} не меняется через settings_set")
-        if value is not None and not isinstance(value, str):
-            raise MTError(E.BAD_REQUEST, "значение настройки — строка или null")
-        self.store.set_setting(key, (value.strip() or None) if isinstance(value, str) else None)
+        if key == EXTRA_HOSTS_SETTING:
+            self.store.set_setting(key, _hosts_value(value) or None)
+        elif key == KRISP_LIMIT_SETTING:
+            self.store.set_setting(key, _limit_value(value))
+            self._emit("queue.updated", self.queue_view())
+        else:
+            if value is not None and not isinstance(value, str):
+                raise MTError(E.BAD_REQUEST, "значение настройки — строка или null")
+            self.store.set_setting(key, (value.strip() or None) if isinstance(value, str) else None)
         return {}
+
+    def _extra_hosts(self) -> list[str]:
+        raw = self.store.setting(EXTRA_HOSTS_SETTING)
+        return [str(h) for h in cast(list[object], raw)] if isinstance(raw, list) else []
 
     async def krisp_probe_now(self, meeting: str | None) -> JSON:
         """Операция `krisp_probe`: задать тестовую встречу (`meeting`, 32 hex; пустая строка — убрать) и сразу
