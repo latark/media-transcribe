@@ -17,7 +17,8 @@ public nonisolated func loginItemAction(status: LoginItemStatus, userDisabled: B
   -> LoginItemAction
 {
   guard !userDisabled else { return .nothing }
-  return status == .notRegistered ? .register : .nothing
+  // До первой регистрации macOS отвечает «не найден», хотя файл в пакете есть: пробуем и в этом случае.
+  return status == .notRegistered || status == .notFound ? .register : .nothing
 }
 
 /// Что показывать в настройках: положение переключателя и нужна ли строка «Открыть Настройки».

@@ -8,12 +8,17 @@ struct LoginItemTests {
     #expect(loginItemAction(status: .notRegistered, userDisabled: false) == .register)
   }
 
+  @Test func registersWhenSystemSaysNotFoundBeforeFirstRegistration() {
+    #expect(loginItemAction(status: .notFound, userDisabled: false) == .register)
+    #expect(loginItemAction(status: .notFound, userDisabled: true) == .nothing)
+  }
+
   @Test func respectsUserOptOut() {
     #expect(loginItemAction(status: .notRegistered, userDisabled: true) == .nothing)
   }
 
   @Test func leavesRegisteredAndPendingAlone() {
-    for status in [LoginItemStatus.enabled, .requiresApproval, .notFound] {
+    for status in [LoginItemStatus.enabled, .requiresApproval] {
       #expect(loginItemAction(status: status, userDisabled: false) == .nothing, "\(status)")
     }
   }
