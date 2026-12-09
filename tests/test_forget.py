@@ -112,13 +112,14 @@ def test_forget_unknown_job_is_not_found(tmp_path: Path) -> None:
     assert e.value.code == E.NOT_FOUND
 
 
-def test_forgotten_key_can_be_added_again(tmp_path: Path) -> None:
+def test_forgotten_key_can_be_added_again_with_new_number(tmp_path: Path) -> None:
     env = Env(tmp_path)
     job_id = _done(env)
     env.service.forget(job_id)
     again, existing = asyncio.run(env.service.add("https://youtu.be/AbCdEfGhI_-", Options()))
-    # Номер может совпасть: без AUTOINCREMENT номер удалённой последней строки свободен.
+    # Ключ (тот же URL) свободен, а номер удалённого задания заново не выдаётся.
     assert not existing and again.state is S.QUEUED
+    assert again.id > job_id
 
 
 def test_store_delete_is_guarded_by_state(tmp_path: Path) -> None:
