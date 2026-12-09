@@ -58,8 +58,13 @@ enum LoginItemService {
   }
 }
 
-/// Делегат приложения: единственный экземпляр, возврат иконки при повторном запуске, автозапуск.
+/// Делегат приложения: единственный экземпляр, возврат иконки при повторном запуске, автозапуск,
+/// значок и окно меню (`MenuBarController`).
 final class AppDelegate: NSObject, NSApplicationDelegate {
+  /// Модель и уведомления — общие для сцен (настройки, спикеры) и окна меню.
+  lazy var env = AppEnvironment()
+  private var menuBar: MenuBarController?
+
   func applicationWillFinishLaunching(_ notification: Notification) {
     // Только из собранного .app: у `swift run` идентификатора пакета нет.
     guard let id = Bundle.main.bundleIdentifier, Bundle.main.bundlePath.hasSuffix(".app") else {
@@ -75,6 +80,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
   func applicationDidFinishLaunching(_ notification: Notification) {
     LoginItemService.registerIfNeeded()
+    menuBar = MenuBarController(model: env.model)
   }
 
   /// Повторный `open` / клик в Finder или Spotlight: если иконку скрыли, возвращаем её.

@@ -8,7 +8,7 @@ struct MainView: View {
   @State private var link = ""
   @State private var options = AddOptions()
   @State private var adding = false
-  /// Высота списка заданий по содержимому: у ScrollView в окне MenuBarExtra своей высоты нет,
+  /// Высота списка заданий по содержимому: у ScrollView в окне меню своей высоты нет,
   /// и без явной рамки список схлопывался в ноль (09.12.2026 — заданий не было видно).
   @State private var listHeight: CGFloat = 0
 
@@ -39,7 +39,6 @@ struct MainView: View {
     }
     .padding(12)
     .frame(width: 380)
-    .background(WindowTopPin())
     .dropDestination(for: URL.self) { urls, _ in
       guard model.connection == .connected, !urls.isEmpty else { return false }
       let chosen = options
@@ -52,9 +51,10 @@ struct MainView: View {
       fillFromClipboard()
       Task { await model.refreshKrispSpaceIfStale() }
     }
-    .onReceive(
-      NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)
-    ) { _ in
+    // Окно меню живёт всё время работы приложения и приложение не активирует,
+    // поэтому показ окна — своё уведомление, а не onAppear и не didBecomeActive.
+    .onReceive(NotificationCenter.default.publisher(for: MenuBarController.didOpenNotification)) {
+      _ in
       fillFromClipboard()
       Task { await model.refreshKrispSpaceIfStale() }
     }

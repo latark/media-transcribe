@@ -7,7 +7,25 @@ SwiftPM-пакет без `.xcodeproj` (swift-tools-version 6.2, режим Swif
 
 - `Sources/MediaTranscribeKit` — модели протокола, клиент сокета (`NWConnection(.unix)`, NDJSON, переподключение
   с нарастающей паузой), `AppModel` (`@Observable`) и чистые функции (иконка по очереди, пауза по энергии, тексты).
-- `Sources/MediaTranscribeBar` — интерфейс: `MenuBarExtra` (`.window`), своё окно настроек, уведомления Mac.
+- `Sources/MediaTranscribeBar` — интерфейс: значок и окно меню (`MenuBarController.swift`: свои `NSStatusItem` и
+  `NSPanel` с `NSHostingView`), своё окно настроек, уведомления Mac.
+
+## Окно меню: свой NSStatusItem и NSPanel, а не MenuBarExtra
+
+У окна `MenuBarExtra(.window)` размер меняет система и держит нижний край; откуда окно растёт, не настроить
+(форумы Apple, thread 741553 и 741601). При смене высоты («Ещё», задания, ошибки) верх отрывался от строки меню.
+Поэтому окно — своя панель, и её рамку ставит приложение при каждом показе и каждой смене размера содержимого.
+Рамка считается от рамки значка, а не от прежнего места окна: чистая функция
+`MenuPanelLayout.frame` (`MediaTranscribeKit`, тесты `MenuPanelLayoutTests`). Верх — нижний край строки меню на экране
+значка, левый край у значка; не помещается справа — правый край к значку; окно не выходит за края экрана.
+Образец — lfroms/fluid-menu-bar-extra (MIT), код свой, без зависимости.
+
+- Клик по значку открывает и закрывает окно; клик вне окна, Esc, переход в другое приложение закрывают.
+- Панель `.nonactivatingPanel`: принимает ввод (поле ссылки, Enter), но приложение не активирует; не главное окно,
+  нет в Mission Control (`.transient`) и в Cmd-` (`.ignoresCycle`).
+- Подложка — `NSGlassEffectView` на macOS 26 и новее, иначе материал `.popover`; скругление 14 pt.
+- При показе окна MainView получает `MenuBarController.didOpenNotification`: подставляет ссылку из буфера и
+  обновляет место Krisp (окно живёт всё время работы, `onAppear` срабатывает один раз).
 - `Tests` — Swift Testing; клиент и модель проверяются против поддельной службы на настоящем сокете.
 
 Проверка: `swift format lint --strict -r Sources Tests && swift build && swift test` (или `make swift` из корня).
