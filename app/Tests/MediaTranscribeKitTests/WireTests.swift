@@ -107,6 +107,24 @@ struct WireTests {
     #expect(job.id == 2 && job.state == "audio")
   }
 
+  @Test func jobDurationDecodes() throws {
+    let with =
+      #"{"id":1,"key":"k","title":"t","state":"done","step_label":"","frames":"slides","attempt":0,"created":"c","updated":"u","duration":1630.5}"#
+    #expect(try JSONDecoder().decode(Job.self, from: line(with)).duration == 1630.5)
+    let without =
+      #"{"id":1,"key":"k","title":"t","state":"done","step_label":"","frames":"slides","attempt":0,"created":"c","updated":"u","duration":null}"#
+    #expect(try JSONDecoder().decode(Job.self, from: line(without)).duration == nil)
+    #expect(
+      try JSONDecoder().decode(Job.self, from: line(Fixtures.job(id: 1, state: "done"))).duration
+        == nil)
+  }
+
+  @Test func eventJobRemoved() throws {
+    let json = #"{"event":"job.removed","data":{"id":5}}"#
+    #expect(try decodeLine(line(json)) == .event(.jobRemoved(5)))
+    #expect(throws: WireError.self) { try decodeLine(line(#"{"event":"job.removed","data":{}}"#)) }
+  }
+
   @Test func eventQueueUpdated() throws {
     let json =
       #"{"event":"queue.updated","data":\#(Fixtures.queue(paused: true, reasons: #"["power"]"#))}"#

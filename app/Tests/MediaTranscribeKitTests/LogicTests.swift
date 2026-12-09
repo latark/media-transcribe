@@ -179,6 +179,10 @@ struct MiscTests {
     #expect(j("paused").canResume && !j("paused").canPause)
     #expect(j("failed").canRetry && j("dead").canRetry && !j("done").canRetry)
     #expect(j("done").canOpen && !j("queued").canOpen)
+    for state in ["done", "dead", "cancelled"] { #expect(j(state).canForget, "\(state)") }
+    for state in ["queued", "paused", "failed", "fetching", "cleaning"] {
+      #expect(!j(state).canForget, "\(state)")
+    }
     #expect(!j("done").canCancel && !j("cancelled").canCancel && j("queued").canCancel)
     #expect(j("done").isTerminal && j("dead").isTerminal && !j("failed").isTerminal)
   }

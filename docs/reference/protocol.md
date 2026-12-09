@@ -18,6 +18,7 @@
 | `resume` | `{"job"?: id, "reason"?}` | `{}` |
 | `cancel` | `{"job": id, "delete_files": bool}` | `{}` |
 | `retry` | `{"job": id}` | `{}` |
+| `forget` | `{"job": id}` | `{}` — убирает из списка и базы задание в `done`, `cancelled` или `dead` (попытки уходят каскадом, рабочая папка службы `jobs/<id>` тоже). Папка результата (`out_dir`) остаётся. `queued`, `paused`, `failed`, работающее — `BAD_REQUEST`; неубранные встречи Krisp (`krisp.json`) — `BAD_REQUEST` «сначала уборка» (встречи не трогает, их уберёт `cancel` или самоуборка); нет задания — `NOT_FOUND`. Номер освобождённой строки может достаться новому заданию |
 | `open` | `{"job": id, "what": "transcript\|folder"}` | `{"path": "..."}` (открывает клиент) |
 | `speakers` | `{"job": id, "names"?: {"1": "Имя"}}` — ключ как в подписи `transcript.md` («2:1» у кусков); пустое имя — подпись по умолчанию; без `names` — только список | `{"speakers": {ключ: подпись}}` |
 | `krisp_space` | `{"fresh"?: bool}` | `{"used_bytes": int, "meetings": int, "limit_bytes"?: int, "checked": iso}` (п. 12). Из кэша службы: в Krisp она ходит не чаще раза в 30 мин и после пробы, корзины, выгрузки; `fresh: true` — замер сейчас (мост отвечает до ~10 с, клиенту — до 60 с). Кэша ещё нет — замер сам |
@@ -33,6 +34,7 @@
 
 - `job.updated` — `Job`
 - `queue.updated` — `Queue`
+- `job.removed` — `{"id": int}`: задание убрано операцией `forget`
 - `alert` — `{"level": "info|warning|critical", "code", "title", "body", "job"?}`; приложение показывает
   уведомление Mac: `info` — пассивное, `critical` — активное.
 
@@ -41,7 +43,8 @@
 ```
 Job   = {"id": int, "key": "youtube:abc", "title": str, "url": str|null, "source": str (ссылка или полный путь к файлу), "state": str, "step_progress": 0..1|null,
          "step_label": str, "frames": str, "attempt": int, "error": {"code","message"}|null,
-         "created": ISO, "updated": ISO, "out_dir": str|null, "step": str, "now": bool, "lang": str|null, "keep_media": bool}
+         "created": ISO, "updated": ISO, "out_dir": str|null, "step": str, "now": bool, "lang": str|null, "keep_media": bool,
+         "duration": float|null (секунды, у `done` — из `audio.json`/`meta.json`; иначе null)}
 Queue = {"paused": bool, "pause_reasons": [str], "running": int, "queued": int,
          "krisp": {"ok": bool, "last_probe": ISO|null, "meeting"?: "<32 hex>", "error"?: {"code","message"}, "space"?: {…},
                    "space_error"?: {"code","message"}, "skipped"?: str}, "youtube": {"logged_in": bool|null, "reason"?: str|null, "checked"?: iso}, "out_dir": str}

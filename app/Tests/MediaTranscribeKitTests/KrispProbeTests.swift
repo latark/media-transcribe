@@ -21,9 +21,9 @@ struct KrispProbeLogicTests {
     #expect(krispNotConfiguredHelp.contains("krisp probe --create"))
     let fine = KrispStatus(ok: true, lastProbe: "2026-12-09T10:00:00Z")
     #expect(!fine.notConfigured)
-    #expect(krispStatusLine(fine, now: t0).hasPrefix("Krisp: всё работает"))
+    #expect(krispStatusLine(fine, now: t0).hasPrefix("Krisp работает"))
     #expect(
-      krispStatusLine(KrispStatus(ok: false), now: t0) == "Krisp: не отвечает как нужно")
+      krispStatusLine(KrispStatus(ok: false), now: t0) == "Krisp не отвечает")
   }
 
   @Test func skippedDecodedFromWire() throws {

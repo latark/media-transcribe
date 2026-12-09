@@ -157,8 +157,43 @@ nonisolated func pieceSuffix(_ stepLabel: String) -> String {
   return ", часть" + stepLabel[range].dropFirst("кусок".count)
 }
 
-/// Строка под названием задания.
-public nonisolated func jobSubtitle(_ job: Job) -> String {
+/// Дата создания коротко: «8 дек»; в другом году — «8 дек 2025».
+public nonisolated func shortDate(_ date: Date, now: Date, calendar: Calendar = .current) -> String
+{
+  let months = [
+    "янв", "фев", "мар", "апр", "мая", "июн", "июл", "авг", "сен", "окт", "ноя", "дек",
+  ]
+  let parts = calendar.dateComponents([.year, .month, .day], from: date)
+  guard let year = parts.year, let month = parts.month, let day = parts.day else { return "" }
+  let text = "\(day) \(months[month - 1])"
+  return calendar.component(.year, from: now) == year ? text : text + " \(year)"
+}
+
+/// Длительность записи: «45 с», «27 мин», «1 ч 05 мин», «2 ч». Меньше секунды или не число — пусто.
+public nonisolated func durationText(_ seconds: Double) -> String {
+  guard seconds.isFinite, seconds >= 1 else { return "" }
+  let total = Int(seconds.rounded())
+  if total < 60 { return "\(total) с" }
+  let minutes = (total + 30) / 60
+  if minutes < 60 { return "\(minutes) мин" }
+  let (h, m) = (minutes / 60, minutes % 60)
+  return m == 0 ? "\(h) ч" : "\(h) ч " + (m < 10 ? "0\(m)" : "\(m)") + " мин"
+}
+
+/// Строка под названием задания. У готового: «Готово · 8 дек · 27 мин» (дата создания, длительность записи).
+public nonisolated func jobSubtitle(_ job: Job, now: Date = .now, calendar: Calendar = .current)
+  -> String
+{
+  if job.state == JobState.done {
+    var parts = [stateLabel(job.state, frames: job.frames)]
+    if let created = parseISO(job.created) {
+      parts.append(shortDate(created, now: now, calendar: calendar))
+    }
+    if let duration = job.duration, !durationText(duration).isEmpty {
+      parts.append(durationText(duration))
+    }
+    return parts.joined(separator: " · ")
+  }
   if job.state == JobState.failed || job.state == JobState.dead, let error = job.error {
     let text = humanError(code: error.code, message: error.message)
     return job.state == JobState.failed ? "Не получилось, попробую позже: " + text : text
@@ -198,21 +233,35 @@ public nonisolated func framesHelp(_ mode: FramesMode) -> String {
   }
 }
 
+// MARK: - Меню задания
+
+public nonisolated let forgetTitle = "Убрать из списка"
+
+/// Служба отказала убрать задание: записи в Krisp ещё лежат, их уберёт служба сама.
+public nonisolated let forgetRefusedText =
+  "Это задание пока нельзя убрать: записи в Krisp ещё не убраны. Служба сделает это сама, попробуйте позже"
+
 // MARK: - Krisp и YouTube
+
+/// «15 ч назад» — как давно это было.
+public nonisolated func ageText(_ date: Date, now: Date) -> String {
+  let minutes = max(0, Int(now.timeIntervalSince(date) / 60))
+  if minutes < 1 { return "только что" }
+  if minutes < 60 { return "\(minutes) мин назад" }
+  if minutes < 24 * 60 { return "\(minutes / 60) ч назад" }
+  return "\(minutes / (24 * 60)) дн. назад"
+}
 
 /// «проверено 15 ч назад» — когда служба в последний раз проверяла Krisp.
 public nonisolated func krispCheckedText(_ checked: Date, now: Date) -> String {
-  let minutes = max(0, Int(now.timeIntervalSince(checked) / 60))
-  if minutes < 1 { return "проверено только что" }
-  if minutes < 60 { return "проверено \(minutes) мин назад" }
-  if minutes < 24 * 60 { return "проверено \(minutes / 60) ч назад" }
-  return "проверено \(minutes / (24 * 60)) дн. назад"
+  "проверено " + ageText(checked, now: now)
 }
 
+/// «Krisp работает · 20 ч назад».
 public nonisolated func krispStatusText(ok: Bool, checked: Date?, now: Date) -> String {
-  let base = ok ? "Krisp: всё работает" : "Krisp: не отвечает как нужно"
+  let base = ok ? "Krisp работает" : "Krisp не отвечает"
   guard let checked else { return base }
-  return base + " (" + krispCheckedText(checked, now: now) + ")"
+  return base + " · " + ageText(checked, now: now)
 }
 
 public nonisolated let krispNotConfiguredText = "Krisp: проверка не настроена"
@@ -248,25 +297,40 @@ public nonisolated let youtubeCheckButton = "Проверить вход"
 public nonisolated let youtubeStatusHelp =
   "Часть роликов YouTube отдаёт только вошедшим в аккаунт. Вход проверяется через расширение «Мост» в профиле youtube."
 
-/// Строка про место: «занято 5,2 из 10 ГБ (157 записей), проверено 12 мин назад».
-public nonisolated func krispSpaceLine(_ space: KrispSpace, now: Date) -> String {
-  let base = krispSpaceText(space)
-  guard let checked = parseISO(space.checked) else { return base }
-  return base + ", " + krispCheckedText(checked, now: now)
+/// Строка про место: «Krisp: 5,3 из 10 ГБ · 159 записей». Время проверки — в подсказке (`krispSpaceHelp`).
+public nonisolated func krispSpaceLine(_ space: KrispSpace) -> String {
+  "Krisp: " + krispSpaceAmount(space) + " · " + krispRecords(space)
 }
 
-/// «занято 5,3 из 10 ГБ (159 записей)»; без лимита — «занято 5,2 ГБ (157 записей)».
-public nonisolated func krispSpaceText(_ space: KrispSpace) -> String {
-  let records = "\(space.meetings) \(plural(space.meetings, "запись", "записи", "записей"))"
-  guard let limit = space.limitBytes, limit > 0 else {
-    return "занято \(krispSize(space.usedBytes)) (\(records))"
+/// Подсказка к строке места: насколько занято и когда проверено.
+public nonisolated func krispSpaceHelp(_ space: KrispSpace, now: Date) -> String {
+  var text =
+    space.level == .normal
+    ? "Сколько места занято записями в Krisp"
+    : "Места мало: удалите ненужные записи в Krisp"
+  if let checked = parseISO(space.checked) {
+    text += ". " + capitalizedFirst(krispCheckedText(checked, now: now))
   }
-  // Единицу пишем один раз: «5,2 из 10 ГБ», но «800 МБ из 10 ГБ».
+  return text
+}
+
+nonisolated func krispRecords(_ space: KrispSpace) -> String {
+  "\(space.meetings) \(plural(space.meetings, "запись", "записи", "записей"))"
+}
+
+/// «5,3 из 10 ГБ»; без лимита — «5,2 ГБ». Единицу пишем один раз: «5,2 из 10 ГБ», но «800 МБ из 10 ГБ».
+nonisolated func krispSpaceAmount(_ space: KrispSpace) -> String {
+  guard let limit = space.limitBytes, limit > 0 else { return krispSize(space.usedBytes) }
   let used = krispSize(space.usedBytes)
   let total = krispSize(limit)
   let unit = String(total.suffix(2))
   let usedShort = used.hasSuffix(unit) ? String(used.dropLast(3)) : used
-  return "занято \(usedShort) из \(total) (\(records))"
+  return "\(usedShort) из \(total)"
+}
+
+/// «занято 5,3 из 10 ГБ (159 записей)»; без лимита — «занято 5,2 ГБ (157 записей)».
+public nonisolated func krispSpaceText(_ space: KrispSpace) -> String {
+  "занято \(krispSpaceAmount(space)) (\(krispRecords(space)))"
 }
 
 /// Что вместо места, когда `krisp_space` не ответил (фраза продолжает «Место в Krisp: узнать не удалось —»).

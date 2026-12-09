@@ -24,6 +24,8 @@ public nonisolated enum ServerEvent: Sendable, Equatable {
   case jobUpdated(Job)
   case queueUpdated(Queue)
   case alert(Alert)
+  /// Задание убрано из списка (`forget`): его номер.
+  case jobRemoved(Int)
   /// Событие, которого эта версия приложения не знает: игнорируем, но не падаем.
   case unknown(String)
 }
@@ -62,6 +64,9 @@ public nonisolated func decodeLine(_ line: Data) throws -> Incoming {
     case "job.updated": return .event(.jobUpdated(try data.decoded(Job.self)))
     case "queue.updated": return .event(.queueUpdated(try data.decoded(Queue.self)))
     case "alert": return .event(.alert(try data.decoded(Alert.self)))
+    case "job.removed":
+      guard case .int(let id)? = data["id"] else { throw WireError.unknownShape }
+      return .event(.jobRemoved(id))
     default: return .event(.unknown(name))
     }
   }

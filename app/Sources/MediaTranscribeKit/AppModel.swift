@@ -127,6 +127,7 @@ public final class AppModel {
   private func handle(server event: ServerEvent) {
     switch event {
     case .jobUpdated(let job): upsert(job)
+    case .jobRemoved(let id): jobs.removeAll { $0.id == id }
     case .queueUpdated(let queue): apply(queue: queue)
     case .alert(let alert):
       let title = alert.job.flatMap { id in jobs.first { $0.id == id }?.title }
@@ -386,6 +387,21 @@ public final class AppModel {
   /// Отмена: файлы шагов удаляются (пользователя об этом предупреждает окно до вызова).
   public func cancel(job: Job) async {
     await simple("cancel", ["job": .int(job.id), "delete_files": .bool(true)])
+  }
+
+  /// «Убрать из списка»: задание и его запись в службе уходят, папка с расшифровкой остаётся.
+  public func forget(job: Job) async {
+    do {
+      try await client.request("forget", ["job": .int(job.id)])
+      jobs.removeAll { $0.id == job.id }
+      lastError = nil
+      lastErrorDetail = nil
+    } catch let error as ServiceError where error.code == "BAD_REQUEST" {
+      lastError = forgetRefusedText
+      lastErrorDetail = errorDetail(code: error.code, message: error.message)
+    } catch {
+      report(error)
+    }
   }
 
   public func open(job: Job, _ target: OpenTarget) async {

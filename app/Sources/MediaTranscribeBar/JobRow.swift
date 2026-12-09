@@ -69,6 +69,10 @@ struct JobRow: View {
         }
         Button("Расшифровать заново…") { confirmingAgain = true }
       }
+      if job.canForget {
+        if job.canOpen { Divider() }
+        Button(forgetTitle) { Task { await model.forget(job: job) } }
+      }
     }
   }
 

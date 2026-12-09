@@ -120,7 +120,20 @@ def test_hello_add_duplicate_subscribe(short_root: Path) -> None:
 
             status = await cli.request("status")
             assert status["result"]["jobs"][0]["state"] == "done"
+            assert status["result"]["jobs"][0]["duration"] == 3.0
             assert status["result"]["queue"]["paused"] is False
+
+            # forget: нет id — BAD_REQUEST, чужой — NOT_FOUND, готовое — убрано, подписчик получает job.removed.
+            assert (await cli.request("forget", {}))["error"]["code"] == "BAD_REQUEST"
+            assert (await cli.request("forget", {"job": 999}))["error"]["code"] == "NOT_FOUND"
+            assert (await cli.request("forget", {"job": job["id"]}))["result"] == {}
+            removed = None
+            while removed is None:
+                ev = await watcher.read()
+                if ev["event"] == "job.removed":
+                    removed = ev["data"]
+            assert removed == {"id": job["id"]}
+            assert (await cli.request("status"))["result"]["jobs"] == []
 
     asyncio.run(go())
 
