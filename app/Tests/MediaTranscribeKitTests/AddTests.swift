@@ -26,7 +26,9 @@ struct AddLogicTests {
 
   @Test func argsCarryOnlyNonDefaults() {
     let plain = addArgs(target: "x", options: AddOptions())
-    #expect(plain == .object(["target": .string("x"), "frames": .string("slides")]))
+    #expect(
+      plain
+        == .object(["target": .string("x"), "frames": .string("slides"), "check": .bool(true)]))
     let full = addArgs(
       target: "x",
       options: AddOptions(
@@ -36,7 +38,7 @@ struct AddLogicTests {
         == .object([
           "target": .string("x"), "frames": .string("interval"), "every": .int(20),
           "lang": .string("ru"), "keep_media": .bool(true), "now": .bool(true),
-          "again": .bool(true),
+          "again": .bool(true), "check": .bool(true),
         ]))
     // `every` только у режима interval.
     #expect(

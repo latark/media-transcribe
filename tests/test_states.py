@@ -55,6 +55,13 @@ def test_invalid_transition_raises() -> None:
         transition(S.UPLOADING, S.VERIFYING)
 
 
+def test_duplicate_pause_after_probing() -> None:
+    """Похоже на расшифрованное: после сведений — пауза, по решению — следующий шаг (ADR 0008)."""
+    assert transition(S.PROBING, S.PAUSED) is S.PAUSED
+    for step in (S.SUBTITLES, S.FETCHING):
+        assert transition(S.PAUSED, step) is step
+
+
 @pytest.mark.parametrize(
     ("subs_mode", "subs_found", "frames_on"),
     list(itertools.product(["manual", "auto", "off"], [False, True], [False, True])),

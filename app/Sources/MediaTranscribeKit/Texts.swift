@@ -194,12 +194,44 @@ public nonisolated func jobSubtitle(_ job: Job, now: Date = .now, calendar: Cale
     }
     return parts.joined(separator: " · ")
   }
+  if job.waitsDecision, let match = job.duplicate {
+    return duplicateText(match, now: now, calendar: calendar)
+  }
   if job.state == JobState.failed || job.state == JobState.dead, let error = job.error {
     let text = humanError(code: error.code, message: error.message)
     return job.state == JobState.failed ? "Не получилось, попробую позже: " + text : text
   }
   let suffix = JobState.working.contains(job.state) ? pieceSuffix(job.stepLabel) : ""
   return stateLabel(job.state, frames: job.frames) + suffix
+}
+
+// MARK: - Уже расшифровано
+
+/// Строка под полем добавления: «Уже расшифровано 9 дек». Дата не разобралась — без неё.
+public nonisolated func alreadyDoneText(
+  _ match: RegistryMatch, now: Date = .now, calendar: Calendar = .current
+) -> String {
+  guard let date = parseISO(match.doneAt) else { return "Уже расшифровано" }
+  return "Уже расшифровано " + shortDate(date, now: now, calendar: calendar)
+}
+
+/// Подсказка к строке «Уже расшифровано»: название и папка прежней расшифровки.
+public nonisolated func alreadyDoneHelp(_ match: RegistryMatch) -> String {
+  [match.title, match.outDir].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")
+}
+
+public nonisolated let alreadyOpenTitle = "Открыть"
+public nonisolated let alreadyAgainTitle = "Заново"
+public nonisolated let decideContinueTitle = "Всё равно расшифровать"
+public nonisolated let decideCancelTitle = "Отменить"
+
+/// Строка задания, которое ждёт решения: «Похоже, уже расшифровано 9 дек: Лекция про торги».
+public nonisolated func duplicateText(
+  _ match: RegistryMatch, now: Date = .now, calendar: Calendar = .current
+) -> String {
+  let more = (match.count ?? 1) > 1 ? " и ещё \((match.count ?? 1) - 1)" : ""
+  let when = parseISO(match.doneAt).map { " " + shortDate($0, now: now, calendar: calendar) } ?? ""
+  return "Похоже, уже расшифровано\(when): \(match.title)\(more)"
 }
 
 /// Сырой код ошибки задания — для подсказки.

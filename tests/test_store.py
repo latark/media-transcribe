@@ -41,11 +41,14 @@ def test_lang_column_added_to_old_base(tmp_path: Path) -> None:
     db = sqlite3.connect(tmp_path / "q.sqlite3")
     db.execute("ALTER TABLE jobs DROP COLUMN lang")
     db.execute("ALTER TABLE jobs DROP COLUMN keep_media")
+    db.execute("ALTER TABLE jobs DROP COLUMN check_registry")  # столбцы и таблица миграции 5
+    db.execute("ALTER TABLE jobs DROP COLUMN duplicate")
+    db.execute("DROP TABLE registry")
     db.execute("PRAGMA user_version=1")
     db.commit()
     db.close()
     store = SQLiteStore(tmp_path / "q.sqlite3")
-    assert store.schema_version() == SCHEMA_VERSION == 4
+    assert store.schema_version() == SCHEMA_VERSION == 5
     old = store.get(job.id)
     assert old is not None and old.lang is None
     assert store.update(job.id, State.QUEUED, NOW, lang="en")

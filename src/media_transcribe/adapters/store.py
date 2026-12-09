@@ -2,7 +2,8 @@
 
 Таблицы: `jobs` (ключ дубля уникален среди неотменённых заданий), `attempts` (вывод каждой попытки шага),
 `queue_state` (пауза очереди и её причины, проба Krisp), `settings` (настройки владельца). Значения
-`queue_state` и `settings` — JSON.
+`queue_state` и `settings` — JSON. `registry` — реестр «уже расшифровывали» (ключ, название, длительность, папка
+результата): строки не уходят ни с `forget`, ни с самоуборкой.
 """
 
 import json
@@ -10,7 +11,7 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
-from ..app.ports import Attempt, Job, NewJob
+from ..app.ports import Attempt, Job, NewJob, RegistryEntry
 from ..core.states import STEPS, State
 
 # Миграции по номеру `user_version`: элемент i переводит схему с версии i на i + 1.
@@ -101,6 +102,26 @@ _MIGRATIONS: tuple[str, ...] = (
     CREATE UNIQUE INDEX jobs_key_live ON jobs(key) WHERE state != 'cancelled';
     CREATE INDEX jobs_state ON jobs(state);
     """,
+    # 5: реестр «уже расшифровывали» (10.12.2026, ADR 0008). Отдельная таблица: `forget` и самоуборка стирают
+    # задания, а память о готовой записи остаётся. Заполнение задним числом (готовые задания и папки результатов)
+    # делает служба при старте (`Service.sync_registry`): нормализовать название SQL не умеет.
+    # `jobs.check_registry` — задание сверяется с реестром по названию после сведений; `jobs.duplicate` — JSON
+    # похожей записи, пока задание ждёт решения (пауза с причиной `duplicate`).
+    """
+    CREATE TABLE registry (
+        key TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        norm_title TEXT NOT NULL,
+        duration REAL,
+        done_at TEXT NOT NULL,
+        out_dir TEXT,
+        source_url TEXT,
+        lang TEXT
+    );
+    CREATE INDEX registry_norm_title ON registry(norm_title);
+    ALTER TABLE jobs ADD COLUMN check_registry INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE jobs ADD COLUMN duplicate TEXT;
+    """,
 )
 
 SCHEMA_VERSION = len(_MIGRATIONS)
@@ -118,6 +139,7 @@ _JOB_FIELDS = frozenset(
         "result_dir",
         "now",
         "lang",
+        "duplicate",
     }
 )
 _ACTIVE = tuple(str(s) for s in (State.QUEUED, State.FAILED, *STEPS))
@@ -169,7 +191,8 @@ class SQLiteStore:
                 return _job(row), True
             cur = self._db.execute(
                 "INSERT INTO jobs (key, source, url, title, state, step, frames, every, subs, out, now, lang,"
-                " keep_media, created, updated) VALUES (?, ?, ?, ?, 'queued', 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " keep_media, check_registry, created, updated)"
+                " VALUES (?, ?, ?, ?, 'queued', 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     new.key,
                     new.source,
@@ -182,6 +205,7 @@ class SQLiteStore:
                     int(o.now),
                     o.lang,
                     int(o.keep_media),
+                    int(o.check and not o.again),  # «заново» — владелец знает, что запись уже была
                     now,
                     now,
                 ),
@@ -191,6 +215,10 @@ class SQLiteStore:
 
     def get(self, job_id: int) -> Job | None:
         row = self._db.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+        return None if row is None else _job(row)
+
+    def live(self, key: str) -> Job | None:
+        row = self._db.execute("SELECT * FROM jobs WHERE key = ? AND state != 'cancelled'", (key,)).fetchone()
         return None if row is None else _job(row)
 
     def recent(self, limit: int) -> list[Job]:
@@ -265,6 +293,33 @@ class SQLiteStore:
             for r in rows
         ]
 
+    # --- реестр «уже расшифровывали» ---
+
+    def registry_get(self, key: str) -> RegistryEntry | None:
+        row = self._db.execute("SELECT * FROM registry WHERE key = ?", (key,)).fetchone()
+        return None if row is None else _entry(row)
+
+    def registry_by_title(self, norm_title: str) -> list[RegistryEntry]:
+        rows = self._db.execute(
+            "SELECT * FROM registry WHERE norm_title = ? ORDER BY done_at DESC, key", (norm_title,)
+        ).fetchall()
+        return [_entry(r) for r in rows]
+
+    def registry_put(self, entry: RegistryEntry, *, replace: bool) -> bool:
+        e = entry
+        verb = "INSERT OR REPLACE" if replace else "INSERT OR IGNORE"
+        with self._tx():
+            cur = self._db.execute(
+                f"{verb} INTO registry (key, title, norm_title, duration, done_at, out_dir, source_url, lang)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (e.key, e.title, e.norm_title, e.duration, e.done_at, e.out_dir, e.source_url, e.lang),
+            )
+        return cur.rowcount == 1
+
+    def registry_out_dirs(self) -> set[str]:
+        rows = self._db.execute("SELECT out_dir FROM registry WHERE out_dir IS NOT NULL").fetchall()
+        return {str(r[0]) for r in rows}
+
     # --- очередь и настройки ---
 
     def queue_get(self, name: str) -> object:
@@ -314,6 +369,8 @@ def _sql_value(v: object) -> object:
         return int(v)
     if isinstance(v, State):
         return str(v)
+    if isinstance(v, dict):
+        return json.dumps(v, ensure_ascii=False)
     return v
 
 
@@ -342,4 +399,20 @@ def _job(r: Any) -> Job:
         updated=row["updated"],
         lang=row["lang"],
         keep_media=bool(row["keep_media"]),
+        check_registry=bool(row["check_registry"]),
+        duplicate=json.loads(row["duplicate"]) if row["duplicate"] else None,
+    )
+
+
+def _entry(r: Any) -> RegistryEntry:
+    row: sqlite3.Row = r
+    return RegistryEntry(
+        key=row["key"],
+        title=row["title"],
+        norm_title=row["norm_title"],
+        duration=row["duration"],
+        done_at=row["done_at"],
+        out_dir=row["out_dir"],
+        source_url=row["source_url"],
+        lang=row["lang"],
     )

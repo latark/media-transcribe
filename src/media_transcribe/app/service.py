@@ -34,12 +34,12 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import cast
 
-from ..core import chunks, jobkey, krisp_space, krisp_tree, language, quality, retry, transcript
+from ..core import chunks, jobkey, krisp_space, krisp_tree, language, quality, registry, retry, transcript
 from ..core import errors as E
 from ..core.errors import MTError
 from ..core.states import FINAL, WORKING, State, next_state, transition
 from .paths import Paths
-from .ports import JSON, Attempt, Job, NewJob, Options, Ports, Store
+from .ports import JSON, Attempt, Job, NewJob, Options, Ports, RegistryEntry, Store
 from .profile_wake import ProfileLaunchError
 
 S = State
@@ -111,8 +111,20 @@ _TRASH_RETRY = 3600.0
 _KEEP_FOR_TRASH = frozenset({"krisp.json", "audio.json"})
 # Удачная проба снимает паузу только по кодам, которые проба и проверяет (мост, вход, форма ответа).
 PROBE_CLEARS = frozenset({E.SHAPE, E.NOT_LOGGED_IN, E.NO_BRIDGE, *retry.BRIDGE_PROFILE_CODES})
+# Пауза задания из-за похожей записи в реестре: ждёт решения владельца (операция `decide`).
+DUPLICATE_REASON = "duplicate"
+DUPLICATE_LABEL = "Похоже, уже расшифровано"
 
 type Listener = Callable[[str, JSON], None]
+
+
+class AlreadyDone(Exception):
+    """`add` с `check`: запись с этим ключом уже расшифрована, папка результата на месте. Задание не ставится;
+    сокет отвечает `{"already": view}` (docs/reference/protocol.md)."""
+
+    def __init__(self, view: JSON) -> None:
+        super().__init__(f"уже расшифровано: {view.get('out_dir')}")
+        self.view = view
 
 
 @dataclass(frozen=True, slots=True)
@@ -243,6 +255,9 @@ class Service:
     def job_view(self, job: Job) -> JSON:
         run = self._running.get(job.id)
         label = (run.label if run and run.label else None) or LABELS[job.state]
+        duplicate = job.duplicate if _waits_decision(job) else None
+        if duplicate is not None:
+            label = DUPLICATE_LABEL
         error = {"code": job.error_code, "message": job.error_message or ""} if job.error_code else None
         return {
             "id": job.id,
@@ -264,6 +279,8 @@ class Service:
             "updated": job.updated,
             "out_dir": job.result_dir or job.out,
             "duration": self._duration(job),
+            "pause_reason": job.pause_reason if job.state is S.PAUSED else None,
+            "duplicate": duplicate,
         }
 
     def _duration(self, job: Job) -> float | None:
@@ -319,15 +336,122 @@ class Service:
             sha = await asyncio.to_thread(_sha256, path)
             new = NewJob(key=jobkey.file_key(sha), source=str(path), url=None, title=opts.title or path.name,
                          options=opts)  # fmt: skip
+        if opts.check and not opts.again:
+            # Реестр — до постановки, без сети: ключ уже известен. Незаконченное задание с тем же ключом важнее
+            # реестра (его вернёт store.add как есть); готовое с папкой на месте — «уже расшифровано».
+            live = self.store.live(new.key)
+            if live is None or live.state is S.DONE:
+                view = self._already(new.key, live)
+                if view is not None:
+                    raise AlreadyDone(view)
         job, existing = self.store.add(new, self._iso())
         # Заново: готовое задание уходит в cancelled (результат в папке вывода остаётся), ключ свободен.
         # Незаконченное не трогаем: переход из done база проверяет сама (update с ожидаемым состоянием).
-        if existing and opts.again and self.store.update(job.id, S.DONE, self._iso(), state=S.CANCELLED):
+        # С `check` готовое задание дошло сюда, только если его папки результата уже нет: делаем заново без флага.
+        redo = opts.again or opts.check
+        if existing and redo and self.store.update(job.id, S.DONE, self._iso(), state=S.CANCELLED):
             self._job_changed(self._job(job.id))
             job, existing = self.store.add(new, self._iso())
         if not existing:
             self._job_changed(job)
         return job, existing
+
+    # --- реестр «уже расшифровывали» (docs/architecture.md, «Реестр и дубли», ADR 0008) ---
+
+    def _already(self, key: str, done: Job | None) -> JSON | None:
+        """Запись с ключом `key` уже расшифрована и её папка на месте: вид для ответа `already`. Удалённая с диска
+        папка повтором не считается — удалённое можно сделать заново без `again`."""
+        entry = self.store.registry_get(key)
+        if entry is not None and _dir_exists(entry.out_dir):
+            return _already_view(entry, "key")
+        if done is not None and _dir_exists(done.result_dir):  # готовое задание, а в реестре его нет
+            return _already_view(self._registry_entry(done), "key")
+        return None
+
+    def _registry_entry(self, job: Job) -> RegistryEntry:
+        """Строка реестра для готового задания: название и длительность — из `meta.json` (папка задания, иначе
+        папка результата), дата — когда задание стало `done`."""
+        dirs = [self.paths.job_dir(job.id)] + ([Path(job.result_dir)] if job.result_dir else [])
+        meta: JSON = {}
+        for d in dirs:
+            if (d / "meta.json").is_file():
+                with contextlib.suppress(OSError, ValueError, MTError):
+                    meta = _read_json(d / "meta.json")
+                    break
+        platform = meta.get("title")
+        # Название площадки — для сверки (то же у зеркала и перезалива); своё название владельца — для показа.
+        match_title = platform if isinstance(platform, str) and platform and platform != job.source else job.title
+        return RegistryEntry(
+            key=job.key,
+            title=job.title,
+            norm_title=registry.norm_title(match_title),
+            duration=self._duration(job) or _num(meta.get("duration")),
+            done_at=job.updated,
+            out_dir=job.result_dir,
+            source_url=job.url,
+            lang=job.lang,
+        )
+
+    def _record_done(self, job_id: int) -> None:
+        """Задание дошло до `done`: строка реестра заменяет прежнюю с тем же ключом (новая папка, новая дата)."""
+        job = self.store.get(job_id)
+        if job is not None and job.state is S.DONE:
+            self.store.registry_put(self._registry_entry(job), replace=True)
+
+    def sync_registry(self) -> int:
+        """Заполнение реестра задним числом, при старте службы: готовые задания базы, затем папки результатов
+        (`<out_root>/*/meta.json`). Прежние строки не меняются, повтор ничего не добавляет. Ключ папки — из блока
+        `source` (`<kind>:<id>`); без него (результаты до 09.12.2026) — `legacy:<имя папки>`: такая строка
+        участвует только в сверке по названию. Возвращает, сколько строк добавлено."""
+        added = 0
+        for job in self.store.in_states((S.DONE,)):
+            added += self.store.registry_put(self._registry_entry(job), replace=False)
+        known = self.store.registry_out_dirs()
+        root = self.paths.out_root
+        folders = sorted(p for p in root.iterdir() if p.is_dir()) if root.is_dir() else []
+        for d in folders:
+            if str(d) in known:
+                continue
+            entry = _folder_entry(d)
+            if entry is not None:
+                added += self.store.registry_put(entry, replace=False)
+        return added
+
+    def _similar(self, job: Job) -> JSON | None:
+        """После сведений: запись с тем же названием и длительностью, но другим ключом уже расшифрована, и её папка
+        на месте — вид первой из них (`match: "title"`, `count` — сколько всего). Иначе None."""
+        try:
+            meta = _read_json(self.paths.job_dir(job.id) / "meta.json")
+        except (OSError, ValueError, MTError):
+            return None
+        title = meta.get("title")
+        if not isinstance(title, str) or not title or title == job.source:
+            return None  # названия нет: площадка не отдала, у ссылки вместо него адрес
+        norm = registry.norm_title(title)
+        if not registry.comparable(norm):
+            return None
+        seconds = _num(meta.get("duration"))
+        found = [
+            e
+            for e in self.store.registry_by_title(norm)
+            if e.key != job.key and registry.same_length(e.duration, seconds) and _dir_exists(e.out_dir)
+        ]
+        if not found:
+            return None
+        return {**_already_view(found[0], "title"), "count": len(found)}
+
+    async def decide(self, job_id: int, action: str) -> None:
+        """Операция `decide`: решение по заданию, которое ждёт из-за похожей записи. `continue` — дальше с того же
+        шага (в реестре сверки больше нет), `cancel` — отмена с удалением рабочих файлов."""
+        job = self._job(job_id)
+        if not _waits_decision(job):
+            raise MTError(E.BAD_REQUEST, f"задание {job_id} не ждёт решения о повторе")
+        if action == "continue":
+            self._job_changed(self._move(job, job.step, pause_reason=None, duplicate=None))
+        elif action == "cancel":
+            await self.cancel(job_id, delete_files=True)
+        else:
+            raise MTError(E.BAD_REQUEST, "action — continue или cancel")
 
     def pause(self, job_id: int | None, reason: str | None = None) -> None:
         """Пауза очереди с причиной (без причины — user) или задания (у задания причин нет)."""
@@ -356,7 +480,7 @@ class Service:
         job = self._job(job_id)
         if job.state is not S.PAUSED:
             raise MTError(E.BAD_REQUEST, f"задание в состоянии {job.state}, а не на паузе")
-        self._job_changed(self._move(job, job.step, pause_reason=None))
+        self._job_changed(self._move(job, job.step, pause_reason=None, duplicate=None))
 
     async def cancel(self, job_id: int, delete_files: bool) -> None:
         job = self._job(job_id)
@@ -797,6 +921,10 @@ class Service:
     async def run(self, stop: asyncio.Event) -> None:
         """Рабочий режим: по исполнителю на ресурс, пока не придёт `stop`."""
         self.recover()
+        try:
+            self.sync_registry()
+        except Exception:  # реестр не держит службу: без заполнения задним числом сверяются новые записи
+            traceback.print_exc()
         # Один исполнитель на ресурс — это и есть «одно тяжёлое действие за раз» на каждом ресурсе.
         workers = [asyncio.create_task(self._worker(r)) for r in RESOURCES]
         workers.append(asyncio.create_task(self._prober()))
@@ -926,8 +1054,19 @@ class Service:
             fields["result_dir"] = outcome.result_dir
         if outcome.lang and outcome.lang != job.lang:
             fields["lang"] = outcome.lang
+        similar = self._similar(job) if step is S.PROBING and job.check_registry else None
+        if similar is not None:
+            # Похоже на уже расшифрованное: ждём решения владельца, шаг — следующий после сведений.
+            fields.update(pause_reason=DUPLICATE_REASON, duplicate=similar)
+            if self.store.update(job.id, step, self._iso(), **fields, step=outcome.next, state=S.PAUSED):
+                more = f" (и ещё {similar['count'] - 1})" if similar["count"] > 1 else ""
+                body = f"{similar['title']}, {_day(str(similar['done_at']))}{more}"
+                self._alert("warning", E.DUPLICATE, "Похоже, уже расшифровано", body, job.id)
+            return
         # Паузу или отмену во время шага не перетираем: файл шага остался, шаг при возврате пропустится.
-        self.store.update(job.id, step, self._iso(), **fields, step=outcome.next, state=outcome.next)
+        done = self.store.update(job.id, step, self._iso(), **fields, step=outcome.next, state=outcome.next)
+        if done is not None and done.state is S.DONE:
+            self._record_done(job.id)
 
     def _fail(self, job: Job, step: State, started: str, err: MTError, output: str | None) -> None:
         attempt = job.attempt + 1
@@ -1215,6 +1354,64 @@ def _result_meta(job: Job, d: Path, media_sha256: str | None) -> JSON:
     if media_sha256 is not None:
         meta["sha256"] = media_sha256
     return meta
+
+
+def _waits_decision(job: Job) -> bool:
+    """Задание на паузе из-за похожей записи в реестре: ждёт `decide`."""
+    return job.state is S.PAUSED and job.pause_reason == DUPLICATE_REASON
+
+
+def _dir_exists(path: str | None) -> bool:
+    return path is not None and path != "" and Path(path).is_dir()
+
+
+def _already_view(entry: RegistryEntry, match: str) -> JSON:
+    """Запись реестра для клиента: ответ `add` (`already`) и поле `duplicate` задания."""
+    return {
+        "key": entry.key,
+        "title": entry.title,
+        "done_at": entry.done_at,
+        "out_dir": entry.out_dir,
+        "source_url": entry.source_url,
+        "duration": entry.duration,
+        "match": match,
+    }
+
+
+def _day(iso: str) -> str:
+    """Дата для уведомления: «09.12.2026»; не дата — как есть."""
+    try:
+        return datetime.fromisoformat(iso).astimezone().strftime("%d.%m.%Y")
+    except ValueError:
+        return iso
+
+
+def _folder_entry(d: Path) -> RegistryEntry | None:
+    """Строка реестра из папки результата (`meta.json`): ключ — из блока `source`, без него — `legacy:<папка>`;
+    дата — время `meta.json`. Нет `meta.json` или он не читается — None."""
+    try:
+        meta = _read_json(d / "meta.json")
+        stamp = (d / "meta.json").stat().st_mtime
+    except (OSError, ValueError, MTError):
+        return None
+    raw = meta.get("source")
+    source = cast(JSON, raw) if isinstance(raw, dict) else {}
+    kind, ident, url = source.get("kind"), source.get("id"), source.get("url")
+    has_key = isinstance(kind, str) and kind and isinstance(ident, str) and ident
+    key = f"{kind}:{ident}" if has_key else registry.legacy_key(d.name)
+    title = meta.get("title")
+    title = title if isinstance(title, str) and title else d.name
+    lang = meta.get("lang")
+    return RegistryEntry(
+        key=key,
+        title=title,
+        norm_title=registry.norm_title(title),
+        duration=_num(meta.get("duration")),
+        done_at=datetime.fromtimestamp(stamp, UTC).isoformat(timespec="milliseconds"),
+        out_dir=str(d),
+        source_url=url if isinstance(url, str) and url else None,
+        lang=lang if isinstance(lang, str) and lang else None,
+    )
 
 
 def _keep_media(src: Path, out: Path) -> str:

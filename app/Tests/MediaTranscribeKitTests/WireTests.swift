@@ -73,7 +73,7 @@ struct WireTests {
   @Test func addResult() throws {
     let json = #"{"job":\#(Fixtures.job(id: 9, state: "queued")),"existing":true}"#
     let r: AddResult = try JSONDecoder().decode(AddResult.self, from: line(json))
-    #expect(r.existing && r.job.id == 9)
+    #expect(r.existing && r.job?.id == 9 && r.already == nil)
   }
 
   @Test func statusResult() throws {

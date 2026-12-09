@@ -120,6 +120,27 @@ struct MainView: View {
     if let notice = model.lastNotice {
       Text(notice).font(.caption).foregroundStyle(.secondary)
     }
+    if let already = model.alreadyDone {
+      // Первая строка прокручиваемой части — сразу под полем; высоту окна не меняет.
+      HStack(alignment: .firstTextBaseline, spacing: 8) {
+        Label(alreadyDoneText(already.match), systemImage: "checkmark.circle")
+          .font(.caption)
+          .lineLimit(1)
+          .help(alreadyDoneHelp(already.match))
+        Spacer(minLength: 4)
+        if already.match.outDir != nil {
+          Button(alreadyOpenTitle) { model.openAlreadyDone() }
+            .help("Показать папку с прежней расшифровкой в Finder")
+        }
+        Button(alreadyAgainTitle) { Task { await model.addAlreadyDoneAgain() } }
+          .help("Расшифровать ещё раз: прежняя расшифровка останется в папке")
+        Button("Скрыть", systemImage: "xmark") { model.dismissAlreadyDone() }
+          .labelStyle(.iconOnly)
+          .help("Скрыть")
+      }
+      .font(.caption)
+      .buttonStyle(.borderless)
+    }
     if let queue = model.queue, queue.paused {
       VStack(alignment: .leading, spacing: 2) {
         ForEach(queue.pauseReasons, id: \.self) { reason in

@@ -12,12 +12,13 @@
 | op | args | result |
 |---|---|---|
 | `hello` | `{"v": 1, "client": "bar\|cli"}` | `{"v": 1, "server": "<версия пакета>"}` |
-| `add` | `{"target", "frames"?, "every"?, "subs"?, "title"?, "out"?, "now"?, "lang"?, "keep_media"?, "again"?}` | `{"job": Job, "existing": bool}` |
+| `add` | `{"target", "frames"?, "every"?, "subs"?, "title"?, "out"?, "now"?, "lang"?, "keep_media"?, "again"?, "check"?}` | `{"job": Job, "existing": bool}`; с `check: true` и записью в реестре — `{"already": Registry}` без задания (см. «Реестр и дубли») |
 | `status` | `{}` | `{"queue": Queue, "jobs": [Job]}` (последние 50) |
 | `pause` | `{"job"?: id, "reason"?: "user\|power\|thermal"}` | `{}` (без `job` — вся очередь) |
 | `resume` | `{"job"?: id, "reason"?}` | `{}` |
 | `cancel` | `{"job": id, "delete_files": bool}` | `{}` |
 | `retry` | `{"job": id}` | `{}` |
+| `decide` | `{"job": id, "action": "continue\|cancel"}` | `{}` — решение по заданию, которое ждёт из-за похожей записи (`pause_reason: "duplicate"`): `continue` — дальше со следующего шага после сведений, `cancel` — как `cancel` с `delete_files`. Задание не ждёт решения или другое `action` — `BAD_REQUEST` |
 | `forget` | `{"job": id}` | `{}` — убирает из списка и базы задание в `done`, `cancelled` или `dead` (попытки уходят каскадом, рабочая папка службы `jobs/<id>` тоже). Папка результата (`out_dir`) остаётся. `queued`, `paused`, `failed`, работающее — `BAD_REQUEST`; неубранные встречи Krisp (`krisp.json`) — `BAD_REQUEST` «сначала уборка» (встречи не трогает, их уберёт `cancel` или самоуборка); нет задания — `NOT_FOUND`. Номер не переиспользуется: после `forget` новое задание получает номер больше всех прежних (`AUTOINCREMENT`) |
 | `open` | `{"job": id, "what": "transcript\|folder"}` | `{"path": "..."}` (открывает клиент) |
 | `speakers` | `{"job": id, "names"?: {"1": "Имя"}}` — ключ как в подписи `transcript.md` («2:1» у кусков); пустое имя — подпись по умолчанию; без `names` — только список | `{"speakers": {ключ: подпись}}` |
@@ -44,7 +45,10 @@
 Job   = {"id": int, "key": "youtube:abc", "title": str, "url": str|null, "source": str (ссылка или полный путь к файлу), "state": str, "step_progress": 0..1|null,
          "step_label": str, "frames": str, "attempt": int, "error": {"code","message"}|null,
          "created": ISO, "updated": ISO, "out_dir": str|null, "step": str, "now": bool, "lang": str|null, "keep_media": bool,
-         "duration": float|null (секунды, у `done` — из `audio.json`/`meta.json`; иначе null)}
+         "duration": float|null (секунды, у `done` — из `audio.json`/`meta.json`; иначе null),
+         "pause_reason": "user"|"duplicate"|null (только у `paused`), "duplicate": Registry|null (у ждущего решения)}
+Registry = {"key": str, "title": str, "done_at": ISO, "out_dir": str|null, "source_url": str|null,
+         "duration": float|null, "match": "key"|"title", "count"?: int (у `title` — сколько похожих)}
 Queue = {"paused": bool, "pause_reasons": [str], "running": int, "queued": int,
          "krisp": {"ok": bool, "last_probe": ISO|null, "meeting"?: "<32 hex>", "error"?: {"code","message"}, "space"?: {…},
                    "space_error"?: {"code","message"}, "skipped"?: str}, "youtube": {"logged_in": bool|null, "reason"?: str|null, "checked"?: iso,
@@ -138,3 +142,29 @@ sha256 файла). `url` — нормализованная ссылка, у ф
 `cancel`: неубранные встречи Krisp задания из его `krisp.json` сразу уходят в корзину (любое состояние, кроме `done`; страж качества не нужен). Выполняющееся задание — после остановки шага; с `delete_files` — до удаления папки. Ошибка корзины отмену не ломает: задание `cancelled`, `alert`, встречи уберёт самоуборка через 7 суток (у `dead` и `cancelled` без отмены вручную — тоже).
 
 `add` с `again: true`: если задание с тем же ключом готово (`done`), оно переходит в `cancelled` (папка результата остаётся) и ставится новое; незаконченное возвращается как есть (`existing: true`).
+
+## Реестр и дубли (10.12.2026, ADR 0008)
+
+Служба помнит всё, что уже расшифровала: таблица `registry` (ключ записи, название, длительность, дата, папка
+результата). Строка появляется, когда задание становится `done`; `forget` и самоуборка её не трогают. Сверка
+включается только аргументом `check: true` в `add` — его шлют приложение и CLI.
+
+- **По ключу, сразу.** `add` с `check: true` без `again`: ключ записи есть в реестре (или готовое задание с этим
+  ключом), и папка результата на месте — задание не ставится, ответ `{"already": Registry}` с `match: "key"`. Сети
+  нет: ключ считается из ссылки или пути. Папку удалили — это не повтор: прежнее готовое задание уходит в
+  `cancelled`, ставится новое (как с `again`). Незаконченное задание с этим ключом возвращается как есть
+  (`{"job", "existing": true}`).
+- **По названию и длительности, после сведений.** У задания, поставленного с `check`, после шага `probing`
+  служба сравнивает название площадки и длительность с реестром: название приводится к нижнему регистру, `ё` → `е`,
+  знаки и пробелы схлопываются; короче 12 знаков не сравнивается; длительность совпадает в пределах ±3 % или ±20 с.
+  Строки с тем же ключом, без папки и без длительности не в счёт; записи без названия не сравниваются. Нашлось —
+  задание в `paused` с `pause_reason: "duplicate"` и полем `duplicate` (первая, самая новая, `match: "title"`,
+  `count` — сколько всего), `step` — следующий после сведений шаг. Следом `alert` `warning`, код `DUPLICATE`,
+  заголовок «Похоже, уже расшифровано», текст «<название>, <ДД.ММ.ГГГГ>». Решение — `decide`; `resume` задания
+  тоже снимает паузу и продолжает.
+- **`again: true`** — без сверки: поведение как до реестра.
+- **Без `check`** (expert-corpus, `media_transcribe.lib`, старые клиенты) — ничего не меняется: ответа `already` и
+  паузы по названию нет, `add` возвращает `{"job", "existing"}`, готовое задание с тем же ключом — `existing: true`.
+- **Заполнение задним числом** — при каждом старте службы, повтор ничего не добавляет: готовые задания базы, затем
+  папки `<out_root>/*/meta.json`. Ключ папки — из блока `source` (`<kind>:<id>`); у результатов без него —
+  `legacy:<имя папки>`, такая строка участвует только в сверке по названию.

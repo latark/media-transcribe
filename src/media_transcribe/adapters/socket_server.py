@@ -17,7 +17,7 @@ from typing import Any, cast
 from .. import __version__
 from ..app.paths import Paths
 from ..app.ports import JSON, Options
-from ..app.service import Service
+from ..app.service import AlreadyDone, Service
 from ..core import errors as E
 from ..core.errors import MTError
 
@@ -259,9 +259,18 @@ async def _add(c: _Conn, a: JSON) -> JSON:
         lang=_opt_str(a, "lang"),
         keep_media=_opt_bool(a, "keep_media"),
         again=_opt_bool(a, "again"),
+        check=_opt_bool(a, "check"),
     )
-    job, existing = await c.service.add(target, opts)
+    try:
+        job, existing = await c.service.add(target, opts)
+    except AlreadyDone as done:  # только с `check`: клиенты без него (expert-corpus) получают `job`, как раньше
+        return {"already": done.view}
     return {"job": c.service.job_view(job), "existing": existing}
+
+
+async def _decide(c: _Conn, a: JSON) -> JSON:
+    await c.service.decide(_need_int(a, "job"), _opt_str(a, "action", frozenset({"continue", "cancel"})) or "")
+    return {}
 
 
 async def _status(c: _Conn, a: JSON) -> JSON:
@@ -344,6 +353,7 @@ _HANDLERS: dict[str, Handler] = {
     "cancel": _cancel,
     "retry": _retry,
     "forget": _forget,
+    "decide": _decide,
     "open": _open,
     "speakers": _speakers,
     "subscribe": _subscribe,
