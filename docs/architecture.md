@@ -104,6 +104,8 @@ queued → probing → subtitles → fetching → audio → frames → uploading
   `SHAPE` (ответ Krisp/моста не той формы), `NOT_LOGGED_IN` (мост, YouTube), `KRISP_NO_SPACE` (403 на `/import`),
   `DISK_FULL` (и любой `ENOSPC`), `NO_BRIDGE`, коды профиля моста (`AMBIGUOUS_PROFILE`, `PROFILE_NOT_RUNNING`, `WRONG_PROFILE`). Шаг не засчитывается: после `resume` задание продолжит его.
 
+Номера заданий (`jobs.id`) — `INTEGER PRIMARY KEY AUTOINCREMENT` (схема базы 4): номер не переиспользуется, даже когда последнее задание убрано `forget`; уведомления, приложение и журналы не указывают на чужое задание. Миграция 4 пересоздаёт `jobs` с теми же номерами в одной транзакции.
+
 Папка задания: `~/Library/Application Support/media-transcribe/jobs/<id>/` —
 `meta.json` (сведения: название, длительность, есть ли картинка, язык), `subs.json` (итог поиска субтитров, и когда их нет), `media.*`, `audio.mp3`,
 `audio.json` (длительность, конец речи, куски для Krisp), `audio_<n>.mp3` (куски, только у длинной записи),
