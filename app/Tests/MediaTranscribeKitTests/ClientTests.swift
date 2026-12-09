@@ -337,6 +337,81 @@ struct ModelTests {
       server.receivedRequests.last { $0.op == "resume" }?.args["reason"]?.stringValue == "power")
   }
 
+  private func energyServer() -> FakeServer {
+    FakeServer { r in
+      func queueEvent(_ reasons: String) -> String {
+        #"{"event":"queue.updated","data":\#(Fixtures.queue(paused: reasons != "[]", reasons: reasons))}"#
+      }
+      switch r.op {
+      case "pause":
+        let reason = r.args["reason"]?.stringValue ?? "user"
+        return [FakeServer.ok(r.id), queueEvent(#"["\#(reason)"]"#)]
+      case "resume": return [FakeServer.ok(r.id), queueEvent("[]")]
+      default: return FakeServer.defaultHandler(r)
+      }
+    }
+  }
+
+  private func pauses(_ server: FakeServer) -> Int {
+    server.receivedRequests.filter { $0.op == "pause" }.count
+  }
+
+  @Test func manualResumeKeepsPowerPauseOff() async {
+    let server = energyServer()
+    server.start()
+    defer { server.stop() }
+    let model = AppModel(client: makeClient(server))
+    model.start()
+    defer { model.stop() }
+    #expect(await waitUntil { model.queue != nil })
+    model.setEnergy(desired: .power)
+    #expect(await waitUntil { pauses(server) == 1 })
+    #expect(await waitUntil { model.queue?.pauseReasons == ["power"] })
+    await model.resumeQueue()
+    #expect(await waitUntil { model.queue?.pauseReasons == [] })
+    try? await Task.sleep(for: .milliseconds(300))
+    #expect(pauses(server) == 1)  // сняли вручную — энергия паузу не возвращает
+    model.setEnergy(desired: .power)  // то же состояние ещё раз
+    try? await Task.sleep(for: .milliseconds(200))
+    #expect(pauses(server) == 1)
+    model.setEnergy(desired: nil)
+    model.setEnergy(desired: .power)  // энергосостояние сменилось и вернулось
+    #expect(await waitUntil { pauses(server) == 2 })
+  }
+
+  @Test func thermalPauseIsAlwaysReapplied() async {
+    let server = energyServer()
+    server.start()
+    defer { server.stop() }
+    let model = AppModel(client: makeClient(server))
+    model.start()
+    defer { model.stop() }
+    #expect(await waitUntil { model.queue != nil })
+    model.setEnergy(desired: .thermal)
+    #expect(await waitUntil { model.queue?.pauseReasons == ["thermal"] })
+    await model.resumeQueue()
+    #expect(await waitUntil { pauses(server) == 2 })
+    #expect(
+      server.receivedRequests.last { $0.op == "pause" }?.args["reason"]?.stringValue == "thermal")
+  }
+
+  @Test func resumeDespiteEnergySendsOnlyThatReason() async {
+    let server = energyServer()
+    server.start()
+    defer { server.stop() }
+    let model = AppModel(client: makeClient(server))
+    model.start()
+    defer { model.stop() }
+    #expect(await waitUntil { model.queue != nil })
+    model.setEnergy(desired: .power)
+    #expect(await waitUntil { model.queue?.pauseReasons == ["power"] })
+    await model.resumeDespiteEnergy()
+    let resume = server.receivedRequests.last { $0.op == "resume" }
+    #expect(resume?.args["reason"]?.stringValue == "power")
+    try? await Task.sleep(for: .milliseconds(300))
+    #expect(pauses(server) == 1)
+  }
+
   @Test func energyPauseIsReappliedAfterServiceRestart() async {
     // Служба перезапустилась и забыла нашу паузу: после переподключения ставим снова.
     let server = FakeServer()

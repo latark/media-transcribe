@@ -58,6 +58,35 @@ public nonisolated func energyActions(applied: PauseReason?, desired: PauseReaso
   return actions
 }
 
+/// Решение об энергопаузе с учётом ручного «Продолжить»: энергосбережение не ставит паузу снова, пока
+/// энергосостояние не сменится; перегрев (`thermal`) ставит паузу всегда.
+public nonisolated struct EnergyPolicy: Sendable, Equatable {
+  /// Какую паузу просит система сейчас (`desiredEnergyPause`).
+  public private(set) var desired: PauseReason?
+  /// Пауза, поверх которой человек нажал «Продолжить»: с той же причиной её не ставим.
+  public private(set) var overridden: PauseReason?
+
+  public init() {}
+
+  /// Что нужно держать службе: `nil` — ничего (нет причины или человек её отклонил).
+  public var effective: PauseReason? {
+    guard let desired else { return nil }
+    if desired == .thermal { return desired }
+    return desired == overridden ? nil : desired
+  }
+
+  /// Система сообщила состояние. Сменилось — ручное решение больше не действует.
+  public mutating func setDesired(_ reason: PauseReason?) {
+    if reason != desired { overridden = nil }
+    desired = reason
+  }
+
+  /// Человек нажал «Продолжить»: сегодняшнюю энергопаузу не возвращаем. Перегрев это не отменяет.
+  public mutating func manualResume() {
+    overridden = desired == .power ? desired : nil
+  }
+}
+
 // MARK: - Иконка
 
 /// Пометка состояния на шаблонном значке строки меню (рисует приложение).

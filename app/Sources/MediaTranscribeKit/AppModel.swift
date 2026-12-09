@@ -58,7 +58,7 @@ public final class AppModel {
   @ObservationIgnored private var spaceInFlight = false
   /// Что мы сами поставили из-за энергии: на переподключении сверяем с очередью.
   @ObservationIgnored private var energyApplied: PauseReason?
-  @ObservationIgnored private var energyDesired: PauseReason?
+  @ObservationIgnored private var energy = EnergyPolicy()
 
   public init(
     client: ServiceClient, doneBatchDelay: Duration = .seconds(3),
@@ -231,7 +231,17 @@ public final class AppModel {
   public func pauseQueue() async { await simple("pause", ["reason": .string("user")]) }
 
   /// Кнопка «Продолжить» у очереди: без `reason` служба снимает все причины (ручное решение).
-  public func resumeQueue() async { await simple("resume", [:]) }
+  /// Энергопаузу, которую человек снял сам, приложение снова не ставит, пока энергосостояние не сменится.
+  public func resumeQueue() async {
+    energy.manualResume()  // до запроса: служба пришлёт queue.updated раньше ответа
+    await simple("resume", [:])
+  }
+
+  /// «Продолжить всё равно» у паузы из-за энергосбережения: снимает только её, остальные причины остаются.
+  public func resumeDespiteEnergy() async {
+    energy.manualResume()
+    await simple("resume", ["reason": .string(PauseReason.power.rawValue)])
+  }
 
   public func pause(job: Job) async { await simple("pause", ["job": .int(job.id)]) }
   public func resume(job: Job) async { await simple("resume", ["job": .int(job.id)]) }
@@ -312,7 +322,7 @@ public final class AppModel {
 
   /// Приложение сообщило, какая энергетическая пауза нужна сейчас (`desiredEnergyPause`).
   public func setEnergy(desired: PauseReason?) {
-    energyDesired = desired
+    energy.setDesired(desired)
     syncEnergy()
   }
 
@@ -324,9 +334,9 @@ public final class AppModel {
         queue.pauseReasons.contains(PauseReason.thermal.rawValue)
         ? .thermal : (queue.pauseReasons.contains(PauseReason.power.rawValue) ? .power : nil)
     }
-    let actions = energyActions(applied: energyApplied, desired: energyDesired)
+    let actions = energyActions(applied: energyApplied, desired: energy.effective)
     guard !actions.isEmpty else { return }
-    energyApplied = energyDesired
+    energyApplied = energy.effective
     Task {
       for action in actions {
         switch action {

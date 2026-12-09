@@ -80,11 +80,21 @@ struct MainView: View {
     if let queue = model.queue, queue.paused {
       VStack(alignment: .leading, spacing: 2) {
         ForEach(queue.pauseReasons, id: \.self) { reason in
-          Label(pauseReasonText(reason), systemImage: "pause.circle")
-            .font(.caption)
-            .lineLimit(nil)
-            .fixedSize(horizontal: false, vertical: true)
-            .help(pauseReasonDetail(reason) ?? pauseReasonText(reason))
+          HStack(alignment: .firstTextBaseline) {
+            Label(pauseReasonText(reason), systemImage: "pause.circle")
+              .font(.caption)
+              .lineLimit(nil)
+              .fixedSize(horizontal: false, vertical: true)
+              .help(pauseReasonDetail(reason) ?? pauseReasonText(reason))
+            if reason == PauseReason.power.rawValue {
+              Spacer()
+              Button("Продолжить всё равно") { Task { await model.resumeDespiteEnergy() } }
+                .buttonStyle(.borderless)
+                .font(.caption)
+                .foregroundStyle(.tint)
+                .help("Расшифровка пойдёт, даже когда включено энергосбережение")
+            }
+          }
         }
       }
     }

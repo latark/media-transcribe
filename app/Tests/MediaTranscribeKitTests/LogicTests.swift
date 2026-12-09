@@ -81,6 +81,49 @@ struct EnergyTests {
   }
 }
 
+@Suite("Энергия: ручное «Продолжить»")
+struct EnergyPolicyTests {
+  /// Что должна держать служба после каждого события.
+  private func run(_ events: [(String, PauseReason?)]) -> [PauseReason?] {
+    var policy = EnergyPolicy()
+    var out: [PauseReason?] = []
+    for (kind, reason) in events {
+      if kind == "state" { policy.setDesired(reason) } else { policy.manualResume() }
+      out.append(policy.effective)
+    }
+    return out
+  }
+
+  @Test func powerPauseStaysOffAfterManualResume() {
+    let seq = run([("state", .power), ("resume", nil), ("state", .power), ("state", .power)])
+    #expect(seq == [.power, nil, nil, nil])
+  }
+
+  @Test func powerPauseReturnsAfterStateChanged() {
+    let seq = run([
+      ("state", .power), ("resume", nil), ("state", nil), ("state", .power),
+    ])
+    #expect(seq == [.power, nil, nil, .power])
+  }
+
+  @Test func thermalAlwaysPauses() {
+    let seq = run([("state", .thermal), ("resume", nil), ("state", .thermal)])
+    #expect(seq == [.thermal, .thermal, .thermal])
+  }
+
+  @Test func thermalAfterOverrideDropsOverrideAndPowerComesBack() {
+    let seq = run([
+      ("state", .power), ("resume", nil), ("state", .thermal), ("state", .power),
+    ])
+    #expect(seq == [.power, nil, .thermal, .power])
+  }
+
+  @Test func resumeWithoutEnergyReasonChangesNothing() {
+    let seq = run([("state", nil), ("resume", nil), ("state", .power)])
+    #expect(seq == [nil, nil, .power])
+  }
+}
+
 @Suite("Пути")
 struct PathTests {
   @Test func defaultSocket() {
