@@ -8,38 +8,27 @@ struct MainView: View {
   @State private var link = ""
   @State private var options = AddOptions()
   @State private var adding = false
-  /// Высота списка заданий по содержимому: у ScrollView в окне MenuBarExtra своей высоты нет,
-  /// и без явной рамки список схлопывался в ноль (09.12.2026 — заданий не было видно).
-  @State private var listHeight: CGFloat = 0
+
+  /// Высота окна не меняется никогда: MenuBarExtra(.window) неверно ставит окно при смене высоты
+  /// (полоса над окном или уезд под строку меню). Меняющееся — внутри одного ScrollView в середине.
+  static let windowWidth: CGFloat = 380
+  static let windowHeight: CGFloat = 480
+  /// Три строки состояния (Krisp, место с полосой, YouTube) по 16 pt и запас на полосу.
+  static let statusHeight: CGFloat = 60
 
   var body: some View {
     VStack(alignment: .leading, spacing: 10) {
       header
-      switch model.connection {
-      case .connected:
-        connectedBody
-      case .connecting:
-        Text("Подключение к службе…").foregroundStyle(.secondary)
-      case .disconnected:
-        ServiceDownView()
-      case .versionMismatch(let message):
-        VStack(alignment: .leading, spacing: 4) {
-          Text("Версии приложения и службы не совпадают").font(.headline)
-          Text("Обновите приложение или службу командой: media-transcribe install")
-            .font(.caption)
-            .help(message)
-        }
+      if model.connection == .connected {
+        AddForm(model: model, link: $link, options: $options, adding: adding, onAdd: add)
       }
-      if let error = model.lastError {
-        Text(error).font(.caption).foregroundStyle(.red)
-          .help(model.lastErrorDetail ?? error)
-      }
+      Divider()
+      scrollingMiddle
       Divider()
       footer
     }
     .padding(12)
-    .frame(width: 380)
-    .background(WindowTopPin())
+    .frame(width: Self.windowWidth, height: Self.windowHeight)
     .dropDestination(for: URL.self) { urls, _ in
       guard model.connection == .connected, !urls.isEmpty else { return false }
       let chosen = options
@@ -84,7 +73,52 @@ struct MainView: View {
     .buttonStyle(.borderless)
   }
 
+  /// Всё, что растёт и пропадает, — в одной прокручиваемой области, она занимает оставшееся место.
+  private var scrollingMiddle: some View {
+    GeometryReader { proxy in
+      ScrollView {
+        VStack(alignment: .leading, spacing: 8) {
+          middleContent
+        }
+        .frame(
+          maxWidth: .infinity, minHeight: proxy.size.height, alignment: .top)
+      }
+    }
+  }
+
+  @ViewBuilder private var middleContent: some View {
+    switch model.connection {
+    case .connected:
+      connectedBody
+    case .connecting:
+      centeredHint("Подключение к службе…")
+    case .disconnected:
+      ServiceDownView()
+    case .versionMismatch(let message):
+      VStack(alignment: .leading, spacing: 4) {
+        Text("Версии приложения и службы не совпадают").font(.headline)
+        Text("Обновите приложение или службу командой: media-transcribe install")
+          .font(.caption)
+          .help(message)
+      }
+    }
+    if let error = model.lastError {
+      Text(error).font(.caption).foregroundStyle(.red)
+        .help(model.lastErrorDetail ?? error)
+    }
+  }
+
+  private func centeredHint(_ text: String) -> some View {
+    Text(text)
+      .font(.caption)
+      .foregroundStyle(.secondary)
+      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+  }
+
   @ViewBuilder private var connectedBody: some View {
+    if let notice = model.lastNotice {
+      Text(notice).font(.caption).foregroundStyle(.secondary)
+    }
     if let queue = model.queue, queue.paused {
       VStack(alignment: .leading, spacing: 2) {
         ForEach(queue.pauseReasons, id: \.self) { reason in
@@ -107,22 +141,14 @@ struct MainView: View {
       }
     }
     alertStrip
-    AddForm(model: model, link: $link, options: $options, adding: adding, onAdd: add)
+    if let queue = model.queue {
+      StatusNotes(queue: queue, space: model.krispSpace, spaceError: model.krispSpaceError)
+    }
     let jobs = model.visibleJobs
     if jobs.isEmpty {
-      Text("Заданий пока нет").foregroundStyle(.secondary).font(.caption)
+      centeredHint("Заданий пока нет")
     } else {
-      ScrollView {
-        VStack(alignment: .leading, spacing: 8) {
-          ForEach(jobs) { job in JobRow(model: model, job: job) }
-        }
-        .background(
-          GeometryReader { proxy in
-            Color.clear.preference(key: JobListHeightKey.self, value: proxy.size.height)
-          })
-      }
-      .frame(height: min(max(listHeight, 1), 340))
-      .onPreferenceChange(JobListHeightKey.self) { listHeight = $0 }
+      ForEach(jobs) { job in JobRow(model: model, job: job) }
     }
   }
 
@@ -154,14 +180,20 @@ struct MainView: View {
 
   private var footer: some View {
     VStack(alignment: .leading, spacing: 4) {
-      if model.connection == .connected, let queue = model.queue {
-        StatusLines(
-          queue: queue, space: model.krispSpace, spaceError: model.krispSpaceError,
-          probeAskedAt: model.krispProbeAskedAt, probing: model.krispProbing,
-          onProbe: { Task { await model.probeKrispNow() } },
-          youtubeChecking: model.youtubeChecking,
-          onYouTubeCheck: { Task { await model.checkYouTubeLogin() } })
+      // Место под три строки состояния держится всегда, есть они или нет.
+      Group {
+        if model.connection == .connected, let queue = model.queue {
+          StatusLines(
+            queue: queue, space: model.krispSpace, spaceError: model.krispSpaceError,
+            probeAskedAt: model.krispProbeAskedAt, probing: model.krispProbing,
+            onProbe: { Task { await model.probeKrispNow() } },
+            youtubeChecking: model.youtubeChecking,
+            onYouTubeCheck: { Task { await model.checkYouTubeLogin() } })
+        } else {
+          Color.clear
+        }
       }
+      .frame(height: Self.statusHeight, alignment: .top)
       HStack {
         Button("Настройки…") {
           openWindow(id: SettingsWindow.id)
@@ -241,6 +273,7 @@ struct StatusLines: View {
       youtubeRow
     }
     .font(.caption)
+    .lineLimit(1)
   }
 
   private var youtubeRow: some View {
@@ -249,7 +282,6 @@ struct StatusLines: View {
         queue.youtube.loggedIn == true
           ? "person.crop.circle.badge.checkmark" : "person.crop.circle")
       Text(youtubeStatusLine(queue.youtube))
-        .fixedSize(horizontal: false, vertical: true)
       Spacer(minLength: 4)
       if youtubeChecking {
         ProgressView().controlSize(.mini)
@@ -287,19 +319,6 @@ struct StatusLines: View {
         }
       }
     }
-    if queue.krisp.notConfigured {
-      Text(krispNotConfiguredHelp)
-        .foregroundStyle(.secondary)
-        .fixedSize(horizontal: false, vertical: true)
-    }
-    if let error = queue.krisp.error, !queue.krisp.ok {
-      HStack(spacing: 4) {
-        StatusIcon("exclamationmark.triangle")
-        Text(krispProblemText(code: error.code))
-      }
-      .foregroundStyle(.orange)
-      .help(errorDetail(code: error.code, message: error.message))
-    }
   }
 
   @ViewBuilder private var spaceRow: some View {
@@ -321,10 +340,6 @@ struct StatusLines: View {
               fraction.formatted(.percent.precision(.fractionLength(0))) + " занято, "
                 + krispSpaceText(space))
         }
-        if let spaceError {
-          Text("Обновить данные не удалось: " + krispSpaceErrorText(spaceError))
-            .foregroundStyle(.secondary)
-        }
       }
     } else if let spaceError {
       HStack(spacing: 4) {
@@ -341,6 +356,39 @@ struct StatusLines: View {
     case .normal: .accentColor
     case .warning: .orange
     case .critical: .red
+    }
+  }
+}
+
+/// Пояснения к строкам состояния, которые то есть, то нет: Krisp не настроен, сбой Krisp,
+/// не обновилось место. Они в прокручиваемой области: низ окна постоянной высоты.
+struct StatusNotes: View {
+  let queue: Queue
+  let space: KrispSpace?
+  let spaceError: ServiceError?
+
+  var body: some View {
+    if queue.krisp.notConfigured {
+      Text(krispNotConfiguredHelp)
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+    if let error = queue.krisp.error, !queue.krisp.ok {
+      HStack(alignment: .firstTextBaseline, spacing: 4) {
+        StatusIcon("exclamationmark.triangle")
+        Text(krispProblemText(code: error.code))
+          .fixedSize(horizontal: false, vertical: true)
+      }
+      .font(.caption)
+      .foregroundStyle(.orange)
+      .help(errorDetail(code: error.code, message: error.message))
+    }
+    if space != nil, let spaceError {
+      Text("Обновить данные не удалось: " + krispSpaceErrorText(spaceError))
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .fixedSize(horizontal: false, vertical: true)
     }
   }
 }
@@ -370,12 +418,5 @@ struct SpaceBar: View {
           Capsule().fill(color).frame(width: proxy.size.width * min(max(fraction, 0), 1))
         }
       }
-  }
-}
-
-private struct JobListHeightKey: PreferenceKey {
-  static let defaultValue: CGFloat = 0
-  static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-    value = max(value, nextValue())
   }
 }

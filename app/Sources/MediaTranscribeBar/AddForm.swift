@@ -3,7 +3,7 @@ import MediaTranscribeKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Форма добавления: ссылка или путь к файлу, снимки экрана и раскрывашка «Ещё».
+/// Форма добавления: ссылка или путь к файлу, снимки экрана и меню настроек.
 /// Все строки идут от левого края окна меню, без своих отступов: сетка у всего окна одна.
 struct AddForm: View {
   let model: AppModel
@@ -11,7 +11,6 @@ struct AddForm: View {
   @Binding var options: AddOptions
   let adding: Bool
   let onAdd: () -> Void
-  @State private var showMore = false
 
   private var canAdd: Bool { !link.trimmingCharacters(in: .whitespaces).isEmpty && !adding }
 
@@ -26,10 +25,6 @@ struct AddForm: View {
           .help("Поставить запись на расшифровку")
       }
       framesRow
-      moreSection
-      if let notice = model.lastNotice {
-        Text(notice).font(.caption).foregroundStyle(.secondary)
-      }
     }
   }
 
@@ -71,44 +66,39 @@ struct AddForm: View {
         Text("сек.").foregroundStyle(.secondary)
       }
       Spacer(minLength: 0)
+      if let badge = addOptionsBadge(options) {
+        Text(badge)
+          .font(.caption)
+          .foregroundStyle(.secondary)
+          .lineLimit(1)
+          .truncationMode(.tail)
+          .layoutPriority(-1)
+          .help("Выбрано не по умолчанию")
+      }
+      optionsMenu
     }
     .lineLimit(1)
   }
 
-  /// Раскрывашка «Ещё»: шеврон и содержимое прижаты к левому краю, как остальные строки окна.
-  private var moreSection: some View {
-    VStack(alignment: .leading, spacing: 6) {
-      Button {
-        showMore.toggle()
-      } label: {
-        HStack(spacing: 4) {
-          Image(systemName: "chevron.right")
-            .rotationEffect(.degrees(showMore ? 90 : 0))
-            .frame(width: 10)
-          Text("Ещё")
-          Spacer(minLength: 0)
+  /// Настройки добавления одним меню: язык речи, исходное видео, «сразу». Высоту формы оно не меняет.
+  private var optionsMenu: some View {
+    Menu {
+      Section(LanguageChoice.menuHint) {
+        Picker("Язык речи", selection: $options.lang) {
+          ForEach(LanguageChoice.allCases) { choice in Text(choice.title).tag(choice) }
         }
-        .contentShape(.rect)
+        .pickerStyle(.menu)
       }
-      .buttonStyle(.plain)
-      .accessibilityValue(showMore ? "Раскрыто" : "Свёрнуто")
-      if showMore {
-        VStack(alignment: .leading, spacing: 6) {
-          Picker("Язык речи", selection: $options.lang) {
-            ForEach(LanguageChoice.allCases) { choice in Text(choice.title).tag(choice) }
-          }
-          .fixedSize()
-          Text(LanguageChoice.hint)
-            .foregroundStyle(.secondary)
-            .fixedSize(horizontal: false, vertical: true)
-          Toggle("Сохранить исходное видео", isOn: $options.keepMedia)
-            .help("Оставить скачанное видео или аудио рядом с расшифровкой")
-          Toggle("Сразу, не ждать других расшифровок", isOn: $options.now)
-            .help("Начать эту расшифровку сразу, не дожидаясь остальных")
-        }
-      }
+      Toggle("Сохранить исходное видео", isOn: $options.keepMedia)
+      Toggle("Сразу, не ждать других расшифровок", isOn: $options.now)
+    } label: {
+      Image(systemName: "slider.horizontal.3")
     }
-    .font(.caption)
+    .menuStyle(.borderlessButton)
+    .menuIndicator(.hidden)
+    .fixedSize()
+    .help("Язык речи, исходное видео, «сразу». " + LanguageChoice.hint)
+    .accessibilityLabel("Настройки добавления")
   }
 
   private var intervalBinding: Binding<Int> {
