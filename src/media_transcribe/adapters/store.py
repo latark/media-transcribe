@@ -61,6 +61,46 @@ _MIGRATIONS: tuple[str, ...] = (
     "ALTER TABLE jobs ADD COLUMN lang TEXT;",
     # 3: оставить исходный файл записи в папке результата (09.12.2026).
     "ALTER TABLE jobs ADD COLUMN keep_media INTEGER NOT NULL DEFAULT 0;",
+    # 4: номера заданий не повторяются (09.12.2026). SQLite не добавляет AUTOINCREMENT через ALTER, поэтому таблицу
+    # пересоздаём с теми же id; `sqlite_sequence` получает max(id). Ссылки `attempts.job_id` остаются: имя то же.
+    # Внешние ключи на время миграции выключает `_migrate` (иначе DROP TABLE каскадом сотрёт попытки).
+    """
+    CREATE TABLE jobs_new (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        key TEXT NOT NULL,
+        source TEXT NOT NULL,
+        url TEXT,
+        title TEXT NOT NULL,
+        state TEXT NOT NULL,
+        step TEXT NOT NULL,
+        frames TEXT NOT NULL,
+        every INTEGER,
+        subs TEXT NOT NULL,
+        out TEXT,
+        now INTEGER NOT NULL DEFAULT 0,
+        attempt INTEGER NOT NULL DEFAULT 0,
+        error_code TEXT,
+        error_message TEXT,
+        next_try_at TEXT,
+        pause_reason TEXT,
+        result_dir TEXT,
+        created TEXT NOT NULL,
+        updated TEXT NOT NULL,
+        lang TEXT,
+        keep_media INTEGER NOT NULL DEFAULT 0
+    );
+    INSERT INTO jobs_new (
+        id, key, source, url, title, state, step, frames, every, subs, out, now, attempt, error_code,
+        error_message, next_try_at, pause_reason, result_dir, created, updated, lang, keep_media
+    ) SELECT
+        id, key, source, url, title, state, step, frames, every, subs, out, now, attempt, error_code,
+        error_message, next_try_at, pause_reason, result_dir, created, updated, lang, keep_media
+    FROM jobs;
+    DROP TABLE jobs;
+    ALTER TABLE jobs_new RENAME TO jobs;
+    CREATE UNIQUE INDEX jobs_key_live ON jobs(key) WHERE state != 'cancelled';
+    CREATE INDEX jobs_state ON jobs(state);
+    """,
 )
 
 SCHEMA_VERSION = len(_MIGRATIONS)
@@ -105,9 +145,19 @@ class SQLiteStore:
         version = self.schema_version()
         if version > SCHEMA_VERSION:
             raise RuntimeError(f"база новее программы: схема {version}, программа знает {SCHEMA_VERSION}")
-        for i in range(version, SCHEMA_VERSION):
-            # executescript сам завершает открытую транзакцию; миграция и номер версии — одним скриптом.
-            self._db.executescript(f"BEGIN IMMEDIATE;\n{_MIGRATIONS[i]}\nPRAGMA user_version={i + 1};\nCOMMIT;")
+        if version == SCHEMA_VERSION:
+            return
+        # Пересоздание таблицы требует выключенных внешних ключей; переключить их внутри транзакции нельзя.
+        self._db.execute("PRAGMA foreign_keys=OFF")
+        try:
+            for i in range(version, SCHEMA_VERSION):
+                # executescript сам завершает открытую транзакцию; миграция и номер версии — одним скриптом.
+                self._db.executescript(f"BEGIN IMMEDIATE;\n{_MIGRATIONS[i]}\nPRAGMA user_version={i + 1};\nCOMMIT;")
+            broken = self._db.execute("PRAGMA foreign_key_check").fetchall()
+            if broken:
+                raise RuntimeError(f"после миграции нарушены внешние ключи: {len(broken)}")
+        finally:
+            self._db.execute("PRAGMA foreign_keys=ON")
 
     # --- задания ---
 
