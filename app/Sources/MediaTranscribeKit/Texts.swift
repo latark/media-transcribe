@@ -294,8 +294,35 @@ public nonisolated func youtubeStatusLine(_ status: YouTubeStatus) -> String {
 
 public nonisolated let youtubeCheckButton = "Проверить вход"
 
+public nonisolated let youtubeCheckingText = "YouTube: проверяю…"
+public nonisolated let youtubeLaunchingText = "YouTube: открываю профиль youtube…"
+
+/// Служба не ответила на «Проверить вход» — итог всё равно в строке, а не тишина.
+public nonisolated let youtubeNoAnswerReason = "Служба не ответила на проверку входа"
+
+/// «14:05» — время проверки в строке YouTube.
+public nonisolated func youtubeCheckedTime(_ date: Date, timeZone: TimeZone = .current) -> String {
+  var calendar = Calendar(identifier: .gregorian)
+  calendar.timeZone = timeZone
+  let c = calendar.dateComponents([.hour, .minute], from: date)
+  return String(format: "%02d:%02d", c.hour ?? 0, c.minute ?? 0)
+}
+
+/// Строка YouTube в меню: ход проверки («проверяю…», «открываю профиль…») или итог со временем проверки, чтобы
+/// нажатие «Проверить вход» всегда меняло строку.
+public nonisolated func youtubeRowText(
+  _ status: YouTubeStatus, checking: Bool, timeZone: TimeZone = .current
+) -> String {
+  if status.busy == "launching" { return youtubeLaunchingText }
+  if checking || status.busy == "checking" { return youtubeCheckingText }
+  let line = youtubeStatusLine(status)
+  guard let checked = parseISO(status.checked) else { return line }
+  return line + " · проверено в " + youtubeCheckedTime(checked, timeZone: timeZone)
+}
+
 public nonisolated let youtubeStatusHelp =
-  "Часть роликов YouTube отдаёт только вошедшим в аккаунт. Вход проверяется через расширение «Мост» в профиле youtube."
+  "Часть роликов YouTube отдаёт только вошедшим в аккаунт. Вход проверяется через расширение «Мост» в профиле youtube. "
+  + "Если профиль закрыт, служба сама открывает его в Chrome без окна."
 
 /// Строка про место: «Krisp: 5,3 из 10 ГБ · 159 записей». Время проверки — в подсказке (`krispSpaceHelp`).
 public nonisolated func krispSpaceLine(_ space: KrispSpace) -> String {
