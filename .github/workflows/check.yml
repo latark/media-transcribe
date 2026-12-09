@@ -16,7 +16,24 @@ jobs:
       - uses: astral-sh/setup-uv@v10.3.3
         with:
           enable-cache: true
-      - run: sudo apt-get update -q && sudo apt-get install -y -q ffmpeg tesseract-ocr
+      # Зеркало Ubuntu у GitHub порой отдаёт ~100 КБ/с: ffmpeg со «рекомендованными» качался >12 мин и съедал предел задания.
+      # Ставим без рекомендованных, .deb храним в кэше между прогонами, зависшую загрузку обрываем и повторяем.
+      - uses: actions/cache@v6.1.0
+        with:
+          path: ~/apt-archives
+          key: apt-${{ runner.os }}-ubuntu-24.04-ffmpeg-tesseract-v1
+      - name: ffmpeg и tesseract
+        timeout-minutes: 8
+        run: |
+          mkdir -p ~/apt-archives/partial
+          sudo apt-get update -q
+          for i in 1 2 3; do
+            timeout 150 sudo apt-get install -y -q --no-install-recommends -o Dir::Cache::Archives="$HOME/apt-archives" \
+              -o Acquire::http::Timeout=20 -o Acquire::Retries=3 ffmpeg tesseract-ocr tesseract-ocr-eng tesseract-ocr-osd && break
+            echo "попытка $i не удалась — повторяю"
+          done
+          ffmpeg -version | head -1 && tesseract --version | head -1
+          sudo chown -R "$USER" ~/apt-archives
       - run: uv sync --frozen
       - run: make py
   swift:
