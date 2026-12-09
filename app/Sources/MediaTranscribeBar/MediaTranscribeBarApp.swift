@@ -27,6 +27,12 @@ struct MediaTranscribeBarApp: App {
     .defaultLaunchBehavior(
       UserDefaults.standard.object(forKey: SettingsKey.showIcon) as? Bool ?? true
         ? .suppressed : .presented)
+
+    Window("Имена спикеров", id: SpeakersWindow.id) {
+      SpeakersView(model: env.model)
+    }
+    .windowResizability(.contentSize)
+    .defaultLaunchBehavior(.suppressed)
   }
 }
 

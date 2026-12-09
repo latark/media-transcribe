@@ -1,3 +1,4 @@
+import AppKit
 import MediaTranscribeKit
 import SwiftUI
 
@@ -6,6 +7,7 @@ struct JobRow: View {
   let job: Job
   /// Подтверждение отмены показываем в строке: окно меню закрывается при потере фокуса.
   @State private var confirmingCancel = false
+  @Environment(\.openWindow) private var openWindow
 
   var body: some View {
     VStack(alignment: .leading, spacing: 4) {
@@ -41,6 +43,15 @@ struct JobRow: View {
         }
         .font(.caption)
         .buttonStyle(.borderless)
+      }
+    }
+    .contextMenu {
+      if job.canOpen {
+        Button("Имена спикеров…") {
+          model.speakersJob = job
+          openWindow(id: SpeakersWindow.id)
+          NSApp.activate()
+        }
       }
     }
   }

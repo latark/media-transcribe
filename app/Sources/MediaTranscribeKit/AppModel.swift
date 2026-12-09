@@ -41,6 +41,8 @@ public final class AppModel {
   public var lastErrorDetail: String?
   /// Сообщение после успешного `add` (например, «Уже в очереди»).
   public var lastNotice: String?
+  /// Задание, у которого открыто окно «Имена спикеров».
+  public var speakersJob: Job?
 
   /// Уведомление службы `alert`.
   @ObservationIgnored public var onAlert: ((Alert) -> Void)?
@@ -233,6 +235,33 @@ public final class AppModel {
     return await add(
       target: target,
       options: AddOptions(frames: FramesMode(rawValue: job.frames) ?? .slides, again: true))
+  }
+
+  // MARK: Спикеры
+
+  /// Список спикеров готового задания; `nil` — служба не ответила (причина в `lastError`).
+  public func loadSpeakers(job: Job) async -> [SpeakerEntry]? {
+    await speakersCall(["job": .int(job.id)])
+  }
+
+  /// Записать имена; `nil` — не вышло. В ответе — новые подписи.
+  public func saveSpeakers(job: Job, names: [String: String]) async -> [SpeakerEntry]? {
+    guard !names.isEmpty else { return await loadSpeakers(job: job) }
+    return await speakersCall([
+      "job": .int(job.id), "names": .object(names.mapValues { JSONValue.string($0) }),
+    ])
+  }
+
+  private func speakersCall(_ args: [String: JSONValue]) async -> [SpeakerEntry]? {
+    do {
+      let result: SpeakersResult = try await client.request("speakers", .object(args)).decoded()
+      lastError = nil
+      lastErrorDetail = nil
+      return speakerEntries(result.speakers)
+    } catch {
+      report(error)
+      return nil
+    }
   }
 
   private func simple(_ op: String, _ args: JSONValue) async {
