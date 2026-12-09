@@ -167,6 +167,16 @@ public nonisolated func krispSpaceRefreshDue(
   return now.timeIntervalSince(last) >= (failed ? min(interval, 60) : interval)
 }
 
+/// «Проверить сейчас» для Krisp: проба занимает мост, поэтому не чаще раза в 5 минут.
+public nonisolated let krispProbeInterval: TimeInterval = 5 * 60
+
+public nonisolated func krispProbeAllowed(
+  last: Date?, now: Date, interval: TimeInterval = krispProbeInterval
+) -> Bool {
+  guard let last else { return true }
+  return now.timeIntervalSince(last) >= interval
+}
+
 // MARK: - Буфер обмена и время
 
 /// Ссылка из буфера обмена, которую можно подставить в поле: одна строка с http(s).

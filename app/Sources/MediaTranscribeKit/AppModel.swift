@@ -62,6 +62,9 @@ public final class AppModel {
   @ObservationIgnored private let now: @Sendable () -> Date
   @ObservationIgnored private var spaceAskedAt: Date?
   @ObservationIgnored private var spaceInFlight = false
+  /// Когда пользователь в последний раз нажал «Проверить сейчас» (для ограничения частоты).
+  public private(set) var krispProbeAskedAt: Date?
+  public private(set) var krispProbing = false
   /// Что мы сами поставили из-за энергии: на переподключении сверяем с очередью.
   @ObservationIgnored private var energyApplied: PauseReason?
   @ObservationIgnored private var energy = EnergyPolicy()
@@ -237,6 +240,31 @@ public final class AppModel {
     return await add(
       target: target,
       options: AddOptions(frames: FramesMode(rawValue: job.frames) ?? .slides, again: true))
+  }
+
+  // MARK: Проба Krisp
+
+  /// «Проверить сейчас»: проба моста на тестовой встрече, не чаще раза в 5 минут.
+  /// Возвращает `false`, если пропущена (рано, уже идёт, нет связи) или служба вернула ошибку.
+  @discardableResult
+  public func probeKrispNow() async -> Bool {
+    guard connection == .connected, !krispProbing, !(queue?.krisp.notConfigured ?? false),
+      krispProbeAllowed(last: krispProbeAskedAt, now: now())
+    else { return false }
+    krispProbing = true
+    krispProbeAskedAt = now()
+    defer { krispProbing = false }
+    do {
+      let status: KrispStatus = try await client.request("krisp_probe").decoded()
+      queue?.krisp = status
+      lastError = nil
+      lastErrorDetail = nil
+      await refreshKrispSpace()
+      return status.ok
+    } catch {
+      report(error)
+      return false
+    }
   }
 
   // MARK: Настройки службы

@@ -155,7 +155,9 @@ struct MainView: View {
     VStack(alignment: .leading, spacing: 4) {
       if model.connection == .connected, let queue = model.queue {
         StatusLines(
-          queue: queue, space: model.krispSpace, spaceError: model.krispSpaceError)
+          queue: queue, space: model.krispSpace, spaceError: model.krispSpaceError,
+          probeAskedAt: model.krispProbeAskedAt, probing: model.krispProbing,
+          onProbe: { Task { await model.probeKrispNow() } })
       }
       HStack {
         Button("Настройки…") {
@@ -223,22 +225,13 @@ struct StatusLines: View {
   let queue: Queue
   let space: KrispSpace?
   let spaceError: ServiceError?
+  let probeAskedAt: Date?
+  let probing: Bool
+  let onProbe: () -> Void
 
   var body: some View {
     VStack(alignment: .leading, spacing: 2) {
-      HStack(spacing: 4) {
-        Image(systemName: queue.krisp.ok ? "checkmark.circle" : "xmark.circle")
-        TimelineView(.periodic(from: .now, by: 60)) { context in
-          Text(
-            krispStatusText(
-              ok: queue.krisp.ok, checked: parseISO(queue.krisp.lastProbe), now: context.date))
-        }
-      }
-      if let error = queue.krisp.error, !queue.krisp.ok {
-        Label(krispProblemText(code: error.code), systemImage: "exclamationmark.triangle")
-          .foregroundStyle(.orange)
-          .help(errorDetail(code: error.code, message: error.message))
-      }
+      krispRow
       spaceRow
       HStack(spacing: 4) {
         Image(systemName: "person.crop.circle")
@@ -247,6 +240,43 @@ struct StatusLines: View {
       .help(youtubeStatusHelp)
     }
     .font(.caption)
+  }
+
+  @ViewBuilder private var krispRow: some View {
+    TimelineView(.periodic(from: .now, by: 30)) { context in
+      HStack(spacing: 4) {
+        if queue.krisp.notConfigured {
+          Image(systemName: "questionmark.circle")
+          Text(krispStatusLine(queue.krisp, now: context.date))
+            .help(krispNotConfiguredHelp)
+        } else {
+          Image(systemName: queue.krisp.ok ? "checkmark.circle" : "xmark.circle")
+          Text(krispStatusLine(queue.krisp, now: context.date))
+          Spacer(minLength: 4)
+          if probing {
+            ProgressView().controlSize(.mini)
+          } else {
+            Button("Проверить сейчас", action: onProbe)
+              .buttonStyle(.link)
+              .disabled(!krispProbeAllowed(last: probeAskedAt, now: context.date))
+              .help(
+                krispProbeAllowed(last: probeAskedAt, now: context.date)
+                  ? "Проверить связь с Krisp ещё раз"
+                  : "Проверку можно повторять не чаще раза в 5 минут")
+          }
+        }
+      }
+    }
+    if queue.krisp.notConfigured {
+      Text(krispNotConfiguredHelp)
+        .foregroundStyle(.secondary)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+    if let error = queue.krisp.error, !queue.krisp.ok {
+      Label(krispProblemText(code: error.code), systemImage: "exclamationmark.triangle")
+        .foregroundStyle(.orange)
+        .help(errorDetail(code: error.code, message: error.message))
+    }
   }
 
   @ViewBuilder private var spaceRow: some View {

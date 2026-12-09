@@ -212,6 +212,17 @@ public nonisolated func krispStatusText(ok: Bool, checked: Date?, now: Date) -> 
   return base + " (" + krispCheckedText(checked, now: now) + ")"
 }
 
+public nonisolated let krispNotConfiguredText = "Krisp: проверка не настроена"
+
+public nonisolated let krispNotConfiguredHelp =
+  "Для проверки нужна тестовая встреча в Krisp. Создайте её командой: media-transcribe krisp probe --create"
+
+/// Строка состояния Krisp: проверка не настроена, работает или не отвечает.
+public nonisolated func krispStatusLine(_ status: KrispStatus, now: Date) -> String {
+  if status.notConfigured { return krispNotConfiguredText }
+  return krispStatusText(ok: status.ok, checked: parseISO(status.lastProbe), now: now)
+}
+
 /// Проблема Krisp под строкой состояния.
 public nonisolated func krispProblemText(code: String) -> String {
   if let problem = systemProblem(code) { return "Krisp: " + problem }

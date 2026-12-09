@@ -171,11 +171,11 @@ nonisolated enum Fixtures {
 
   static func queue(
     paused: Bool = false, reasons: String = "[]", running: Int = 1, queued: Int = 0,
-    krispOK: Bool = true
+    krispOK: Bool = true, krispSkipped: Bool = false
   ) -> String {
     """
     {"paused":\(paused),"pause_reasons":\(reasons),"running":\(running),"queued":\(queued),\
-    "krisp":{"ok":\(krispOK),"last_probe":"2026-12-04T09:00:00Z"},"youtube":{"logged_in":null}}
+    "krisp":{"ok":\(krispOK),"last_probe":"2026-12-04T09:00:00Z"\(krispSkipped ? #","skipped":"нет""# : "")},"youtube":{"logged_in":null}}
     """
   }
 }

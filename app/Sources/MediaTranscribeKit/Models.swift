@@ -90,17 +90,25 @@ public nonisolated struct KrispStatus: Codable, Sendable, Equatable {
   public var lastProbe: String?
   /// Почему проба не прошла (есть при `ok == false`).
   public var error: ServiceError?
+  /// Проба не запускалась: не задана тестовая встреча или нет связи с мостом (причина — служебная строка).
+  public var skipped: String?
 
   enum CodingKeys: String, CodingKey {
-    case ok, error
+    case ok, error, skipped
     case lastProbe = "last_probe"
   }
 
-  public init(ok: Bool, lastProbe: String? = nil, error: ServiceError? = nil) {
+  public init(
+    ok: Bool, lastProbe: String? = nil, error: ServiceError? = nil, skipped: String? = nil
+  ) {
     self.ok = ok
     self.lastProbe = lastProbe
     self.error = error
+    self.skipped = skipped
   }
+
+  /// Проверку Krisp ещё не настроили.
+  public var notConfigured: Bool { skipped != nil }
 }
 
 public nonisolated struct YouTubeStatus: Codable, Sendable, Equatable {
