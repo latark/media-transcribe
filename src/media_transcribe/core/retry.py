@@ -1,7 +1,7 @@
 """Повторы и классы ошибок (docs/architecture.md, «Задание»; исследование 29.11, п. 2.1.7).
 
 - временная (сеть, 429, 5xx, неизвестный сбой) — повтор того же шага через `delay`, после `MAX_ATTEMPTS` — `dead`;
-- системная (`SHAPE`, `NOT_LOGGED_IN`, `KRISP_NO_SPACE`, `DISK_FULL`, `NO_BRIDGE`) — без повтора, пауза всей
+- системная (`SHAPE`, `NOT_LOGGED_IN`, `KRISP_NO_SPACE`, `DISK_FULL`, `NO_BRIDGE`, профиль моста) — без повтора, пауза
   очереди и `alert`;
 - постоянная (запись недоступна, не прошла проверку качества, плохой запрос) — сразу `dead`.
 """
@@ -23,7 +23,10 @@ class Kind(StrEnum):
     PERMANENT = "permanent"
 
 
-SYSTEM_CODES: frozenset[str] = frozenset({e.SHAPE, e.NOT_LOGGED_IN, e.KRISP_NO_SPACE, e.DISK_FULL, e.NO_BRIDGE})
+BRIDGE_PROFILE_CODES: frozenset[str] = frozenset({e.AMBIGUOUS_PROFILE, e.PROFILE_NOT_RUNNING, e.WRONG_PROFILE})
+SYSTEM_CODES: frozenset[str] = frozenset(
+    {e.SHAPE, e.NOT_LOGGED_IN, e.KRISP_NO_SPACE, e.DISK_FULL, e.NO_BRIDGE, *BRIDGE_PROFILE_CODES}
+)
 PERMANENT_CODES: frozenset[str] = frozenset(
     {e.UNAVAILABLE, e.QUALITY, e.BAD_REQUEST, e.NOT_ALLOWED, e.NOT_FOUND, e.UNSUPPORTED}
 )
@@ -91,6 +94,9 @@ def http_code(status: int | None, *, import_call: bool = False) -> str:
 
 BRIDGE_CODES: dict[str, str] = {
     "NO_BRIDGE": e.NO_BRIDGE,  # расширение не загружено или Chrome закрыт
+    "AMBIGUOUS_PROFILE": e.AMBIGUOUS_PROFILE,  # мост в нескольких профилях: нужна привязка
+    "PROFILE_NOT_RUNNING": e.PROFILE_NOT_RUNNING,  # нужный профиль не запущен
+    "WRONG_PROFILE": e.WRONG_PROFILE,  # открыт не тот профиль
     "NOT_LOGGED_IN": e.NOT_LOGGED_IN,  # нет входа в app.krisp.ai
     "SHAPE": e.SHAPE,  # сайт поменял API
     "NOT_FOUND": e.UNAVAILABLE,  # встречи нет

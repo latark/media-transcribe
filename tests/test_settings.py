@@ -1,0 +1,143 @@
+"""Настройки службы без SQLite: `settings_get` / `settings_set` и `media-transcribe settings`."""
+
+import asyncio
+from pathlib import Path
+
+import pytest
+from test_cli import Background
+from test_socket import connect, running
+
+from media_transcribe.cli import EXIT_ERROR, main
+from media_transcribe.core import errors as E
+from media_transcribe.core import krisp_space
+
+DEFAULT = krisp_space.CORE_LIMIT_BYTES
+
+
+def test_get_defaults_and_roundtrip(home: Path) -> None:
+    async def go() -> None:
+        async with running(home) as (paths, service):
+            c = await connect(paths)
+            await c.request("hello", {"v": 1})
+            got = (await c.request("settings_get", {}))["result"]
+            assert got == {
+                "youtube_chrome_profile": None,
+                "extra_hosts": [],
+                "krisp_limit_bytes": DEFAULT,
+                "krisp_limit_default_bytes": DEFAULT,
+            }
+            hosts = [" Example.ORG ", "a.example.com", "example.org", ""]
+            assert (await c.request("settings_set", {"key": "extra_hosts", "value": hosts}))["ok"]
+            assert service.store.setting("extra_hosts") == ["example.org", "a.example.com"]
+            assert (await c.request("settings_set", {"key": "krisp_limit_bytes", "value": 5_000_000_000}))["ok"]
+            got = (await c.request("settings_get", {}))["result"]
+            assert got["extra_hosts"] == ["example.org", "a.example.com"]
+            assert got["krisp_limit_bytes"] == 5_000_000_000
+            # null — вернуть умолчание
+            assert (await c.request("settings_set", {"key": "krisp_limit_bytes", "value": None}))["ok"]
+            assert (await c.request("settings_set", {"key": "extra_hosts", "value": None}))["ok"]
+            got = (await c.request("settings_get", {}))["result"]
+            assert got["krisp_limit_bytes"] == DEFAULT
+            assert got["extra_hosts"] == []
+
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("extra_hosts", "example.org"),  # не список
+        ("extra_hosts", [5]),
+        ("extra_hosts", ["https://example.org/x"]),  # не домен
+        ("extra_hosts", ["with space.org"]),
+        ("extra_hosts", ["localhost"]),  # без точки — не домен
+        ("krisp_limit_bytes", "1"),
+        ("krisp_limit_bytes", 0),
+        ("krisp_limit_bytes", -5),
+        ("krisp_limit_bytes", True),
+        ("krisp_limit_bytes", 1.5),
+        ("youtube_chrome_profile", 5),
+        ("nope", "x"),
+    ],
+)
+def test_set_rejects_bad_values(home: Path, key: str, value: object) -> None:
+    async def go() -> None:
+        async with running(home) as (paths, service):
+            c = await connect(paths)
+            await c.request("hello", {"v": 1})
+            before = service.settings_get()
+            res = await c.request("settings_set", {"key": key, "value": value})
+            assert res["error"]["code"] == E.BAD_REQUEST
+            assert service.settings_get() == before  # ничего не записано
+
+    asyncio.run(go())
+
+
+def test_extra_host_allows_link_and_limit_applies(home: Path) -> None:
+    async def go() -> None:
+        async with running(home) as (paths, service):
+            c = await connect(paths)
+            await c.request("hello", {"v": 1})
+            denied = await c.request("add", {"target": "https://cdn.example.org/v/1"})
+            assert denied["error"]["code"] == E.NOT_ALLOWED
+            await c.request("settings_set", {"key": "extra_hosts", "value": ["example.org"]})
+            allowed = await c.request("add", {"target": "https://cdn.example.org/v/1"})
+            assert allowed["ok"]
+            await c.request("settings_set", {"key": "krisp_limit_bytes", "value": 4242})
+            assert service.settings_get()["krisp_limit_bytes"] == 4242
+
+    asyncio.run(go())
+
+
+def test_cli_settings(home: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    with Background(home):
+        assert main(["settings"]) == 0
+        out = capsys.readouterr().out
+        assert "extra_hosts\t— " in out
+        assert "(по умолчанию)" in out
+        assert main(["settings", "extra_hosts", "Example.org, example.com"]) == 0
+        assert "extra_hosts\texample.org, example.com" in capsys.readouterr().out
+        assert main(["settings", "krisp_limit_bytes", "5000000000"]) == 0
+        out = capsys.readouterr().out
+        assert "krisp_limit_bytes\t5000000000\n" in out
+        assert "(по умолчанию)" not in out
+        assert main(["settings", "krisp_limit_bytes", ""]) == 0  # пусто — умолчание
+        assert "(по умолчанию)" in capsys.readouterr().out
+        assert main(["settings", "extra_hosts", ""]) == 0
+        assert "extra_hosts\t— " in capsys.readouterr().out
+
+
+def test_cli_settings_errors(home: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    with Background(home):
+        assert main(["settings", "krisp_limit_bytes", "много"]) == EXIT_ERROR
+        assert "BAD_REQUEST" in capsys.readouterr().err
+        assert main(["settings", "extra_hosts", "https://x.org/a"]) == EXIT_ERROR
+        assert "не домен" in capsys.readouterr().err
+        assert main(["settings", "extra_hosts"]) == EXIT_ERROR  # значение не дали
+        assert "нужно значение" in capsys.readouterr().err
+        assert main(["settings", "other", "1"]) == EXIT_ERROR
+        assert "BAD_REQUEST" in capsys.readouterr().err
+
+
+def test_limit_change_pushes_queue_update(home: Path) -> None:
+    async def go() -> None:
+        async with running(home) as (paths, _):
+            watcher = await connect(paths)
+            await watcher.request("hello", {"v": 1})
+            await watcher.request("subscribe")
+            other = await connect(paths)
+            await other.request("hello", {"v": 1})
+            await other.request("settings_set", {"key": "krisp_limit_bytes", "value": 4242})
+            while True:
+                ev = await watcher.read()
+                if ev.get("event") == "queue.updated":
+                    return
+
+    asyncio.run(go())
+
+
+def test_cli_zero_limit_means_default(home: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    with Background(home):
+        assert main(["settings", "krisp_limit_bytes", "5000000000"]) == 0
+        assert main(["settings", "krisp_limit_bytes", "0"]) == 0
+        assert "(по умолчанию)" in capsys.readouterr().out

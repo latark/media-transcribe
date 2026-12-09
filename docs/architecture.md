@@ -102,7 +102,7 @@ queued → probing → subtitles → fetching → audio → frames → uploading
   прошла проверку), `BAD_REQUEST`, `NOT_ALLOWED`, `NOT_FOUND`.
 - Системные ошибки — без повтора: **пауза всей очереди** (причина паузы — код ошибки) + `alert critical`:
   `SHAPE` (ответ Krisp/моста не той формы), `NOT_LOGGED_IN` (мост, YouTube), `KRISP_NO_SPACE` (403 на `/import`),
-  `DISK_FULL` (и любой `ENOSPC`), `NO_BRIDGE`. Шаг не засчитывается: после `resume` задание продолжит его.
+  `DISK_FULL` (и любой `ENOSPC`), `NO_BRIDGE`, коды профиля моста (`AMBIGUOUS_PROFILE`, `PROFILE_NOT_RUNNING`, `WRONG_PROFILE`). Шаг не засчитывается: после `resume` задание продолжит его.
 
 Папка задания: `~/Library/Application Support/media-transcribe/jobs/<id>/` —
 `meta.json` (сведения: название, длительность, есть ли картинка, язык), `subs.json` (итог поиска субтитров, и когда их нет), `media.*`, `audio.mp3`,
@@ -153,7 +153,7 @@ queued → probing → subtitles → fetching → audio → frames → uploading
 - Время слов — `krisp.tree {id}` через мост; проверка формы ответа (`core/krisp_tree.py`: id — 32 hex и равен
   ожидаемому, статус `uploaded`, времена конечные и неубывающие, спикеры в пределах), иначе `SHAPE`.
 - Мост: unix-сокет `$BRIDGE_DIR/<браузер>.sock` (браузер — `BRIDGE_BROWSER`, по умолчанию `chrome`). Нет сокета —
-  `NO_BRIDGE`; ответ мостом кодом `NOT_LOGGED_IN`/`SHAPE`/`NO_BRIDGE` — те же системные коды (пауза очереди).
+  `NO_BRIDGE`; ответ мостом кодом `NOT_LOGGED_IN`/`SHAPE`/`NO_BRIDGE`/`AMBIGUOUS_PROFILE`, `PROFILE_NOT_RUNNING`, `WRONG_PROFILE` — те же системные коды (пауза очереди).
 - Проверка качества (`verifying`, `core/quality.py`, итог в `quality.json`): слов в минуту речи от 15 до 300
   (по длине до конца речи, а не всего звука: 15 минут речи и 3 часа тишины — не «8 слов в минуту»)
   (ниже — пропуски или тишина вместо речи, выше — повторы-галлюцинации; живая речь 100–180). У Krisp — покрытие:
@@ -195,7 +195,7 @@ queued → probing → subtitles → fetching → audio → frames → uploading
   (своя загрузка синтетического звука). Задаёт её `media-transcribe krisp probe --set <id>` (операция сокета
   `krisp_probe`: настройку пишет служба, ADR 0004) и тут же проводит пробу; `--set ""` — убрать. Итог пробы —
   `queue.krisp` в `status`, с полем `meeting` (текущая настройка). Системная ошибка → пауза очереди и
-  `alert critical`; успех снимает только паузы `SHAPE`/`NOT_LOGGED_IN`/`NO_BRIDGE`. Без настройки или без адаптера
+  `alert critical`; успех снимает только паузы `SHAPE`/`NOT_LOGGED_IN`/`NO_BRIDGE`/коды профиля моста. Без настройки или без адаптера
   проба не идёт.
 - Тестовую встречу создаёт `media-transcribe krisp probe --create` (`adapters/krisp_probe.py`): синтетическая
   русская речь (`say -v Milena`, ~25 с, ffmpeg → mp3) уходит тем же путём, что кусок задания
@@ -207,7 +207,10 @@ queued → probing → subtitles → fetching → audio → frames → uploading
   долгая), служба нужна для настройки и пробы.
 - Место: сумма `storage_size` встреч (мост `krisp.list` — в мосте его ещё нет; официальный `/meetings` размера не
   отдаёт) → op `krisp_space`; лимит — настройка `krisp_limit_bytes` (по умолчанию 10 ГБ); меньше 15 % свободно —
-  предупреждение после пробы.
+  предупреждение после пробы. Мост открывает в Chrome владельца видимое окно и отвечает около 10 с, поэтому место
+  лежит в кэше `queue.krisp_space` (с полем `checked`): служба ходит в Krisp не чаще раза в 30 минут (цикл
+  `_prober`) и вне очереди — после пробы, после корзины и после выгрузки встречи. Операция `krisp_space` отдаёт кэш,
+  `{"fresh": true}` обновляет принудительно; консоль (`krisp space`) обновляет всегда. Ошибка замера кэш не стирает.
 - `transcript.md` пишется на шаге `verifying` (`core/transcript.py`) и заново после переименования спикеров.
 - Браузер ручного пути (`adapters/sites.py`, `tools/krisp_*.py`) и порт демона CDP — из
   `~/.config/cdp-daemon/default.json`, по умолчанию Chrome на 9334 (Comet выведен 04.12.2026).
@@ -241,8 +244,12 @@ Krisp не берёт длинные записи: 4 ч 06 мин отклоне
 
 - yt-dlp ставится в окружение проекта (`yt-dlp[default]`), служба раз в сутки обновляет до nightly.
 - Публичные ролики — гостем. Cookies — только если гость получил «Sign in to confirm» или ролик закрытый:
-  `--cookies-from-browser "chrome:YouTube"` (профиль `YouTube`). Первый раз
-  macOS спросит доступ к «Chrome Safe Storage» — «Разрешать всегда».
+  `--cookies-from-browser "chrome:<профиль>"` (профиль — настройка `youtube_chrome_profile`, по умолчанию «YouTube»).
+  **Службе папка Chrome закрыта:** под launchd macOS блокирует чтение `~/Library/Application Support/Google/Chrome`
+  и показывает владельцу «python3.14 заблокирован». Поэтому служба сама Chrome не читает ни при старте, ни в цикле
+  `_prober`: операции `youtube_login` и `chrome_profiles` отвечают `UNSUPPORTED` («проверка входа будет через
+  расширение моста»), модуль `adapters/chrome_profiles.py` службой не вызывается. Вход и cookies YouTube придут через
+  расширение моста — это отдельная работа. До неё повтор yt-dlp с cookies после отказа гостю читает Chrome сам.
 - Паузы: `--sleep-requests 1 --sleep-interval 5 --max-sleep-interval 10`, загрузки по одной.
 - «Субтитры сначала» (`adapters/subtitles.py`, класс `YtDlpSubtitles` — порт `Fetcher.subtitles`): один заход
   `--skip-download --write-subs [--write-auto-subs] --sub-langs "ru.*,en.*" --sub-format "vtt/json3"
@@ -373,7 +380,7 @@ stderr) — `~/Library/Logs/media-transcribe/service.log`, папку созда
 media-transcribe add <ссылка|файл> [--frames slides|screen|interval|describe|none] [--every N]
                      [--subs manual|auto|off] [--title T] [--out DIR] [--now] [--lang xx|auto]
 media-transcribe status [--json] | pause [id] | resume [id] | cancel <id> | retry <id>
-media-transcribe krisp space                          # место в Krisp (мост krisp.list)
+media-transcribe krisp space                          # место в Krisp, всегда свежее (мост krisp.list)
 media-transcribe krisp probe [--set <id встречи> | --create]
                      # проба моста сейчас; --set — задать тестовую встречу, --create — создать её (раздел «Krisp»)
 media-transcribe speakers <id> [КЛЮЧ=ИМЯ …]           # спикеры задания; с парами — переименовать
@@ -439,6 +446,24 @@ Krisp отдаёт номера спикеров с нуля (`speakerIndex`). �
 (`1:2=Лектор`). Без пар команда печатает спикеров задания (`ключ<TAB>подпись`). Неизвестный ключ — `BAD_REQUEST` со
 списком ключей; пустое имя (`2=`) — вернуть подпись по умолчанию. Имена пишутся в `words.json` папки задания и
 папки результата, `transcript.md` пересобирается. Связь с `people.yaml` — дело expert-corpus.
+
+## Приложение в строке меню: значок и автозапуск
+
+Служба (launchd, `media-transcribe install`) и приложение живут отдельно: служба работает и без иконки.
+Чтобы иконка не пропадала после закрытия, сбоя или перезагрузки, приложение держит собственный агент.
+
+- Агент `Contents/Library/LaunchAgents/com.latark.media-transcribe.bar.plist` кладёт `app/scripts/bundle.sh`;
+  регистрирует его приложение через `SMAppService.agent(plistName:)` при запуске, пока пользователь не выключил
+  автозапуск в настройках (флаг `loginItemDisabled`). `RunAtLoad` — запуск при входе;
+  `KeepAlive {SuccessfulExit: false}` — launchd поднимает процесс после сбоя, но не после «Выйти»
+  (`NSApp.terminate` завершает процесс с кодом 0), `ProcessType` Interactive.
+- Второй экземпляр (ручной запуск и агент) выходит с кодом 0 по проверке `NSRunningApplication` и не
+  перезапускается. Повторный `open` возвращает скрытую иконку (`applicationShouldHandleReopen`).
+- Приложения нет в Dock (`LSUIElement`, политика активации не меняется).
+- Значок приложения генерирует `app/scripts/make-icon.swift` при сборке; значок строки меню — шаблон из кода с
+  пометкой состояния (колечко, пауза, «!»), тот же мотив «волна → строки».
+- Выбор действия по статусу `SMAppService` — чистые функции `MediaTranscribeKit/LoginItem.swift` с тестами.
+  Подробности и запуск вручную — `app/README.md`.
 
 ## Проверки и CI
 

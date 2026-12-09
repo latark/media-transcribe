@@ -58,27 +58,61 @@ public nonisolated func energyActions(applied: PauseReason?, desired: PauseReaso
   return actions
 }
 
+/// Решение об энергопаузе с учётом ручного «Продолжить»: энергосбережение не ставит паузу снова, пока
+/// энергосостояние не сменится; перегрев (`thermal`) ставит паузу всегда.
+public nonisolated struct EnergyPolicy: Sendable, Equatable {
+  /// Какую паузу просит система сейчас (`desiredEnergyPause`).
+  public private(set) var desired: PauseReason?
+  /// Пауза, поверх которой человек нажал «Продолжить»: с той же причиной её не ставим.
+  public private(set) var overridden: PauseReason?
+
+  public init() {}
+
+  /// Что нужно держать службе: `nil` — ничего (нет причины или человек её отклонил).
+  public var effective: PauseReason? {
+    guard let desired else { return nil }
+    if desired == .thermal { return desired }
+    return desired == overridden ? nil : desired
+  }
+
+  /// Система сообщила состояние. Сменилось — ручное решение больше не действует.
+  public mutating func setDesired(_ reason: PauseReason?) {
+    if reason != desired { overridden = nil }
+    desired = reason
+  }
+
+  /// Человек нажал «Продолжить»: сегодняшнюю энергопаузу не возвращаем. Перегрев это не отменяет.
+  public mutating func manualResume() {
+    overridden = desired == .power ? desired : nil
+  }
+}
+
 // MARK: - Иконка
+
+/// Пометка состояния на шаблонном значке строки меню (рисует приложение).
+public nonisolated enum IconBadge: Sendable, Equatable {
+  case none, ring, pause, alert
+}
 
 public nonisolated enum IconState: String, Sendable, Equatable, CaseIterable {
   case idle, working, paused, needsHelp
 
-  /// Монохромные SF Symbols: система сама красит шаблон под тему меню.
-  public var symbolName: String {
+  /// Значок всегда свой (волна → строки, как у иконки приложения); состояние — пометка в углу.
+  public var badge: IconBadge {
     switch self {
-    case .idle: "waveform"
-    case .working: "arrow.triangle.2.circlepath"
-    case .paused: "pause.circle"
-    case .needsHelp: "exclamationmark.triangle"
+    case .idle: .none
+    case .working: .ring
+    case .paused: .pause
+    case .needsHelp: .alert
     }
   }
 
   public var accessibilityLabel: String {
     switch self {
-    case .idle: "Media Transcribe: очередь пуста"
+    case .idle: "Media Transcribe: заданий нет"
     case .working: "Media Transcribe: идёт работа"
-    case .paused: "Media Transcribe: пауза"
-    case .needsHelp: "Media Transcribe: нужна помощь"
+    case .paused: "Media Transcribe: расшифровка на паузе"
+    case .needsHelp: "Media Transcribe: нужно внимание, откройте меню"
     }
   }
 }
@@ -101,61 +135,6 @@ public nonisolated func iconState(connected: Bool, queue: Queue?, jobs: [Job]) -
 }
 
 // MARK: - Тексты
-
-/// Человеческая причина паузы очереди и, если есть, что делать.
-public nonisolated func pauseReasonText(_ reason: String) -> String {
-  switch reason {
-  case "user": "Вы поставили очередь на паузу"
-  case "power": "Режим энергосбережения"
-  case "thermal": "Mac нагрелся"
-  case "NOT_LOGGED_IN": "Нужен вход в YouTube: войдите в профиль Chrome «YouTube»"
-  case "SHAPE": "Krisp ответил в неожиданной форме: нужна проверка"
-  case "KRISP_NO_SPACE": "В Krisp нет места: удалите лишние встречи"
-  case "DISK_FULL": "На диске нет места"
-  case "NO_BRIDGE": "Нет связи с мостом браузера: запустите Chrome с расширением"
-  default: "Пауза: \(reason)"
-  }
-}
-
-public nonisolated func stateLabel(_ state: String) -> String {
-  switch state {
-  case JobState.queued: "В очереди"
-  case JobState.paused: "На паузе"
-  case JobState.failed: "Ошибка, повтор позже"
-  case JobState.dead: "Не получилось"
-  case JobState.done: "Готово"
-  case JobState.cancelled: "Отменено"
-  case "probing": "Проверка ссылки"
-  case "subtitles": "Субтитры"
-  case "fetching": "Загрузка"
-  case "audio": "Звук"
-  case "frames": "Кадры"
-  case "uploading": "Отправка в Krisp"
-  case "transcribing": "Krisp расшифровывает"
-  case "words": "Время слов"
-  case "verifying": "Проверка качества"
-  case "cleaning": "Уборка"
-  default: state
-  }
-}
-
-public nonisolated func framesLabel(_ mode: FramesMode) -> String {
-  switch mode {
-  case .slides: "Слайды"
-  case .screen: "Экран"
-  case .interval: "По времени"
-  case .describe: "Слайды и текст"
-  case .none: "Без кадров"
-  }
-}
-
-/// Подпись шага задания: `step_label` службы, а если пусто — название состояния.
-public nonisolated func jobSubtitle(_ job: Job) -> String {
-  if job.state == JobState.failed || job.state == JobState.dead, let error = job.error {
-    return error.message
-  }
-  return job.stepLabel.isEmpty ? stateLabel(job.state) : job.stepLabel
-}
 
 /// Русское множественное число: 1 задание, 2 задания, 5 заданий.
 public nonisolated func plural(_ n: Int, _ one: String, _ few: String, _ many: String) -> String {
@@ -180,36 +159,22 @@ nonisolated func krispSize(_ bytes: Int64) -> String {
   return (Double(bytes) / 1e9).formatted(style) + " ГБ"
 }
 
-/// «5,2 из 10 ГБ · 157 встреч»; без лимита — «занято 5,2 ГБ · 157 встреч».
-public nonisolated func krispSpaceText(_ space: KrispSpace) -> String {
-  let meetings = "\(space.meetings) \(plural(space.meetings, "встреча", "встречи", "встреч"))"
-  guard let limit = space.limitBytes, limit > 0 else {
-    return "занято \(krispSize(space.usedBytes)) · \(meetings)"
-  }
-  // Единицу пишем один раз: «5,2 из 10 ГБ», но «800 МБ из 10 ГБ».
-  let used = krispSize(space.usedBytes)
-  let total = krispSize(limit)
-  let unit = String(total.suffix(2))
-  let usedShort = used.hasSuffix(unit) ? String(used.dropLast(3)) : used
-  return "\(usedShort) из \(total) · \(meetings)"
-}
-
-/// Короткая строка вместо места, когда `krisp_space` не ответил.
-public nonisolated func krispSpaceErrorText(_ error: ServiceError?) -> String {
-  switch error?.code {
-  case "NO_BRIDGE": "нет связи с Chrome"
-  case "NOT_LOGGED_IN": "нужен вход в Krisp"
-  case "UNSUPPORTED": "служба не умеет проверять место"
-  default: "не удалось узнать место"
-  }
-}
-
-/// Пора ли снова спрашивать место: раз в несколько минут, после сбоя — чаще.
+/// Пора ли снова спрашивать место у службы: она отдаёт кэш (в Krisp не ходит), поэтому можно раз в минуту.
 public nonisolated func krispSpaceRefreshDue(
-  last: Date?, failed: Bool, now: Date, interval: TimeInterval = 300
+  last: Date?, failed: Bool, now: Date, interval: TimeInterval = 60
 ) -> Bool {
   guard let last else { return true }
-  return now.timeIntervalSince(last) >= (failed ? min(interval, 30) : interval)
+  return now.timeIntervalSince(last) >= (failed ? min(interval, 60) : interval)
+}
+
+/// «Проверить сейчас» для Krisp: проба занимает мост, поэтому не чаще раза в 5 минут.
+public nonisolated let krispProbeInterval: TimeInterval = 5 * 60
+
+public nonisolated func krispProbeAllowed(
+  last: Date?, now: Date, interval: TimeInterval = krispProbeInterval
+) -> Bool {
+  guard let last else { return true }
+  return now.timeIntervalSince(last) >= interval
 }
 
 // MARK: - Буфер обмена и время
@@ -222,6 +187,24 @@ public nonisolated func linkFromClipboard(_ text: String?) -> String? {
     scheme == "http" || scheme == "https", url.host != nil
   else { return nil }
   return trimmed
+}
+
+/// Что отправить службе из поля ввода или после перетаскивания: ссылка остаётся ссылкой, `file://` и путь в
+/// кавычках превращаются в обычный путь (`~` и относительные пути проверяет служба).
+public nonisolated func normalizedTarget(_ text: String) -> String {
+  var value = text.trimmingCharacters(in: .whitespacesAndNewlines)
+  if value.count >= 2, let first = value.first, first == value.last, first == "\"" || first == "'" {
+    value = String(value.dropFirst().dropLast())
+  }
+  if value.lowercased().hasPrefix("file://"), let url = URL(string: value), url.isFileURL {
+    return url.path
+  }
+  return value
+}
+
+/// Перетащенный адрес: файл — путь, остальное — ссылка.
+public nonisolated func dropTarget(_ url: URL) -> String {
+  url.isFileURL ? url.path : url.absoluteString
 }
 
 /// Разбор ISO 8601 с долями секунды и без них.
@@ -245,12 +228,19 @@ public nonisolated struct NotificationContent: Sendable, Equatable {
   public var level: NotificationLevel
 }
 
-/// `alert` службы → уведомление Mac: `info` — пассивное, остальное — активное (ADR 0005).
-public nonisolated func notificationContent(for alert: Alert) -> NotificationContent {
-  NotificationContent(
-    identifier: "alert.\(alert.code).\(alert.job.map(String.init) ?? "queue")",
-    title: alert.title, body: alert.body,
-    level: alert.level == .info ? .passive : .active)
+/// Разрешение на уведомления в системе (зеркало `UNAuthorizationStatus`, чтобы решение не зависело от системы).
+public nonisolated enum NotificationAuthorization: Sendable, Equatable {
+  case notDetermined, denied, authorized
+}
+
+/// Уведомления включены по умолчанию: пока человек не менял настройку, считаем «да».
+public nonisolated func notificationsEnabled(stored: Bool?) -> Bool { stored ?? true }
+
+/// Разрешение спрашиваем при первом запуске: включены, а система ещё не спрашивала.
+public nonisolated func shouldRequestNotificationAuthorization(
+  enabled: Bool, status: NotificationAuthorization
+) -> Bool {
+  enabled && status == .notDetermined
 }
 
 /// Одно сводное уведомление на пачку готовых заданий (всегда пассивное).

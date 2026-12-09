@@ -144,7 +144,13 @@ nonisolated final class FakeServer: @unchecked Sendable {
           #"{"queue":\#(Fixtures.queue()),"jobs":[\#(Fixtures.job(id: 1, state: "transcribing"))]}"#
         )
       ]
-    case "krisp_space": [ok(r.id, #"{"used_bytes":1000,"limit_bytes":10000,"meetings":3}"#)]
+    case "krisp_space":
+      [
+        ok(
+          r.id,
+          #"{"used_bytes":1000,"limit_bytes":10000,"meetings":3,"checked":"2026-12-09T10:00:00+00:00"}"#
+        )
+      ]
     default: [ok(r.id)]
     }
   }
@@ -165,11 +171,11 @@ nonisolated enum Fixtures {
 
   static func queue(
     paused: Bool = false, reasons: String = "[]", running: Int = 1, queued: Int = 0,
-    krispOK: Bool = true
+    krispOK: Bool = true, krispSkipped: Bool = false
   ) -> String {
     """
     {"paused":\(paused),"pause_reasons":\(reasons),"running":\(running),"queued":\(queued),\
-    "krisp":{"ok":\(krispOK),"last_probe":"2026-12-04T09:00:00Z"},"youtube":{"logged_in":null}}
+    "krisp":{"ok":\(krispOK),"last_probe":"2026-12-04T09:00:00Z"\(krispSkipped ? #","skipped":"нет""# : "")},"youtube":{"logged_in":null}}
     """
   }
 }

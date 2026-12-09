@@ -1,6 +1,7 @@
 """CLI: без службы — понятное сообщение; со службой (поток с циклом) — add/status/pause; plist LaunchAgent."""
 
 import asyncio
+import inspect
 import json
 import plistlib
 import sys
@@ -10,7 +11,9 @@ from pathlib import Path
 import pytest
 from fakes import Fakes
 
+from media_transcribe import cli
 from media_transcribe.adapters import launchagent
+from media_transcribe.adapters.socket_client import Client
 from media_transcribe.adapters.socket_server import Server
 from media_transcribe.adapters.store import SQLiteStore
 from media_transcribe.app.paths import Paths
@@ -162,6 +165,59 @@ def test_krisp_probe_and_space(home: Path, capsys: pytest.CaptureFixture[str]) -
         assert json.loads(capsys.readouterr().out)["queue"]["krisp"]["last_probe"]
         assert main(["krisp", "space"]) == 0
         assert capsys.readouterr().out.strip() == "Krisp: занято 2.50 ГБ из 10 ГБ, встреч 4"
+
+
+def test_krisp_space_cli_always_fresh(home: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    ops = Ops()
+    with Background(home, Fakes(krisp=ops)):
+        calls: list[int] = []
+        real = ops.space
+
+        def counted(limit_bytes: int | None) -> JSON:
+            calls.append(1)
+            return real(limit_bytes)
+
+        ops.space = counted  # type: ignore[method-assign]
+        assert main(["krisp", "space"]) == 0
+        assert main(["krisp", "space"]) == 0
+        assert len(calls) == 2  # кэш службы консоль не устраивает: `fresh`
+
+
+def test_timeout_and_socket_errors_are_plain_messages(
+    home: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class Slow:
+        def __init__(self, *a: object, **k: object) -> None:
+            self.timeout = k.get("timeout")
+
+        def __enter__(self) -> "Slow":
+            return self
+
+        def __exit__(self, *a: object) -> None:
+            return None
+
+        def request(self, *a: object, **k: object) -> JSON:
+            raise TimeoutError("timed out")
+
+    monkeypatch.setattr(cli, "Client", Slow)
+    assert main(["krisp", "space"]) == EXIT_ERROR
+    err = capsys.readouterr().err
+    assert "не ответила за 60 секунд" in err
+    assert "Traceback" not in err
+
+    class Broken(Slow):
+        def request(self, *a: object, **k: object) -> JSON:
+            raise BrokenPipeError(32, "Broken pipe")
+
+    monkeypatch.setattr(cli, "Client", Broken)
+    assert main(["status"]) == EXIT_ERROR
+    err = capsys.readouterr().err
+    assert "связь со службой оборвалась" in err
+    assert "Traceback" not in err
+
+
+def test_client_default_timeout_is_a_minute() -> None:
+    assert inspect.signature(Client).parameters["timeout"].default == 60.0
 
 
 def test_journal_listener_prints_state_changes(capsys: pytest.CaptureFixture[str]) -> None:

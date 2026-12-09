@@ -91,10 +91,7 @@ struct WireTests {
     #expect(!c.isLow)
   }
 
-  @Test func youtubeLoginAndOpen() throws {
-    let y = try JSONDecoder().decode(
-      YouTubeLogin.self, from: line(#"{"logged_in":true,"profile":"YouTube"}"#))
-    #expect(y.loggedIn && y.profile == "YouTube")
+  @Test func openResult() throws {
     let o = try JSONDecoder().decode(
       OpenResult.self, from: line(#"{"path":"/tmp/x/transcript.md"}"#))
     #expect(o.path == "/tmp/x/transcript.md")

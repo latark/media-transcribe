@@ -23,7 +23,20 @@ from ..core.errors import MTError
 from . import proc
 
 SLEEP = ["--sleep-requests", "1", "--sleep-interval", "5", "--max-sleep-interval", "10"]
-COOKIES = ["--cookies-from-browser", "chrome:YouTube"]
+DEFAULT_PROFILE = "YouTube"
+_profile = DEFAULT_PROFILE
+
+
+def set_profile(profile: str) -> None:
+    """Профиль Chrome для `--cookies-from-browser`: ставит служба из настройки `youtube_chrome_profile`."""
+    global _profile  # noqa: PLW0603 — один процесс службы, одна настройка
+    _profile = profile or DEFAULT_PROFILE
+
+
+def cookies_args() -> list[str]:
+    return ["--cookies-from-browser", f"chrome:{_profile}"]
+
+
 SUB_LANGS = "ru.*,en.*"
 TIMEOUT = 600
 
@@ -82,7 +95,7 @@ def command(url: str, out_dir: Path, auto: bool, cookies: bool) -> list[str]:
         "s.%(ext)s",
     ]
     if cookies:
-        cmd += COOKIES
+        cmd += cookies_args()
     return [*cmd, "--", url]
 
 
