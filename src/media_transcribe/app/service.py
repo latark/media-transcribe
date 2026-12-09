@@ -94,12 +94,13 @@ KRISP_LIMIT_SETTING = "krisp_limit_bytes"
 # ходим не чаще раза в полчаса (и вне очереди — после пробы, корзины и выгрузки).
 KRISP_SPACE_KEY = "krisp_space"
 KRISP_SPACE_EVERY = 30 * 60.0
-# Профиль Chrome для yt-dlp; пусто — профиль «YouTube». Службе папка Chrome закрыта: вход не проверяется.
-YOUTUBE_PROFILE_SETTING = "youtube_chrome_profile"
-YOUTUBE_LOGIN_TEXT = "проверка входа будет через расширение моста"
+# Вход в YouTube — кэш в `queue.youtube` {logged_in, reason, checked}: спрашиваем мост не чаще раза в полчаса, а ещё
+# после отказа «нет входа», после захода yt-dlp с cookies и по явной операции `youtube_login` (ADR 0006).
+YOUTUBE_KEY = "youtube"
+YOUTUBE_EVERY = 30 * 60.0
 EXTRA_HOSTS_SETTING = "extra_hosts"
 # Какие настройки приложение и CLI читают и меняют операциями `settings_get` и `settings_set`.
-CLIENT_SETTINGS = frozenset({YOUTUBE_PROFILE_SETTING, EXTRA_HOSTS_SETTING, KRISP_LIMIT_SETTING})
+CLIENT_SETTINGS = frozenset({EXTRA_HOSTS_SETTING, KRISP_LIMIT_SETTING})
 _HOST = re.compile(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+")
 # Встречи заданий dead и cancelled остаются в Krisp на разбор столько, потом самоуборка (docs/architecture.md).
 DEAD_TRASH_AFTER = 7 * 86400.0
@@ -206,6 +207,10 @@ class Service:
         self._space_lock: asyncio.Lock | None = None
         self._space_task: asyncio.Task[None] | None = None
         self._space_redo = False
+        self._yt_attempt = 0.0  # когда в последний раз ходили в мост за входом (удачно или нет)
+        self._loop: asyncio.AbstractEventLoop | None = None
+        if ports.youtube is not None:
+            ports.youtube.observe(self._youtube_seen)
 
     # --- события ---
 
@@ -259,14 +264,14 @@ class Service:
         reasons = self._pause_reasons()
         active = self.store.active()
         krisp = self.store.queue_get("krisp")
-        youtube = self.store.queue_get("youtube")
+        youtube = self.store.queue_get(YOUTUBE_KEY)
         return {
             "paused": bool(reasons),
             "pause_reasons": sorted(reasons),
             "running": len(self._running),
             "queued": sum(1 for j in active if j.id not in self._running),
             "krisp": krisp if isinstance(krisp, dict) else {"ok": True, "last_probe": None},
-            "youtube": youtube if isinstance(youtube, dict) else {"logged_in": None},
+            "youtube": youtube if isinstance(youtube, dict) else {"logged_in": None, "reason": None},
             "out_dir": str(self.paths.out_root),
         }
 
@@ -592,20 +597,49 @@ class Service:
 
     # --- вход в YouTube ---
 
-    def chrome_profiles(self) -> JSON:
-        """Операция `chrome_profiles`: служба папку Chrome не читает (macOS блокирует), операция не поддержана."""
-        raise MTError(E.UNSUPPORTED, YOUTUBE_LOGIN_TEXT)
+    def _youtube_store(self, logged_in: bool | None, reason: str | None) -> JSON:
+        """Кэш входа в базу и `queue.updated`; зовётся только в потоке цикла."""
+        state: JSON = {"logged_in": logged_in, "reason": reason, "checked": self._iso()}
+        self._yt_attempt = self._clock()
+        self.store.queue_set(YOUTUBE_KEY, state)
+        self._emit("queue.updated", self.queue_view())
+        return state
+
+    def _youtube_seen(self, logged_in: bool) -> None:
+        """Ответ моста о входе при заходе yt-dlp с cookies (поток шага): кэш обновляется в цикле."""
+        loop = self._loop
+        if loop is not None and not loop.is_closed():
+            loop.call_soon_threadsafe(self._youtube_store, logged_in, None if logged_in else retry.YOUTUBE_NO_LOGIN)
 
     async def youtube_login(self) -> JSON:
-        """Операция `youtube_login`: вход будет проверять расширение моста; службе папка Chrome закрыта."""
-        raise MTError(E.UNSUPPORTED, YOUTUBE_LOGIN_TEXT)
+        """Операция `youtube_login`: `youtube.login` моста сразу, кэш входа обновляется. Ответ
+        `{"logged_in": bool | null, "reason": str | null}`: сбой моста — `null` и понятная причина, не ошибка."""
+        ops = self.ports.youtube
+        if ops is None:
+            raise MTError(E.UNSUPPORTED, "вход в YouTube: адаптер не подключён")
+        self._loop = asyncio.get_running_loop()
+        try:
+            res = await asyncio.to_thread(ops.login)
+        except MTError as err:
+            if err.code == E.UNSUPPORTED:
+                raise
+            state = self._youtube_store(None, retry.youtube_reason(err.code))
+        else:
+            logged_in = res.get("logged_in") is True
+            state = self._youtube_store(logged_in, None if logged_in else retry.YOUTUBE_NO_LOGIN)
+        return {"logged_in": state["logged_in"], "reason": state["reason"]}
+
+    def _youtube_due(self) -> float:
+        """Сколько секунд до планового запроса к мосту (0 — пора): кэша нет или он старше получаса."""
+        cache = self.store.queue_get(YOUTUBE_KEY)
+        raw = cast(JSON, cache).get("checked") if isinstance(cache, dict) else None
+        last = max(self._yt_attempt, _ts(raw) if isinstance(raw, str) else 0.0)
+        return max(0.0, last + YOUTUBE_EVERY - self._clock())
 
     def settings_get(self) -> JSON:
         """Операция `settings_get`: настройки из белого списка. `krisp_limit_bytes` — действующий предел
-        (по умолчанию тариф Core), `extra_hosts` — список доменов, `youtube_chrome_profile` — строка или null."""
-        profile = self.store.setting(YOUTUBE_PROFILE_SETTING)
+        (по умолчанию тариф Core), `extra_hosts` — список доменов."""
         return {
-            YOUTUBE_PROFILE_SETTING: profile if isinstance(profile, str) else None,
             EXTRA_HOSTS_SETTING: self._extra_hosts(),
             KRISP_LIMIT_SETTING: self._krisp_limit(),
             "krisp_limit_default_bytes": krisp_space.CORE_LIMIT_BYTES,
@@ -613,7 +647,7 @@ class Service:
 
     async def settings_set(self, key: str, value: object) -> JSON:
         """Операция `settings_set`: настройка из белого списка, значение проверяется по типу ключа (`null` — вернуть
-        умолчание). Смена профиля YouTube вход не перепроверяет; смена предела места сразу уходит в `queue.updated`."""
+        умолчание). Смена предела места сразу уходит в `queue.updated`."""
         if key not in CLIENT_SETTINGS:
             raise MTError(E.BAD_REQUEST, f"настройка {key} не меняется через settings_set")
         if key == EXTRA_HOSTS_SETTING:
@@ -621,10 +655,6 @@ class Service:
         elif key == KRISP_LIMIT_SETTING:
             self.store.set_setting(key, _limit_value(value))
             self._emit("queue.updated", self.queue_view())
-        else:
-            if value is not None and not isinstance(value, str):
-                raise MTError(E.BAD_REQUEST, "значение настройки — строка или null")
-            self.store.set_setting(key, (value.strip() or None) if isinstance(value, str) else None)
         return {}
 
     def _extra_hosts(self) -> list[str]:
@@ -659,8 +689,12 @@ class Service:
 
     async def _prober(self) -> None:
         """Проба раз в сутки и самоуборка встреч старых заданий, пока служба работает (без адаптера — только уборка)."""
+        self._loop = asyncio.get_running_loop()
         while True:
             await self.trash_stale()  # самоуборка dead и cancelled: одно задание за проход (раз в `_IDLE_WAKE` и реже)
+            if self.ports.youtube is not None and self._youtube_due() <= 0:
+                with contextlib.suppress(Exception):  # `youtube_login` сам превращает сбой моста в `null` и причину
+                    await self.youtube_login()
             if self.ports.krisp is None:
                 await asyncio.sleep(_IDLE_WAKE)
                 continue
@@ -770,7 +804,8 @@ class Service:
             if resource is not None and res != resource:
                 continue
             started = self._move(job, step, next_try_at=None) if job.state is not step else job
-            self._running[job.id] = _Run(job.id, step, asyncio.get_running_loop(), self._on_progress)
+            self._loop = asyncio.get_running_loop()  # из потоков шагов кэш входа в YouTube пишется через него
+            self._running[job.id] = _Run(job.id, step, self._loop, self._on_progress)
             self._job_changed(started)
             return started, step
         return None

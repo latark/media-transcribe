@@ -8,8 +8,9 @@
 (`media_transcribe.lib.download_via_site`), а не автоматический.
 
 - yt-dlp: сведения — `-J --skip-download`, скачивание — mp4 до 1080p (`ytdlp.VIDEO_FORMAT`) в `media.<ext>`,
-  паузы между запросами (`subtitles.SLEEP`). Гостем; отказ «нужен вход» у YouTube — один повтор с cookies профиля
-  Chrome `YouTube` (как субтитры). Программа идёт через `proc.run`: отмена задания её останавливает.
+  паузы между запросами (`subtitles.SLEEP`). Гостем; отказ «нужен вход» у YouTube — один повтор с cookies из
+  моста (`--cookies <временный файл>`, как субтитры; ADR 0006). Программа идёт через `proc.run`: отмена задания
+  её останавливает.
 - Telegram: tg-read качает вложение поста ещё на шаге сведений (название и длительность иначе не узнать) в
   кэш службы `<MT_HOME>/cache/telegram/<хеш ссылки>/`; шаг скачивания переносит файл оттуда. Готовый кэш
   (`probe.json` пишется после удачной загрузки) повтор шага берёт без новой загрузки; недокачанное — удаляет и
@@ -104,39 +105,44 @@ class SubtitleSource(Protocol):
 # --- yt-dlp ---
 
 
-def probe_command(url: str, cookies: bool) -> list[str]:
+def probe_command(url: str, cookies: Path | None) -> list[str]:
     cmd = ["yt-dlp", "--ignore-config", "--no-cache-dir", "--no-playlist", "--no-warnings", "--skip-download", "-J"]
-    return [*cmd, *subtitles.SLEEP, *(subtitles.cookies_args() if cookies else []), "--", url]
+    return [*cmd, *subtitles.SLEEP, *(subtitles.cookies_args(cookies) if cookies else []), "--", url]
 
 
-def fetch_command(url: str, dest_dir: Path, cookies: bool) -> list[str]:
+def fetch_command(url: str, dest_dir: Path, cookies: Path | None) -> list[str]:
     cmd = ["yt-dlp", "--ignore-config", "--no-cache-dir", "--no-playlist", "--no-progress", "--no-warnings"]
     cmd += ["-f", ytdlp.VIDEO_FORMAT, "--merge-output-format", "mp4", *subtitles.SLEEP]
     cmd += ["-P", str(dest_dir), "-o", "media.%(ext)s"]
-    return [*cmd, *(subtitles.cookies_args() if cookies else []), "--", url]
+    return [*cmd, *(subtitles.cookies_args(cookies) if cookies else []), "--", url]
 
 
 class YtDlpMedia:
     """Сведения и скачивание ссылок, которые ведёт yt-dlp."""
 
-    def __init__(self, run: Run = _run_default, check: Check = ffmpeg.probe) -> None:
+    def __init__(
+        self, run: Run = _run_default, check: Check = ffmpeg.probe, cookies: subtitles.CookieSource | None = None
+    ) -> None:
         self._run = run
         self._check = check
+        self._cookies = cookies
 
     def _call(
-        self, url: str, build: Callable[[bool], list[str]], ctx: StepContext, timeout: float
+        self, url: str, build: Callable[[Path | None], list[str]], ctx: StepContext, timeout: float
     ) -> subprocess.CompletedProcess[str]:
-        """Гостем; YouTube ответил «нужен вход» — один повтор с cookies профиля `YouTube`. Ошибка — `MTError`."""
+        """Гостем; YouTube ответил «нужен вход» — один повтор с cookies из моста. Ошибка — `MTError`."""
         cookies = False
         try:
-            done = self._run(build(False), ctx, timeout)
+            done = self._run(build(None), ctx, timeout)
             if (
                 done.returncode != 0
+                and self._cookies is not None
                 and jobkey.site_of(url) == "youtube"
                 and subtitles.needs_login(done.stderr + done.stdout)
             ):
                 cookies = True
-                done = self._run(build(True), ctx, timeout)
+                with self._cookies() as path:  # файл живёт только на время захода; ошибки моста — со своими кодами
+                    done = self._run(build(path), ctx, timeout)
         except subprocess.TimeoutExpired:
             raise MTError(E.NETWORK, f"yt-dlp: нет итога за {timeout / 60:g} мин") from None
         if done.returncode != 0:
@@ -287,13 +293,14 @@ class MediaFetcher:
         self._subs = subs
 
     @classmethod
-    def default(cls, cache: Path) -> "MediaFetcher":
-        """Настоящие программы: yt-dlp, tg-read, ffprobe. Ничего не запускает, пока нет шага."""
+    def default(cls, cache: Path, cookies: subtitles.CookieSource | None = None) -> "MediaFetcher":
+        """Настоящие программы: yt-dlp, tg-read, ffprobe. Ничего не запускает, пока нет шага. `cookies` — файл
+        cookies YouTube из моста (`YoutubeCookies.file`); без него yt-dlp ходит только гостем."""
         return cls(
-            ytdlp=YtDlpMedia(),
+            ytdlp=YtDlpMedia(cookies=cookies),
             telegram=TelegramMedia(cache / "telegram"),
             local=LocalMedia(),
-            subs=subtitles.YtDlpSubtitles(),
+            subs=subtitles.YtDlpSubtitles(cookies=cookies),
         )
 
     def probe(self, source: str, ctx: StepContext) -> Probe:

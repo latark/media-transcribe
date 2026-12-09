@@ -120,6 +120,18 @@ class KrispOps(Protocol):
         ...
 
 
+class YoutubeOps(Protocol):
+    """Вход в YouTube через мост (`youtube.login`, `youtube.cookies`; ADR 0006)."""
+
+    def login(self) -> JSON:
+        """`{"logged_in": bool, "count": int}`; сбой моста — `MTError` с кодом моста."""
+        ...
+
+    def observe(self, listener: Callable[[bool], None]) -> None:
+        """Подписка на каждый ответ моста о входе (да/нет): из потока шага, при заходе yt-dlp с cookies и проверке."""
+        ...
+
+
 @dataclass(frozen=True, slots=True)
 class Ports:
     fetcher: Fetcher
@@ -128,6 +140,7 @@ class Ports:
     transcriber: Transcriber
     cleaner: Cleaner
     krisp: KrispOps | None = None  # нет — `krisp_space` отвечает UNSUPPORTED, проба не идёт
+    youtube: YoutubeOps | None = None  # нет — `youtube_login` отвечает UNSUPPORTED, вход не проверяется
 
 
 @dataclass(frozen=True, slots=True)

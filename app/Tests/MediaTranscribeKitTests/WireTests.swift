@@ -37,7 +37,7 @@ struct WireTests {
   @Test func queue() throws {
     let json = """
       {"paused":true,"pause_reasons":["user","NOT_LOGGED_IN"],"running":0,"queued":4,\
-      "krisp":{"ok":false,"last_probe":null},"youtube":{"logged_in":false}}
+      "krisp":{"ok":false,"last_probe":null},"youtube":{"logged_in":false,"reason":"YouTube: нет входа","checked":"2026-12-09T10:00:00+00:00"}}
       """
     let q = try JSONDecoder().decode(Queue.self, from: line(json))
     #expect(q.paused)
@@ -45,6 +45,7 @@ struct WireTests {
     #expect(q.queued == 4)
     #expect(q.krisp == KrispStatus(ok: false, lastProbe: nil))
     #expect(q.youtube.loggedIn == false)
+    #expect(q.youtube.reason == "YouTube: нет входа")
   }
 
   @Test func responseOk() throws {

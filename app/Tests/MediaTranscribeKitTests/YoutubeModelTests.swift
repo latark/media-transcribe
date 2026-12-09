@@ -21,3 +21,49 @@ struct ModelYoutubeTests {
     #expect(opened?.1 == .results)
   }
 }
+
+@Suite("Вход в YouTube: модель", .serialized)
+struct YouTubeLoginModelTests {
+  private func loginCount(_ server: FakeServer) -> Int {
+    server.receivedRequests.filter { $0.op == "youtube_login" }.count
+  }
+
+  @Test func checkAsksServiceAndShowsResult() async {
+    let server = FakeServer { r in
+      r.op == "youtube_login"
+        ? [FakeServer.ok(r.id, #"{"logged_in":true,"reason":null}"#)]
+        : FakeServer.defaultHandler(r)
+    }
+    server.start()
+    defer { server.stop() }
+    let model = AppModel(client: makeClient(server))
+    model.start()
+    defer { model.stop() }
+    #expect(await waitUntil { model.connection == .connected })
+    #expect(model.queue?.youtube.loggedIn == nil)
+    await model.checkYouTubeLogin()
+    #expect(loginCount(server) == 1)
+    #expect(model.queue?.youtube.loggedIn == true)
+    #expect(model.youtubeChecking == false)
+    #expect(model.lastError == nil)
+  }
+
+  @Test func bridgeFailureShowsReasonNotError() async {
+    let server = FakeServer { r in
+      r.op == "youtube_login"
+        ? [FakeServer.ok(r.id, #"{"logged_in":null,"reason":"Откройте Chrome в профиле youtube"}"#)]
+        : FakeServer.defaultHandler(r)
+    }
+    server.start()
+    defer { server.stop() }
+    let model = AppModel(client: makeClient(server))
+    model.start()
+    defer { model.stop() }
+    #expect(await waitUntil { model.connection == .connected })
+    await model.checkYouTubeLogin()
+    let status = model.queue?.youtube
+    #expect(status?.loggedIn == nil)
+    #expect(status.map(youtubeStatusLine) == "YouTube: Откройте Chrome в профиле youtube")
+    #expect(model.lastError == nil)
+  }
+}

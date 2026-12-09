@@ -110,3 +110,19 @@ BRIDGE_CODES: dict[str, str] = {
 def bridge_code(code: str | None) -> str:
     """Код протокола по коду ошибки моста (browser-bridge); неизвестный — INTERNAL (повтор с потолком)."""
     return BRIDGE_CODES.get(code or "", e.INTERNAL)
+
+
+# --- вход в YouTube через мост ---
+
+YOUTUBE_NO_LOGIN = "YouTube: нет входа — войдите в Chrome в профиле youtube"
+YOUTUBE_REASONS: dict[str, str] = {
+    e.PROFILE_NOT_RUNNING: "Откройте Chrome в профиле youtube",
+    e.AMBIGUOUS_PROFILE: "Мост: модуль youtube не привязан к профилю",
+    e.WRONG_PROFILE: "Мост: модуль youtube не привязан к профилю",
+    e.NO_BRIDGE: "Chrome не запущен или мост не установлен",
+}
+
+
+def youtube_reason(code: str) -> str:
+    """Понятная причина, почему вход в YouTube не проверен (приложение показывает её в меню)."""
+    return YOUTUBE_REASONS.get(code, "Не удалось проверить вход: ошибка моста")

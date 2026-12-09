@@ -30,7 +30,7 @@ struct ServiceSettingsLogicTests {
 @Suite("Настройки службы: модель", .serialized)
 struct ServiceSettingsModelTests {
   private nonisolated static let settings =
-    #"{"youtube_chrome_profile":null,"extra_hosts":["example.org"],"krisp_limit_bytes":5000000000,"krisp_limit_default_bytes":10000000000}"#
+    #"{"extra_hosts":["example.org"],"krisp_limit_bytes":5000000000,"krisp_limit_default_bytes":10000000000}"#
 
   @Test func loadAndSave() async {
     let server = FakeServer { r in

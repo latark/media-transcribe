@@ -1,9 +1,11 @@
 """Субтитры через yt-dlp: команда, вход только по отказу, выбор дорожки. yt-dlp подменён синтетическим выводом."""
 
+import contextlib
 import json
 import os
 import subprocess
 import time
+from collections.abc import Generator
 from pathlib import Path
 from typing import Any
 
@@ -16,7 +18,7 @@ from media_transcribe.core.errors import NETWORK, NOT_LOGGED_IN, SHAPE, UNAVAILA
 
 VTT = "WEBVTT\n\n00:00:00.000 --> 00:00:02.000\nручной текст\n"
 AUTO = "WEBVTT\n\n00:00:00.000 --> 00:00:02.000\nавто текст\n"
-BOT = "ERROR: [youtube] abc: Sign in to confirm you’re not a bot. Use --cookies-from-browser"
+BOT = "ERROR: [youtube] abc: Sign in to confirm you’re not a bot. Use --cookies"
 
 
 class FakeYtDlp:
@@ -54,8 +56,32 @@ def spoken(data: dict[str, Any]) -> list[str]:
     return [str(w["w"]) for w in data["words"]]
 
 
-def ask(f: FakeYtDlp, *, auto: bool = False) -> dict[str, Any] | None:
-    return ad.YtDlpSubtitles(f).subtitles("https://example.com/v", auto, QuietCtx())
+class FakeCookies:
+    """Источник cookies вместо моста: настоящий файл на время захода, счётчик обращений."""
+
+    def __init__(self, tmp: Path, exc: Exception | None = None) -> None:
+        self.tmp = tmp
+        self.exc = exc
+        self.asked = 0
+        self.path = tmp / "cookies.txt"
+
+    def __call__(self) -> contextlib.AbstractContextManager[Path]:
+        self.asked += 1
+        if self.exc is not None:
+            raise self.exc
+        return self._cm()
+
+    @contextlib.contextmanager
+    def _cm(self) -> Generator[Path]:
+        self.path.write_text("# Netscape HTTP Cookie File\n", encoding="utf-8")
+        try:
+            yield self.path
+        finally:
+            self.path.unlink(missing_ok=True)
+
+
+def ask(f: FakeYtDlp, cookies: ad.CookieSource | None = None, *, auto: bool = False) -> dict[str, Any] | None:
+    return ad.YtDlpSubtitles(f, cookies).subtitles("https://www.youtube.com/watch?v=abcdefghijk", auto, QuietCtx())
 
 
 def test_manual_track_guest_run() -> None:
@@ -69,14 +95,14 @@ def test_manual_track_guest_run() -> None:
     assert spoken(data) == ["ручной", "текст"]
     assert len(f.calls) == 1
     cmd = f.calls[0]
-    assert "--cookies-from-browser" not in cmd  # гость
+    assert not any(a.startswith("--cookies") for a in cmd)  # гость
     assert "--write-auto-subs" not in cmd
     assert cmd[cmd.index("--sub-format") + 1] == "vtt/json3"
     assert cmd[cmd.index("--sub-langs") + 1] == "ru.*,en.*"
     assert "--no-simulate" in cmd
     assert cmd[cmd.index("--sleep-interval") + 1 :][:3] == ["5", "--max-sleep-interval", "10"]
     assert cmd[cmd.index("--sleep-requests") + 1] == "1"
-    assert cmd[-2:] == ["--", "https://example.com/v"]
+    assert cmd[-2:] == ["--", "https://www.youtube.com/watch?v=abcdefghijk"]
 
 
 def test_manual_beats_auto_when_both() -> None:
@@ -136,30 +162,58 @@ def test_needs_login_markers() -> None:
     assert not ad.needs_login("ERROR: [youtube] abc: Video unavailable")
 
 
-def test_bot_check_retries_once_with_cookies() -> None:
+def test_bot_check_retries_once_with_cookies(tmp_path: Path) -> None:
     f = FakeYtDlp(fail(BOT), info=info(["ru"], []))
     f.files = {"s.ru.vtt": VTT}
-    data = ask(f)
+    cookies = FakeCookies(tmp_path)
+    data = ask(f, cookies)
     assert data is not None
-    assert len(f.calls) == 2
-    assert "--cookies-from-browser" not in f.calls[0]
+    assert len(f.calls) == 2 and cookies.asked == 1
+    assert not any(a.startswith("--cookies") for a in f.calls[0])  # гость — без cookies
     second = f.calls[1]
-    assert second[second.index("--cookies-from-browser") + 1] == "chrome:YouTube"
+    assert second[second.index("--cookies") + 1] == str(cookies.path)
+    assert "--cookies-from-browser" not in second
+    assert not cookies.path.exists()  # файл убран
 
 
-def test_bot_check_with_cookies_still_failing_is_not_logged_in() -> None:
+def test_guest_success_does_not_call_bridge(tmp_path: Path) -> None:
+    f = FakeYtDlp(info=info(["ru"], []))
+    f.files = {"s.ru.vtt": VTT}
+    cookies = FakeCookies(tmp_path)
+    assert ask(f, cookies) is not None
+    assert cookies.asked == 0
+
+
+def test_no_login_from_bridge_is_not_logged_in(tmp_path: Path) -> None:
+    f = FakeYtDlp(fail(BOT))
+    cookies = FakeCookies(tmp_path, MTError(NOT_LOGGED_IN, "YouTube: нет входа — войдите в Chrome в профиле youtube"))
+    with pytest.raises(MTError) as e:
+        ask(f, cookies)
+    assert e.value.code == NOT_LOGGED_IN and "профиле youtube" in e.value.message
+    assert len(f.calls) == 1
+
+
+def test_bridge_error_keeps_its_code(tmp_path: Path) -> None:
+    f = FakeYtDlp(fail(BOT))
+    with pytest.raises(MTError) as e:
+        ask(f, FakeCookies(tmp_path, MTError("PROFILE_NOT_RUNNING", "мост: профиль не запущен")))
+    assert e.value.code == "PROFILE_NOT_RUNNING"
+
+
+def test_bot_check_with_cookies_still_failing_is_not_logged_in(tmp_path: Path) -> None:
     f = FakeYtDlp(fail(BOT), fail(BOT))
     with pytest.raises(MTError) as e:
-        ask(f)
+        ask(f, FakeCookies(tmp_path))
     assert e.value.code == NOT_LOGGED_IN
+    assert "профиле youtube" in e.value.message
     assert len(f.calls) == 2
 
 
-def test_private_video_with_cookies_is_unavailable() -> None:
+def test_private_video_with_cookies_is_unavailable(tmp_path: Path) -> None:
     private = "ERROR: [youtube] abc: Private video. Sign in if you've been granted access to this video"
     f = FakeYtDlp(fail(private), fail("ERROR: [youtube] abc: Private video"))
     with pytest.raises(MTError) as e:
-        ask(f)
+        ask(f, FakeCookies(tmp_path))
     assert e.value.code == UNAVAILABLE
 
 
@@ -169,7 +223,7 @@ def test_other_failure_does_not_touch_cookies() -> None:
         ask(f)
     assert e.value.code == NETWORK
     assert len(f.calls) == 1
-    assert "--cookies-from-browser" not in f.calls[0]
+    assert not any(a.startswith("--cookies") for a in f.calls[0])
 
 
 def test_unavailable_without_login() -> None:
@@ -178,13 +232,6 @@ def test_unavailable_without_login() -> None:
         ask(f)
     assert e.value.code == UNAVAILABLE
     assert len(f.calls) == 1
-
-
-def test_keychain_refusal_with_cookies_is_not_logged_in() -> None:
-    f = FakeYtDlp(fail(BOT), fail("ERROR: could not find chrome cookies database in ~/Library"))
-    with pytest.raises(MTError) as e:
-        ask(f)
-    assert e.value.code == NOT_LOGGED_IN
 
 
 def test_success_with_login_words_in_description_does_not_retry() -> None:
@@ -261,3 +308,20 @@ def test_proc_timeout_and_output(tmp_path: Path) -> None:
     assert (done.returncode, done.stdout, done.stderr) == (3, "вывод\n", "ошибка\n")
     with pytest.raises(subprocess.TimeoutExpired):
         proc.run(["sleep", "30"], QuietCtx(), timeout=0.3)
+
+
+def test_cookies_only_for_youtube_links(tmp_path: Path) -> None:
+    """Не YouTube: отказ «нужен вход» не зовёт мост — cookies YouTube туда не идут."""
+    calls: list[list[str]] = []
+
+    def run(cmd: list[str]) -> subprocess.CompletedProcess[str]:
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 1, "", "ERROR: Sign in to confirm you're not a bot")
+
+    @contextlib.contextmanager
+    def cookies() -> Generator[Path]:
+        raise AssertionError("мост вызван для не-YouTube ссылки")
+        yield tmp_path
+
+    res, used = ad.fetch_with_login_fallback("https://vimeo.com/123", tmp_path, False, run, cookies)
+    assert used is False and res.returncode == 1 and len(calls) == 1
