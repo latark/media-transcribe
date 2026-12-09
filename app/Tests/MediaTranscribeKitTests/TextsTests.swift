@@ -172,3 +172,22 @@ struct TextsTests {
     #expect(IconState.needsHelp.accessibilityLabel.contains("откройте меню"))
   }
 }
+
+@Suite("Профили Chrome и мост")
+struct BridgeProfileTextsTests {
+  @Test func friendlyTexts() {
+    #expect(
+      humanError(code: "AMBIGUOUS_PROFILE")
+        == "Chrome: мост стоит в нескольких профилях — нужна привязка")
+    #expect(humanError(code: "PROFILE_NOT_RUNNING") == "Откройте Chrome в нужном профиле")
+    #expect(humanError(code: "WRONG_PROFILE") == "Откройте Chrome в нужном профиле")
+    #expect(
+      pauseReasonText("AMBIGUOUS_PROFILE")
+        == "Расшифровка на паузе: Chrome: мост стоит в нескольких профилях — нужна привязка")
+    #expect(pauseReasonDetail("WRONG_PROFILE") == nil)
+    #expect(krispProblemText(code: "PROFILE_NOT_RUNNING").hasPrefix("Krisp: "))
+    #expect(
+      krispSpaceErrorText(ServiceError(code: "AMBIGUOUS_PROFILE", message: ""))
+        == "мост стоит в нескольких профилях Chrome — нужна привязка")
+  }
+}

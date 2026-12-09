@@ -37,7 +37,8 @@ public nonisolated func humanError(code: String, message: String = "") -> String
   case "UNSUPPORTED": return "Служба не умеет этого. Обновите её: media-transcribe install"
   case "VERSION": return "Приложение и служба разных версий. Обновите: media-transcribe install"
   case "INTERNAL": return "Внутренняя ошибка службы. Нажмите «Попробовать снова»"
-  case "NOT_LOGGED_IN", "SHAPE", "KRISP_NO_SPACE", "DISK_FULL", "NO_BRIDGE":
+  case "NOT_LOGGED_IN", "SHAPE", "KRISP_NO_SPACE", "DISK_FULL", "NO_BRIDGE", "AMBIGUOUS_PROFILE",
+    "PROFILE_NOT_RUNNING", "WRONG_PROFILE":
     return capitalizedFirst(systemProblem(code) ?? "")
   default: return "Что-то пошло не так. Подробности — в подсказке"
   }
@@ -52,6 +53,8 @@ nonisolated func systemProblem(_ code: String) -> String? {
   case "KRISP_NO_SPACE": "в Krisp нет места. Удалите ненужные записи в Krisp"
   case "DISK_FULL": "на диске Mac нет места. Освободите место"
   case "NO_BRIDGE": "нет связи с Chrome. Откройте Chrome с расширением моста"
+  case "AMBIGUOUS_PROFILE": "Chrome: мост стоит в нескольких профилях — нужна привязка"
+  case "PROFILE_NOT_RUNNING", "WRONG_PROFILE": "Откройте Chrome в нужном профиле"
   default: nil
   }
 }
@@ -260,6 +263,8 @@ public nonisolated func krispSpaceText(_ space: KrispSpace) -> String {
 public nonisolated func krispSpaceErrorText(_ error: ServiceError?) -> String {
   switch error?.code {
   case "NO_BRIDGE": "нет связи с Chrome"
+  case "AMBIGUOUS_PROFILE": "мост стоит в нескольких профилях Chrome — нужна привязка"
+  case "PROFILE_NOT_RUNNING", "WRONG_PROFILE": "откройте Chrome в нужном профиле"
   case "NOT_LOGGED_IN": "нужен вход в Krisp"
   case "UNSUPPORTED": "обновите службу"
   case "APP_TIMEOUT": "Krisp долго не отвечает, попробую ещё раз"

@@ -539,6 +539,20 @@ def test_krisp_probe_pauses_queue_and_clears(tmp_path: Path) -> None:
     assert env.service._probe_due() > 0  # pyright: ignore[reportPrivateUsage] — следующая через сутки
 
 
+@pytest.mark.parametrize("code", [E.AMBIGUOUS_PROFILE, E.PROFILE_NOT_RUNNING, E.WRONG_PROFILE])
+def test_krisp_probe_bridge_profile_codes_pause_like_no_bridge(tmp_path: Path, code: str) -> None:
+    ops = FakeKrispOps()
+    env = Env(tmp_path, Fakes(krisp=ops))
+    env.store.set_setting("krisp_probe_meeting", PROBE_MEETING)
+    ops.probe_error = MTError(code, "профиль")
+    assert asyncio.run(env.service.krisp_probe())["ok"] is False
+    assert env.service.queue_view()["pause_reasons"] == [code]  # пауза, а не повтор как у INTERNAL
+    assert [(a["level"], a["code"]) for a in env.alerts()] == [("critical", code)]
+    ops.probe_error = None
+    assert asyncio.run(env.service.krisp_probe())["ok"] is True
+    assert env.service.queue_view()["pause_reasons"] == []  # удачная проба снимает
+
+
 def test_krisp_probe_warns_low_space(tmp_path: Path) -> None:
     ops = FakeKrispOps()
     env = Env(tmp_path, Fakes(krisp=ops))

@@ -102,7 +102,7 @@ queued → probing → subtitles → fetching → audio → frames → uploading
   прошла проверку), `BAD_REQUEST`, `NOT_ALLOWED`, `NOT_FOUND`.
 - Системные ошибки — без повтора: **пауза всей очереди** (причина паузы — код ошибки) + `alert critical`:
   `SHAPE` (ответ Krisp/моста не той формы), `NOT_LOGGED_IN` (мост, YouTube), `KRISP_NO_SPACE` (403 на `/import`),
-  `DISK_FULL` (и любой `ENOSPC`), `NO_BRIDGE`. Шаг не засчитывается: после `resume` задание продолжит его.
+  `DISK_FULL` (и любой `ENOSPC`), `NO_BRIDGE`, коды профиля моста (`AMBIGUOUS_PROFILE`, `PROFILE_NOT_RUNNING`, `WRONG_PROFILE`). Шаг не засчитывается: после `resume` задание продолжит его.
 
 Папка задания: `~/Library/Application Support/media-transcribe/jobs/<id>/` —
 `meta.json` (сведения: название, длительность, есть ли картинка, язык), `subs.json` (итог поиска субтитров, и когда их нет), `media.*`, `audio.mp3`,
@@ -153,7 +153,7 @@ queued → probing → subtitles → fetching → audio → frames → uploading
 - Время слов — `krisp.tree {id}` через мост; проверка формы ответа (`core/krisp_tree.py`: id — 32 hex и равен
   ожидаемому, статус `uploaded`, времена конечные и неубывающие, спикеры в пределах), иначе `SHAPE`.
 - Мост: unix-сокет `$BRIDGE_DIR/<браузер>.sock` (браузер — `BRIDGE_BROWSER`, по умолчанию `chrome`). Нет сокета —
-  `NO_BRIDGE`; ответ мостом кодом `NOT_LOGGED_IN`/`SHAPE`/`NO_BRIDGE` — те же системные коды (пауза очереди).
+  `NO_BRIDGE`; ответ мостом кодом `NOT_LOGGED_IN`/`SHAPE`/`NO_BRIDGE`/`AMBIGUOUS_PROFILE`, `PROFILE_NOT_RUNNING`, `WRONG_PROFILE` — те же системные коды (пауза очереди).
 - Проверка качества (`verifying`, `core/quality.py`, итог в `quality.json`): слов в минуту речи от 15 до 300
   (по длине до конца речи, а не всего звука: 15 минут речи и 3 часа тишины — не «8 слов в минуту»)
   (ниже — пропуски или тишина вместо речи, выше — повторы-галлюцинации; живая речь 100–180). У Krisp — покрытие:
@@ -195,7 +195,7 @@ queued → probing → subtitles → fetching → audio → frames → uploading
   (своя загрузка синтетического звука). Задаёт её `media-transcribe krisp probe --set <id>` (операция сокета
   `krisp_probe`: настройку пишет служба, ADR 0004) и тут же проводит пробу; `--set ""` — убрать. Итог пробы —
   `queue.krisp` в `status`, с полем `meeting` (текущая настройка). Системная ошибка → пауза очереди и
-  `alert critical`; успех снимает только паузы `SHAPE`/`NOT_LOGGED_IN`/`NO_BRIDGE`. Без настройки или без адаптера
+  `alert critical`; успех снимает только паузы `SHAPE`/`NOT_LOGGED_IN`/`NO_BRIDGE`/коды профиля моста. Без настройки или без адаптера
   проба не идёт.
 - Тестовую встречу создаёт `media-transcribe krisp probe --create` (`adapters/krisp_probe.py`): синтетическая
   русская речь (`say -v Milena`, ~25 с, ffmpeg → mp3) уходит тем же путём, что кусок задания

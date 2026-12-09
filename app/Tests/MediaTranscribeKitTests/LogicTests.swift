@@ -30,7 +30,10 @@ struct IconTests {
   }
 
   @Test func systemPauseNeedsHelp() {
-    for code in ["NOT_LOGGED_IN", "SHAPE", "KRISP_NO_SPACE", "DISK_FULL", "NO_BRIDGE"] {
+    for code in [
+      "NOT_LOGGED_IN", "SHAPE", "KRISP_NO_SPACE", "DISK_FULL", "NO_BRIDGE",
+      "AMBIGUOUS_PROFILE", "PROFILE_NOT_RUNNING", "WRONG_PROFILE",
+    ] {
       let q = Queue(paused: true, pauseReasons: [code])
       #expect(iconState(connected: true, queue: q, jobs: []) == .needsHelp, "\(code)")
     }

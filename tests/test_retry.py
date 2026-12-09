@@ -23,7 +23,10 @@ def test_ceiling() -> None:
     assert retry.exhausted(5)
 
 
-@pytest.mark.parametrize("code", [E.SHAPE, E.NOT_LOGGED_IN, E.KRISP_NO_SPACE, E.DISK_FULL, E.NO_BRIDGE])
+@pytest.mark.parametrize(
+    "code",
+    [E.SHAPE, E.NOT_LOGGED_IN, E.KRISP_NO_SPACE, E.DISK_FULL, E.NO_BRIDGE, *retry.BRIDGE_PROFILE_CODES],
+)
 def test_system(code: str) -> None:
     assert retry.classify(code) is retry.Kind.SYSTEM
 
@@ -36,3 +39,9 @@ def test_transient(code: str) -> None:
 @pytest.mark.parametrize("code", [E.UNAVAILABLE, E.QUALITY, E.BAD_REQUEST, E.NOT_ALLOWED])
 def test_permanent(code: str) -> None:
     assert retry.classify(code) is retry.Kind.PERMANENT
+
+
+@pytest.mark.parametrize("code", ["AMBIGUOUS_PROFILE", "PROFILE_NOT_RUNNING", "WRONG_PROFILE"])
+def test_bridge_profile_codes_are_system_not_internal(code: str) -> None:
+    assert retry.bridge_code(code) == code != E.INTERNAL
+    assert retry.classify(retry.bridge_code(code)) is retry.Kind.SYSTEM

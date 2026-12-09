@@ -108,7 +108,7 @@ _TRASH_RETRY = 3600.0
 # Что остаётся в папке отменённого задания, если встречи не ушли в корзину: по `krisp.json` их подберёт самоуборка.
 _KEEP_FOR_TRASH = frozenset({"krisp.json", "audio.json"})
 # Удачная проба снимает паузу только по кодам, которые проба и проверяет (мост, вход, форма ответа).
-PROBE_CLEARS = frozenset({E.SHAPE, E.NOT_LOGGED_IN, E.NO_BRIDGE})
+PROBE_CLEARS = frozenset({E.SHAPE, E.NOT_LOGGED_IN, E.NO_BRIDGE, *retry.BRIDGE_PROFILE_CODES})
 
 type Listener = Callable[[str, JSON], None]
 

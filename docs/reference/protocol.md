@@ -80,10 +80,10 @@ sha256 файла). `url` — нормализованная ссылка, у ф
 
 `VERSION`, `BAD_REQUEST`, `NOT_FOUND`, `DUPLICATE`, `NOT_ALLOWED` (площадка не в белом списке), `UNSUPPORTED`
 (операция протокола, которую эта версия службы ещё не умеет), `SHAPE`, `NOT_LOGGED_IN`, `KRISP_NO_SPACE`,
-`DISK_FULL`, `NO_BRIDGE`, `NETWORK` (сеть, 429, 5xx — повтор), `UNAVAILABLE` (запись недоступна — без повтора),
+`DISK_FULL`, `NO_BRIDGE`, `AMBIGUOUS_PROFILE`, `PROFILE_NOT_RUNNING`, `WRONG_PROFILE` (мост стоит в нескольких профилях Chrome, нужный профиль не запущен, открыт не тот — как `NO_BRIDGE`), `NETWORK` (сеть, 429, 5xx — повтор), `UNAVAILABLE` (запись недоступна — без повтора),
 `QUALITY` (не прошла проверку качества), `INTERNAL`.
 
-Классы (`core/retry.py`): системные (`SHAPE`, `NOT_LOGGED_IN`, `KRISP_NO_SPACE`, `DISK_FULL`, `NO_BRIDGE`) ставят
+Классы (`core/retry.py`): системные (`SHAPE`, `NOT_LOGGED_IN`, `KRISP_NO_SPACE`, `DISK_FULL`, `NO_BRIDGE`, `AMBIGUOUS_PROFILE`, `PROFILE_NOT_RUNNING`, `WRONG_PROFILE`) ставят
 всю очередь на паузу — код попадает в `pause_reasons`; постоянные (`UNAVAILABLE`, `QUALITY`, `BAD_REQUEST`,
 `NOT_ALLOWED`, `NOT_FOUND`) — задание сразу `dead`; остальные — повтор с потолком 5 попыток. `step` в `Job` — шаг,
 к которому задание вернётся из `paused`/`failed`/`dead`.
@@ -101,7 +101,7 @@ sha256 файла). `url` — нормализованная ссылка, у ф
    перекрывает. После переподключения подписку и снимок запрашивают заново.
 4. **`status`**: `jobs` — не больше 50 последних заданий; порядок не важен, клиент сортирует по `id`.
 5. **Причины паузы.** `pause_reasons` — множество строк: `user`, `power`, `thermal` или код системной ошибки
-   (`NOT_LOGGED_IN`, `SHAPE`, `KRISP_NO_SPACE`, `DISK_FULL`, `NO_BRIDGE`). Очередь `paused`, пока множество не
+   (`NOT_LOGGED_IN`, `SHAPE`, `KRISP_NO_SPACE`, `DISK_FULL`, `NO_BRIDGE`, `AMBIGUOUS_PROFILE`, `PROFILE_NOT_RUNNING`, `WRONG_PROFILE`). Очередь `paused`, пока множество не
    пусто. `pause` без `reason` — то же, что `reason:"user"`. `resume` с `reason` снимает только эту причину;
    `resume` без `reason` снимает все причины (ручное решение владельца; служба вправе поставить системную
    причину заново). Повторный `pause` с той же причиной и `resume` без неё — не ошибки.
@@ -123,8 +123,8 @@ sha256 файла). `url` — нормализованная ссылка, у ф
     ответа, очередь этот запрос на паузу не ставит).
 13. **Проба Krisp** раз в сутки (тестовая встреча — настройка `krisp_probe_meeting`). Итог — в `queue.krisp`:
     `ok`, `last_probe`, `meeting` (тестовая встреча пробы), при сбое `error`, при удаче `space`. Системная ошибка пробы (`SHAPE`, `NOT_LOGGED_IN`,
-    `NO_BRIDGE`) ставит очередь на паузу с этим кодом в `pause_reasons` и шлёт `alert critical`; удачная проба
-    снимает только эти три причины. Без настройки проба не идёт: `krisp.skipped`, `last_probe: null`. Операция
+    `NO_BRIDGE`, `AMBIGUOUS_PROFILE`, `PROFILE_NOT_RUNNING`, `WRONG_PROFILE`) ставит очередь на паузу с этим кодом в `pause_reasons` и шлёт `alert critical`; удачная проба
+    снимает только эти причины. Без настройки проба не идёт: `krisp.skipped`, `last_probe: null` (приложение пишет «Krisp: проверка не настроена»). Операция
     `krisp_probe` проводит пробу сразу; с `meeting` сначала запоминает тестовую встречу (пустая строка — убрать
     настройку), не id из 32 hex — `BAD_REQUEST`. Ответ — новое `queue.krisp`, следом событие `queue.updated`.
 
