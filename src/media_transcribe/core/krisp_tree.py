@@ -4,7 +4,7 @@
 
     {"id", "name", "status", "duration", "meeting_source", "app_name", "deleted_at", "hard_delete_at",
      "transcripts": [{"id", "status", "language", "processor", "variant", "updated_at",
-                      "speech_data": [{"speakerIndex": 0,
+                      "speech_data": [{"speakerIndex": 1,
                                        "speech": {"start", "end", "text", "confidence": [...],
                                                   "wordStartTime": [...]}}] | null}],
      "speakers": <speakers_map.content.data> | null}
@@ -22,8 +22,10 @@
 (строка или объект с `name`/`first_name`/`last_name` по номеру спикера); что не разобралось — «Спикер N»,
 переименовать можно командой `speakers`.
 
-Номер спикера (`sp` и ключ `speakers`) — с единицы: `speakerIndex` Krisp + 1. Так номер в `words.json`, подпись
-«Спикер N» в `transcript.md` и ключ команды `speakers` совпадают (до 04.12 подпись была на единицу больше `sp`).
+Номер спикера (`sp` и ключ `speakers`) — `speakerIndex` Krisp как есть: Krisp нумерует с единицы, и ключи
+`speakers_map` — те же номера (15 встреч 10.12.2026, от 1 до 10 спикеров, без пропусков). До 10.12 служба
+прибавляла единицу, считая счёт с нуля, — единственный спикер выходил «Спикер 2». Номер в `words.json`, подпись
+«Спикер N» в `transcript.md` и ключ команды `speakers` совпадают. Имена списком (без номеров) — по месту с единицы.
 
 Уборка (`own_upload`) по тому же ответу проверяет, что встречу можно убрать: ручная загрузка (`meeting_source`
 `upload`, `app_name` `Manual Import`) и длительность совпадает с длиной куска звука. Имя встречи сверке не служит:
@@ -78,16 +80,12 @@ def pick_transcript(tree: Mapping[str, Any]) -> Mapping[str, Any] | None:
 
 
 def _speaker(v: object) -> str:
-    """Номер спикера в `words.json` — с единицы, как в подписи `transcript.md` («Спикер 1»); у Krisp — с нуля."""
+    """Номер спикера в `words.json` — номер Krisp (с единицы), как в подписи `transcript.md` («Спикер 1»)."""
     if v is None:
         return "1"
     if isinstance(v, bool) or not isinstance(v, int | str) or (isinstance(v, int) and v < 0):
         raise _shape(f"speakerIndex — не номер ({v!r})")
-    return _human(str(v))
-
-
-def _human(key: str) -> str:
-    return str(int(key) + 1) if key.isdigit() else key
+    return str(v)
 
 
 def _replica_words(i: int, raw: object) -> list[dict[str, Any]]:
@@ -127,7 +125,7 @@ def _speakers(raw: object) -> dict[str, str]:
     if isinstance(raw, Mapping):
         items = [(str(k), v) for k, v in cast(Mapping[object, object], raw).items()]
     elif isinstance(raw, list):
-        items = [(str(k), v) for k, v in enumerate(cast(list[object], raw))]
+        items = [(str(k + 1), v) for k, v in enumerate(cast(list[object], raw))]
     out: dict[str, str] = {}
     for key, v in items:
         slot = key
@@ -144,7 +142,7 @@ def _speakers(raw: object) -> dict[str, str]:
             if isinstance(idx, int) and not isinstance(idx, bool):
                 slot = str(idx)
         if name.strip():
-            out[_human(slot)] = name.strip()
+            out[slot] = name.strip()
     return out
 
 

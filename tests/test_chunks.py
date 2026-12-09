@@ -135,8 +135,8 @@ def test_speaker_number_same_in_words_and_transcript() -> None:
     tree = {
         "id": "0123456789abcdef0123456789abcdef",
         "transcripts": [{"id": "t", "status": "uploaded", "language": "ru", "updated_at": "x", "speech_data": [
-            {"speakerIndex": 0, "speech": {"start": 0, "end": 1, "text": "раз", "wordStartTime": [0]}},
-            {"speakerIndex": 1, "speech": {"start": 2, "end": 3, "text": "два", "wordStartTime": [2]}},
+            {"speakerIndex": 1, "speech": {"start": 0, "end": 1, "text": "раз", "wordStartTime": [0]}},
+            {"speakerIndex": 2, "speech": {"start": 2, "end": 3, "text": "два", "wordStartTime": [2]}},
         ]}],
         "speakers": None,
     }  # fmt: skip
