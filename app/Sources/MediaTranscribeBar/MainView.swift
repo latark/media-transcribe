@@ -39,6 +39,7 @@ struct MainView: View {
     }
     .padding(12)
     .frame(width: 380)
+    .background(WindowTopPin())
     .dropDestination(for: URL.self) { urls, _ in
       guard model.connection == .connected, !urls.isEmpty else { return false }
       let chosen = options
@@ -244,8 +245,8 @@ struct StatusLines: View {
 
   private var youtubeRow: some View {
     HStack(spacing: 4) {
-      Image(
-        systemName: queue.youtube.loggedIn == true
+      StatusIcon(
+        queue.youtube.loggedIn == true
           ? "person.crop.circle.badge.checkmark" : "person.crop.circle")
       Text(youtubeStatusLine(queue.youtube))
         .fixedSize(horizontal: false, vertical: true)
@@ -265,11 +266,11 @@ struct StatusLines: View {
     TimelineView(.periodic(from: .now, by: 30)) { context in
       HStack(spacing: 4) {
         if queue.krisp.notConfigured {
-          Image(systemName: "questionmark.circle")
+          StatusIcon("questionmark.circle")
           Text(krispStatusLine(queue.krisp, now: context.date))
             .help(krispNotConfiguredHelp)
         } else {
-          Image(systemName: queue.krisp.ok ? "checkmark.circle" : "xmark.circle")
+          StatusIcon(queue.krisp.ok ? "checkmark.circle" : "xmark.circle")
           Text(krispStatusLine(queue.krisp, now: context.date))
           Spacer(minLength: 4)
           if probing {
@@ -292,9 +293,12 @@ struct StatusLines: View {
         .fixedSize(horizontal: false, vertical: true)
     }
     if let error = queue.krisp.error, !queue.krisp.ok {
-      Label(krispProblemText(code: error.code), systemImage: "exclamationmark.triangle")
-        .foregroundStyle(.orange)
-        .help(errorDetail(code: error.code, message: error.message))
+      HStack(spacing: 4) {
+        StatusIcon("exclamationmark.triangle")
+        Text(krispProblemText(code: error.code))
+      }
+      .foregroundStyle(.orange)
+      .help(errorDetail(code: error.code, message: error.message))
     }
   }
 
@@ -302,10 +306,10 @@ struct StatusLines: View {
     if let space {
       VStack(alignment: .leading, spacing: 2) {
         TimelineView(.periodic(from: .now, by: 60)) { context in
-          Label(
-            krispSpaceLine(space),
-            systemImage: space.level == .normal ? "internaldrive" : "exclamationmark.triangle"
-          )
+          HStack(spacing: 4) {
+            StatusIcon(space.level == .normal ? "internaldrive" : "exclamationmark.triangle")
+            Text(krispSpaceLine(space))
+          }
           .foregroundStyle(space.level == .normal ? Color.primary : spaceColor(space.level))
           .lineLimit(1)
           .help(krispSpaceHelp(space, now: context.date))
@@ -323,10 +327,10 @@ struct StatusLines: View {
         }
       }
     } else if let spaceError {
-      Label(
-        "Krisp: место узнать не удалось — " + krispSpaceErrorText(spaceError),
-        systemImage: "internaldrive"
-      )
+      HStack(spacing: 4) {
+        StatusIcon("internaldrive")
+        Text("Krisp: место узнать не удалось — " + krispSpaceErrorText(spaceError))
+      }
       .foregroundStyle(.secondary)
     }
   }
@@ -338,6 +342,17 @@ struct StatusLines: View {
     case .warning: .orange
     case .critical: .red
     }
+  }
+}
+
+/// Значок строки состояния одной ширины: у «internaldrive» он шире остальных,
+/// и текст строки уезжал правее, чем у соседних.
+struct StatusIcon: View {
+  let name: String
+  init(_ name: String) { self.name = name }
+
+  var body: some View {
+    Image(systemName: name).frame(width: 16, alignment: .center)
   }
 }
 
