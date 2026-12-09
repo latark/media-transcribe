@@ -204,15 +204,17 @@ public final class AppModel {
 
   /// Добавить ссылку или файл. `every` — шаг в секундах для режима `interval`.
   public func add(target: String, frames: FramesMode, every: Int? = nil) async -> Bool {
-    let trimmed = target.trimmingCharacters(in: .whitespacesAndNewlines)
+    await add(target: target, options: AddOptions(frames: frames, every: every))
+  }
+
+  /// Добавить ссылку или файл с настройками из формы.
+  public func add(target: String, options: AddOptions) async -> Bool {
+    let trimmed = normalizedTarget(target)
     guard !trimmed.isEmpty else { return false }
-    var args: JSONValue = ["target": .string(trimmed), "frames": .string(frames.rawValue)]
-    if frames == .interval, let every, case .object(var o) = args {
-      o["every"] = .int(every)
-      args = .object(o)
-    }
     do {
-      let result: AddResult = try await client.request("add", args).decoded()
+      let result: AddResult = try await client.request(
+        "add", addArgs(target: trimmed, options: options)
+      ).decoded()
       lastError = nil
       lastErrorDetail = nil
       lastNotice = result.existing ? "Уже в списке: \(result.job.title)" : nil
@@ -222,6 +224,15 @@ public final class AppModel {
       report(error)
       return false
     }
+  }
+
+  /// «Расшифровать заново»: та же запись ещё раз, прежняя расшифровка остаётся в папке.
+  public func transcribeAgain(job: Job) async -> Bool {
+    let target = job.source ?? job.url ?? ""
+    guard !target.isEmpty else { return false }
+    return await add(
+      target: target,
+      options: AddOptions(frames: FramesMode(rawValue: job.frames) ?? .slides, again: true))
   }
 
   private func simple(_ op: String, _ args: JSONValue) async {

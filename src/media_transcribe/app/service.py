@@ -207,6 +207,7 @@ class Service:
             "key": job.key,
             "title": job.title,
             "url": job.url,
+            "source": job.source,
             "state": str(job.state),
             "step": str(job.step),
             "step_progress": run.fraction if run else None,
@@ -253,9 +254,12 @@ class Service:
             link = jobkey.parse(target, hosts)
             new = NewJob(key=link.key, source=link.url, url=link.url, title=opts.title or link.url, options=opts)
         else:
-            path = Path(target)
+            try:
+                path = Path(target).expanduser()  # «~/Movies/лекция.mp4» — домашняя папка пользователя службы
+            except RuntimeError as exc:  # «~имя» без такого пользователя
+                raise MTError(E.BAD_REQUEST, f"не получилось раскрыть путь {target}: нет такой домашней папки") from exc
             if not path.is_absolute():
-                raise MTError(E.BAD_REQUEST, "путь к файлу должен быть полным")
+                raise MTError(E.BAD_REQUEST, f"{target} — не ссылка и не полный путь к файлу. Начните путь с / или ~")
             if not path.is_file():
                 raise MTError(E.NOT_FOUND, f"нет файла {path}")
             sha = await asyncio.to_thread(_sha256, path)

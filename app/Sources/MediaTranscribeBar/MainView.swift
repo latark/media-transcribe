@@ -6,8 +6,7 @@ struct MainView: View {
   let model: AppModel
   @Environment(\.openWindow) private var openWindow
   @State private var link = ""
-  @State private var frames = FramesMode.slides
-  @State private var every = 10
+  @State private var options = AddOptions()
   @State private var adding = false
   /// Высота списка заданий по содержимому: у ScrollView в окне MenuBarExtra своей высоты нет,
   /// и без явной рамки список схлопывался в ноль (09.12.2026 — заданий не было видно).
@@ -40,6 +39,14 @@ struct MainView: View {
     }
     .padding(12)
     .frame(width: 380)
+    .dropDestination(for: URL.self) { urls, _ in
+      guard model.connection == .connected, !urls.isEmpty else { return false }
+      let chosen = options
+      Task {
+        for url in urls { _ = await model.add(target: dropTarget(url), options: chosen) }
+      }
+      return true
+    }
     .onAppear {
       fillFromClipboard()
       Task { await model.refreshKrispSpaceIfStale() }
@@ -99,7 +106,7 @@ struct MainView: View {
       }
     }
     alertStrip
-    addForm
+    AddForm(model: model, link: $link, options: $options, adding: adding, onAdd: add)
     let jobs = model.visibleJobs
     if jobs.isEmpty {
       Text("Заданий пока нет").foregroundStyle(.secondary).font(.caption)
@@ -144,38 +151,6 @@ struct MainView: View {
     }
   }
 
-  private var addForm: some View {
-    VStack(alignment: .leading, spacing: 6) {
-      TextField("Ссылка на видео или аудио", text: $link)
-        .textFieldStyle(.roundedBorder)
-        .onSubmit(add)
-      HStack {
-        Picker(framesTitle, selection: $frames) {
-          ForEach(FramesMode.allCases) { mode in
-            Text(framesLabel(mode)).tag(mode).help(framesHelp(mode))
-          }
-        }
-        .fixedSize()
-        .help(framesHelp(frames))
-        if frames == .interval {
-          TextField("Секунд", value: $every, format: .number)
-            .frame(width: 44)
-            .textFieldStyle(.roundedBorder)
-            .accessibilityLabel("Интервал между снимками, секунд")
-          Text("сек.").foregroundStyle(.secondary)
-        }
-        Spacer()
-        Button("Добавить", action: add)
-          .help("Добавить ссылку в список записей, ожидающих расшифровки")
-          .keyboardShortcut(.defaultAction)
-          .disabled(link.trimmingCharacters(in: .whitespaces).isEmpty || adding)
-      }
-      if let notice = model.lastNotice {
-        Text(notice).font(.caption).foregroundStyle(.secondary)
-      }
-    }
-  }
-
   private var footer: some View {
     VStack(alignment: .leading, spacing: 4) {
       if model.connection == .connected, let queue = model.queue {
@@ -204,7 +179,10 @@ struct MainView: View {
     let target = link
     adding = true
     Task {
-      if await model.add(target: target, frames: frames, every: every) { link = "" }
+      if await model.add(target: target, options: options) {
+        link = ""
+        options.now = false  // «сразу» — для одной записи, а не навсегда
+      }
       adding = false
     }
   }

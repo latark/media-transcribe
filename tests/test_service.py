@@ -178,6 +178,25 @@ def test_file_target_keyed_by_sha(tmp_path: Path) -> None:
     with pytest.raises(MTError) as e:
         env.add("relative.mp3")
     assert e.value.code == E.BAD_REQUEST
+    assert "полный путь" in e.value.message
+    assert "relative.mp3" in e.value.message
+
+
+def test_add_file_expands_tilde(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    home = tmp_path / "userhome"
+    home.mkdir()
+    (home / "лекция.wav").write_bytes(b"synthetic")
+    monkeypatch.setenv("HOME", str(home))
+    env = Env(tmp_path)
+    job = env.add("~/лекция.wav")
+    assert job.source == str(home / "лекция.wav")
+    assert job.title == "лекция.wav"
+    with pytest.raises(MTError) as e:
+        env.add("~/нет-такого.wav")
+    assert e.value.code == E.NOT_FOUND
+    with pytest.raises(MTError) as e2:
+        env.add("~/")  # папка, а не файл
+    assert e2.value.code == E.NOT_FOUND
 
 
 def test_transient_error_retries_then_succeeds(tmp_path: Path) -> None:

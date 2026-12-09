@@ -30,6 +30,8 @@ public nonisolated struct Job: Codable, Sendable, Equatable, Identifiable {
   public var key: String
   public var title: String
   public var url: String?
+  /// Ссылка или полный путь к файлу, как задание было добавлено.
+  public var source: String?
   public var state: String
   public var stepProgress: Double?
   public var stepLabel: String
@@ -41,14 +43,14 @@ public nonisolated struct Job: Codable, Sendable, Equatable, Identifiable {
   public var outDir: String?
 
   enum CodingKeys: String, CodingKey {
-    case id, key, title, url, state, frames, attempt, error, created, updated
+    case id, key, title, url, source, state, frames, attempt, error, created, updated
     case stepProgress = "step_progress"
     case stepLabel = "step_label"
     case outDir = "out_dir"
   }
 
   public init(
-    id: Int, key: String = "", title: String = "", url: String? = nil,
+    id: Int, key: String = "", title: String = "", url: String? = nil, source: String? = nil,
     state: String = JobState.queued, stepProgress: Double? = nil, stepLabel: String = "",
     frames: String = "slides", attempt: Int = 0, error: JobError? = nil,
     created: String = "", updated: String = "", outDir: String? = nil
@@ -57,6 +59,7 @@ public nonisolated struct Job: Codable, Sendable, Equatable, Identifiable {
     self.key = key
     self.title = title
     self.url = url
+    self.source = source
     self.state = state
     self.stepProgress = stepProgress
     self.stepLabel = stepLabel

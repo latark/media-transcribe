@@ -39,7 +39,7 @@
 ## Типы
 
 ```
-Job   = {"id": int, "key": "youtube:abc", "title": str, "url": str|null, "state": str, "step_progress": 0..1|null,
+Job   = {"id": int, "key": "youtube:abc", "title": str, "url": str|null, "source": str (ссылка или полный путь к файлу), "state": str, "step_progress": 0..1|null,
          "step_label": str, "frames": str, "attempt": int, "error": {"code","message"}|null,
          "created": ISO, "updated": ISO, "out_dir": str|null, "step": str, "now": bool, "lang": str|null, "keep_media": bool}
 Queue = {"paused": bool, "pause_reasons": [str], "running": int, "queued": int,

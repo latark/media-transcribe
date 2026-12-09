@@ -179,6 +179,24 @@ public nonisolated func linkFromClipboard(_ text: String?) -> String? {
   return trimmed
 }
 
+/// Что отправить службе из поля ввода или после перетаскивания: ссылка остаётся ссылкой, `file://` и путь в
+/// кавычках превращаются в обычный путь (`~` и относительные пути проверяет служба).
+public nonisolated func normalizedTarget(_ text: String) -> String {
+  var value = text.trimmingCharacters(in: .whitespacesAndNewlines)
+  if value.count >= 2, let first = value.first, first == value.last, first == "\"" || first == "'" {
+    value = String(value.dropFirst().dropLast())
+  }
+  if value.lowercased().hasPrefix("file://"), let url = URL(string: value), url.isFileURL {
+    return url.path
+  }
+  return value
+}
+
+/// Перетащенный адрес: файл — путь, остальное — ссылка.
+public nonisolated func dropTarget(_ url: URL) -> String {
+  url.isFileURL ? url.path : url.absoluteString
+}
+
 /// Разбор ISO 8601 с долями секунды и без них.
 public nonisolated func parseISO(_ text: String?) -> Date? {
   guard let text else { return nil }
