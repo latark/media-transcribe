@@ -261,49 +261,6 @@ public final class AppModel {
     opener?(resultsFolderPath(serviceOutDir: queue?.outDir, home: home), .results)
   }
 
-  // MARK: Вход в YouTube
-
-  public private(set) var chromeProfiles: [ChromeProfile] = []
-  public private(set) var selectedChromeProfile: String?
-  public private(set) var youtubeChecking = false
-
-  /// Кнопка «Проверить»: служба смотрит cookies выбранного профиля Chrome.
-  public func checkYoutube() async {
-    youtubeChecking = true
-    defer { youtubeChecking = false }
-    do {
-      let r: YouTubeLogin = try await client.request("youtube_login", timeout: .seconds(30))
-        .decoded()
-      queue?.youtube = YouTubeStatus(loggedIn: r.loggedIn, profile: r.profile, checked: r.checked)
-    } catch {
-      report(error)
-    }
-  }
-
-  /// Профили Chrome и выбранный — для списка в настройках.
-  public func loadChromeProfiles() async {
-    do {
-      let r: ChromeProfiles = try await client.request("chrome_profiles").decoded()
-      chromeProfiles = r.profiles
-      selectedChromeProfile = r.selected
-    } catch {
-      report(error)
-    }
-  }
-
-  /// Выбрали профиль: служба запомнит и сразу перепроверит вход (итог придёт в `queue.youtube`).
-  public func selectChromeProfile(_ dir: String) async {
-    do {
-      try await client.request(
-        "settings_set", ["key": .string("youtube_chrome_profile"), "value": .string(dir)])
-      selectedChromeProfile = dir
-      let status: StatusResult = try await client.request("status").decoded()
-      apply(queue: status.queue)
-    } catch {
-      report(error)
-    }
-  }
-
   /// Окно меню открыли: место спрашиваем не чаще раза в несколько минут (после сбоя — чаще).
   public func refreshKrispSpaceIfStale() async {
     guard connection == .connected else { return }

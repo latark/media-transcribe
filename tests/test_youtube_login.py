@@ -11,7 +11,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-from fakes import Fakes, QuietCtx
+from fakes import QuietCtx
 from test_fetchers import BOT, YT, Run, checked, fail, ok
 from test_socket import connect, running
 
@@ -114,71 +114,44 @@ def test_service_never_returns_cookie_values(tmp_path: Path) -> None:
     assert ops.login("P") is True  # да/нет, ничего больше
 
 
-class FakeYoutube:
-    def __init__(self, logged: dict[str, bool]) -> None:
-        self.logged = logged
-        self.used: list[object] = []
-        self.checked: list[str] = []
+def test_login_ops_are_unsupported_and_never_touch_chrome(short_root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Служба под launchd папку Chrome не читает (macOS блокирует): обе операции отвечают UNSUPPORTED."""
 
-    def profiles(self) -> list[JSON]:
-        return [{"dir": "Default", "name": "Person 1", "user_name": "a@example.test"}, {"dir": "P3", "name": "YouTube"}]
+    def boom(*a: object, **k: object) -> None:
+        raise AssertionError("служба полезла в папку Chrome")
 
-    def use_profile(self, setting: object) -> str:
-        self.used.append(setting)
-        return setting if isinstance(setting, str) and setting else "P3"
-
-    def login(self, profile: str) -> bool:
-        self.checked.append(profile)
-        return self.logged.get(profile, False)
-
-
-def test_youtube_login_op_and_startup_check(short_root: Path) -> None:
-    yt = FakeYoutube({"P3": True})
+    monkeypatch.setattr(cp, "profiles", boom)
+    monkeypatch.setattr(cp, "logged_in", boom)
 
     async def go() -> None:
-        async with running(short_root, workers=True, fakes=Fakes(youtube=yt)) as (paths, service):
-            await asyncio.sleep(0.2)  # проверка при старте службы
-            q = service.queue_view()["youtube"]
-            assert isinstance(q, dict)
-            assert q["logged_in"] is True
-            assert q["profile"] == "P3"
-            assert isinstance(q["checked"], str)
+        async with running(short_root, workers=True) as (paths, service):
+            await asyncio.sleep(0.2)  # цикл `_prober` успел пройти: проверки входа при старте нет
+            assert service.queue_view()["youtube"] == {"logged_in": None}
             c = await connect(paths)
             await c.request("hello", {"v": 1})
-            res = await c.request("youtube_login")
-            assert res["result"]["logged_in"] is True
-            assert res["result"]["profile"] == "P3"
-            assert set(res["result"]) == {"logged_in", "profile", "checked"}
+            for op in ("youtube_login", "chrome_profiles"):
+                res = await c.request(op)
+                assert res["error"]["code"] == E.UNSUPPORTED
+                assert "через расширение моста" in res["error"]["message"]
 
     asyncio.run(go())
-    assert yt.checked[0] == "P3"  # первая проверка — при старте
 
 
-def test_profile_change_rechecks_login(short_root: Path) -> None:
-    yt = FakeYoutube({"P3": True, "Default": False})
-
+def test_settings_set_profile_does_not_check_login(short_root: Path) -> None:
     async def go() -> None:
-        async with running(short_root, fakes=Fakes(youtube=yt)) as (paths, service):
+        async with running(short_root) as (paths, service):
             c = await connect(paths)
             await c.request("hello", {"v": 1})
-            profiles = (await c.request("chrome_profiles"))["result"]
-            assert profiles["selected"] == "P3"
-            assert profiles["profiles"][0]["user_name"] == "a@example.test"
             assert (await c.request("settings_set", {"key": YOUTUBE_PROFILE_SETTING, "value": "Default"}))["ok"]
             assert service.store.setting(YOUTUBE_PROFILE_SETTING) == "Default"
-            q = service.queue_view()["youtube"]
-            assert isinstance(q, dict)
-            assert (q["profile"], q["logged_in"]) == ("Default", False)  # перепроверено сразу, без вызова youtube_login
-            await c.request("settings_set", {"key": YOUTUBE_PROFILE_SETTING, "value": None})
-            assert service.store.setting(YOUTUBE_PROFILE_SETTING) is None
+            assert service.queue_view()["youtube"] == {"logged_in": None}
 
     asyncio.run(go())
-    assert yt.checked == ["Default", "P3"]
 
 
 def test_settings_set_whitelist_and_types(short_root: Path) -> None:
     async def go() -> None:
-        async with running(short_root, fakes=Fakes(youtube=FakeYoutube({}))) as (paths, _):
+        async with running(short_root) as (paths, _):
             c = await connect(paths)
             await c.request("hello", {"v": 1})
             assert (await c.request("settings_set", {"key": "krisp_limit_bytes", "value": "1"}))["error"][
@@ -187,17 +160,6 @@ def test_settings_set_whitelist_and_types(short_root: Path) -> None:
             assert (await c.request("settings_set", {"value": "x"}))["error"]["code"] == E.BAD_REQUEST
             bad = await c.request("settings_set", {"key": YOUTUBE_PROFILE_SETTING, "value": 5})
             assert bad["error"]["code"] == E.BAD_REQUEST
-
-    asyncio.run(go())
-
-
-def test_without_adapter_ops_are_unsupported(short_root: Path) -> None:
-    async def go() -> None:
-        async with running(short_root) as (paths, _):
-            c = await connect(paths)
-            await c.request("hello", {"v": 1})
-            for op in ("youtube_login", "chrome_profiles"):
-                assert (await c.request(op))["error"]["code"] == E.UNSUPPORTED
 
     asyncio.run(go())
 

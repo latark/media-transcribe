@@ -241,8 +241,12 @@ Krisp не берёт длинные записи: 4 ч 06 мин отклоне
 
 - yt-dlp ставится в окружение проекта (`yt-dlp[default]`), служба раз в сутки обновляет до nightly.
 - Публичные ролики — гостем. Cookies — только если гость получил «Sign in to confirm» или ролик закрытый:
-  `--cookies-from-browser "chrome:<профиль>"` (профиль — настройка `youtube_chrome_profile`, по умолчанию «YouTube»; выбор — в настройках приложения). Вход службе видно по cookies без расшифровки; первый раз
-  macOS спросит доступ к «Chrome Safe Storage» — «Разрешать всегда».
+  `--cookies-from-browser "chrome:<профиль>"` (профиль — настройка `youtube_chrome_profile`, по умолчанию «YouTube»).
+  **Службе папка Chrome закрыта:** под launchd macOS блокирует чтение `~/Library/Application Support/Google/Chrome`
+  и показывает владельцу «python3.14 заблокирован». Поэтому служба сама Chrome не читает ни при старте, ни в цикле
+  `_prober`: операции `youtube_login` и `chrome_profiles` отвечают `UNSUPPORTED` («проверка входа будет через
+  расширение моста»), модуль `adapters/chrome_profiles.py` службой не вызывается. Вход и cookies YouTube придут через
+  расширение моста — это отдельная работа. До неё повтор yt-dlp с cookies после отказа гостю читает Chrome сам.
 - Паузы: `--sleep-requests 1 --sleep-interval 5 --max-sleep-interval 10`, загрузки по одной.
 - «Субтитры сначала» (`adapters/subtitles.py`, класс `YtDlpSubtitles` — порт `Fetcher.subtitles`): один заход
   `--skip-download --write-subs [--write-auto-subs] --sub-langs "ru.*,en.*" --sub-format "vtt/json3"

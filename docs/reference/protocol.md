@@ -22,9 +22,9 @@
 | `speakers` | `{"job": id, "names"?: {"1": "Имя"}}` — ключ как в подписи `transcript.md` («2:1» у кусков); пустое имя — подпись по умолчанию; без `names` — только список | `{"speakers": {ключ: подпись}}` |
 | `krisp_space` | `{}` | `{"used_bytes": int, "meetings": int, "limit_bytes"?: int}` (п. 12) |
 | `krisp_probe` | `{"meeting"?: "<32 hex>"}` | `queue.krisp` после пробы (п. 13) |
-| `youtube_login` | `{}` | `{"logged_in": bool, "profile": "<папка>", "checked": iso}` — то же в `queue.youtube`. По cookies профиля Chrome (имена `LOGIN_INFO`, `__Secure-3PSID`, `SAPISID`, срок не вышел); значения не читаются и не логируются. Проверка: при старте службы, раз в сутки, по запросу, при смене профиля |
-| `chrome_profiles` | `{}` | `{"profiles": [{"dir", "name", "user_name"?}], "selected": "<папка>"}` — из `Local State` Chrome; почта только для показа в приложении |
-| `settings_set` | `{"key", "value"}` — ключи белого списка: `youtube_chrome_profile` (папка профиля; пусто — профиль «YouTube»); смена профиля сразу перепроверяет вход | `{}` |
+| `youtube_login` | `{}` | `UNSUPPORTED`: «проверка входа будет через расширение моста». Службе папка Chrome закрыта (macOS блокирует чтение под launchd); `queue.youtube` всегда `{"logged_in": null}` |
+| `chrome_profiles` | `{}` | `UNSUPPORTED`, как `youtube_login` |
+| `settings_set` | `{"key", "value"}` — ключи белого списка: `youtube_chrome_profile` (папка профиля; пусто — профиль «YouTube»); вход не перепроверяется | `{}` |
 | `subscribe` | `{}` | `{}` — дальше идут события |
 
 ## События (после `subscribe`)

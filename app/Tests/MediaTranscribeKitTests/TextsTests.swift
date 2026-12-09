@@ -126,14 +126,9 @@ struct TextsTests {
   @Test func krispProblemAndYouTube() {
     #expect(krispProblemText(code: "KRISP_NO_SPACE").hasPrefix("Krisp: в Krisp нет места"))
     #expect(krispProblemText(code: "ZZZ").contains("Подробности"))
-    let t0 = Date(timeIntervalSince1970: 1_000_000)
-    #expect(youtubeStatusText(loggedIn: true, now: t0) == "YouTube: вход есть")
-    #expect(
-      youtubeStatusText(loggedIn: true, checked: t0.addingTimeInterval(-7200), now: t0)
-        == "YouTube: вход есть (проверено 2 ч назад)")
-    #expect(youtubeStatusText(loggedIn: false, now: t0).contains("нужен вход"))
-    #expect(youtubeStatusText(loggedIn: nil, now: t0) == "YouTube: вход ещё не проверен")
-    #expect(youtubeStatusHelp(loggedIn: false).contains("выберите другой профиль"))
+    #expect(youtubeStatusText == "YouTube: вход не проверяется")
+    #expect(!youtubeStatusText.contains("Проверить"))
+    #expect(!youtubeStatusHelp.contains("Нажмите"))
   }
 
   @Test func framesChoicesAreExplained() {

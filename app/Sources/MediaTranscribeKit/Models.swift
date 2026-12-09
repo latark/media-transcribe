@@ -221,43 +221,6 @@ public nonisolated struct KrispSpace: Codable, Sendable, Equatable {
   }
 }
 
-/// Результат `youtube_login`.
-public nonisolated struct YouTubeLogin: Codable, Sendable, Equatable {
-  public var loggedIn: Bool
-  public var profile: String
-  public var checked: String?
-
-  enum CodingKeys: String, CodingKey {
-    case profile, checked
-    case loggedIn = "logged_in"
-  }
-}
-
-/// Профиль Chrome из `chrome_profiles`: папка, имя и (если есть) почта аккаунта.
-public nonisolated struct ChromeProfile: Codable, Sendable, Equatable, Identifiable {
-  public var dir: String
-  public var name: String
-  public var userName: String?
-  public var id: String { dir }
-
-  enum CodingKeys: String, CodingKey {
-    case dir, name
-    case userName = "user_name"
-  }
-
-  public init(dir: String, name: String, userName: String? = nil) {
-    self.dir = dir
-    self.name = name
-    self.userName = userName
-  }
-}
-
-/// Результат `chrome_profiles`.
-public nonisolated struct ChromeProfiles: Codable, Sendable, Equatable {
-  public var profiles: [ChromeProfile]
-  public var selected: String
-}
-
 /// Результат `open`.
 public nonisolated struct OpenResult: Codable, Sendable, Equatable {
   public var path: String

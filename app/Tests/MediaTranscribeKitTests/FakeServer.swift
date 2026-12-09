@@ -145,15 +145,6 @@ nonisolated final class FakeServer: @unchecked Sendable {
         )
       ]
     case "krisp_space": [ok(r.id, #"{"used_bytes":1000,"limit_bytes":10000,"meetings":3}"#)]
-    case "youtube_login":
-      [ok(r.id, #"{"logged_in":true,"profile":"P3","checked":"2026-12-09T10:00:00+00:00"}"#)]
-    case "chrome_profiles":
-      [
-        ok(
-          r.id,
-          #"{"profiles":[{"dir":"Default","name":"Person 1","user_name":"a@example.test"},{"dir":"P3","name":"YouTube"}],"selected":"P3"}"#
-        )
-      ]
     default: [ok(r.id)]
     }
   }

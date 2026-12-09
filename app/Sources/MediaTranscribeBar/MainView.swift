@@ -143,8 +143,7 @@ struct MainView: View {
     VStack(alignment: .leading, spacing: 4) {
       if model.connection == .connected, let queue = model.queue {
         StatusLines(
-          queue: queue, space: model.krispSpace, spaceError: model.krispSpaceError,
-          onCheckYoutube: { Task { await model.checkYoutube() } })
+          queue: queue, space: model.krispSpace, spaceError: model.krispSpaceError)
       }
       HStack {
         Button("Настройки…") {
@@ -209,7 +208,6 @@ struct StatusLines: View {
   let queue: Queue
   let space: KrispSpace?
   let spaceError: ServiceError?
-  let onCheckYoutube: () -> Void
 
   var body: some View {
     VStack(alignment: .leading, spacing: 2) {
@@ -228,26 +226,12 @@ struct StatusLines: View {
       }
       spaceRow
       HStack(spacing: 4) {
-        Image(systemName: youtubeSymbol)
-        TimelineView(.periodic(from: .now, by: 60)) { context in
-          Text(
-            youtubeStatusText(
-              loggedIn: queue.youtube.loggedIn, checked: parseISO(queue.youtube.checked),
-              now: context.date))
-        }
-        Button("Проверить") { onCheckYoutube() }
-          .buttonStyle(.borderless)
-          .foregroundStyle(.tint)
-          .help("Проверить вход в YouTube в выбранном профиле Chrome")
+        Image(systemName: "person.crop.circle")
+        Text(youtubeStatusText)
       }
-      .help(youtubeStatusHelp(loggedIn: queue.youtube.loggedIn))
+      .help(youtubeStatusHelp)
     }
     .font(.caption)
-  }
-
-  private var youtubeSymbol: String {
-    queue.youtube.loggedIn == false
-      ? "person.crop.circle.badge.exclamationmark" : "person.crop.circle"
   }
 
   @ViewBuilder private var spaceRow: some View {

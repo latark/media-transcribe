@@ -47,7 +47,7 @@ public nonisolated func humanError(code: String, message: String = "") -> String
 nonisolated func systemProblem(_ code: String) -> String? {
   switch code {
   case "NOT_LOGGED_IN":
-    "нужен вход в YouTube или Krisp. Войдите в них в Chrome (профиль для YouTube выбирается в настройках)"
+    "нужен вход в YouTube или Krisp. Войдите в них в Chrome"
   case "SHAPE": "Krisp ответил не так, как ожидалось. Служба проверит ещё раз"
   case "KRISP_NO_SPACE": "в Krisp нет места. Удалите ненужные записи в Krisp"
   case "DISK_FULL": "на диске Mac нет места. Освободите место"
@@ -218,33 +218,11 @@ public nonisolated func krispProblemText(code: String) -> String {
   return "Krisp: что-то не так. Подробности — в подсказке"
 }
 
-public nonisolated func youtubeStatusText(loggedIn: Bool?, checked: Date? = nil, now: Date)
-  -> String
-{
-  switch loggedIn {
-  case true:
-    "YouTube: вход есть" + (checked.map { " (" + krispCheckedText($0, now: now) + ")" } ?? "")
-  case false: "YouTube: нужен вход"
-  default: "YouTube: вход ещё не проверен"
-  }
-}
+/// Вход в YouTube служба не проверяет: папка Chrome ей закрыта, проверка будет через расширение моста.
+public nonisolated let youtubeStatusText = "YouTube: вход не проверяется"
 
-public nonisolated func youtubeStatusHelp(loggedIn: Bool?) -> String {
-  switch loggedIn {
-  case true:
-    "Ролики, которые требуют входа, скачиваются. Профиль Chrome можно сменить в настройках."
-  case false:
-    "Войдите в YouTube в выбранном профиле Chrome или выберите другой профиль в настройках."
-  default:
-    "Часть роликов YouTube отдаёт только вошедшим в аккаунт. Нажмите «Проверить»."
-  }
-}
-
-/// «Имя — почта» для списка профилей Chrome.
-public nonisolated func chromeProfileLabel(_ profile: ChromeProfile) -> String {
-  guard let mail = profile.userName, !mail.isEmpty else { return profile.name }
-  return profile.name + " — " + mail
-}
+public nonisolated let youtubeStatusHelp =
+  "Часть роликов YouTube отдаёт только вошедшим в аккаунт. Проверка входа появится позже."
 
 /// «занято 5,3 из 10 ГБ (159 записей)»; без лимита — «занято 5,2 ГБ (157 записей)».
 public nonisolated func krispSpaceText(_ space: KrispSpace) -> String {
