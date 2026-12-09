@@ -400,7 +400,7 @@ def test_cache_not_more_often_than_30_minutes_and_explicit_call_refreshes(tmp_pa
     clock = Clock()
     yt = FakeYoutube()
     service = make(tmp_path, yt, clock)
-    assert YOUTUBE_EVERY == 30 * 60
+    assert YOUTUBE_EVERY == 2 * 60 * 60
     assert service._youtube_due() == 0  # pyright: ignore[reportPrivateUsage]  # кэша нет — пора
     asyncio.run(service.youtube_login())
     assert yt.calls == 1

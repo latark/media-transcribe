@@ -95,10 +95,10 @@ KRISP_LIMIT_SETTING = "krisp_limit_bytes"
 # ходим не чаще раза в полчаса (и вне очереди — после пробы, корзины и выгрузки).
 KRISP_SPACE_KEY = "krisp_space"
 KRISP_SPACE_EVERY = 30 * 60.0
-# Вход в YouTube — кэш в `queue.youtube` {logged_in, reason, checked}: спрашиваем мост не чаще раза в полчаса, а ещё
+# Вход в YouTube — кэш в `queue.youtube` {logged_in, reason, checked}: спрашиваем мост не чаще раза в 2 часа, а ещё
 # после отказа «нет входа», после захода yt-dlp с cookies и по явной операции `youtube_login` (ADR 0006).
 YOUTUBE_KEY = "youtube"
-YOUTUBE_EVERY = 30 * 60.0
+YOUTUBE_EVERY = 2 * 60 * 60.0  # плановая проверка запускает профиль youtube — реже (владелец, 10.12)
 EXTRA_HOSTS_SETTING = "extra_hosts"
 # Какие настройки приложение и CLI читают и меняют операциями `settings_get` и `settings_set`.
 CLIENT_SETTINGS = frozenset({EXTRA_HOSTS_SETTING, KRISP_LIMIT_SETTING})
