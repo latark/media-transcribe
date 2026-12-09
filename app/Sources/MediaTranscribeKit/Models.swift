@@ -123,16 +123,21 @@ public nonisolated struct YouTubeStatus: Codable, Sendable, Equatable {
   public var reason: String?
   /// Когда проверяли (ISO 8601).
   public var checked: String?
+  /// Что служба делает сейчас: `checking` — спрашивает мост, `launching` — открывает профиль youtube; `nil` — ничего.
+  public var busy: String?
 
   enum CodingKeys: String, CodingKey {
-    case reason, checked
+    case reason, checked, busy
     case loggedIn = "logged_in"
   }
 
-  public init(loggedIn: Bool? = nil, reason: String? = nil, checked: String? = nil) {
+  public init(
+    loggedIn: Bool? = nil, reason: String? = nil, checked: String? = nil, busy: String? = nil
+  ) {
     self.loggedIn = loggedIn
     self.reason = reason
     self.checked = checked
+    self.busy = busy
   }
 }
 

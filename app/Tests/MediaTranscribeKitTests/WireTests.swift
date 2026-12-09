@@ -46,6 +46,7 @@ struct WireTests {
     #expect(q.krisp == KrispStatus(ok: false, lastProbe: nil))
     #expect(q.youtube.loggedIn == false)
     #expect(q.youtube.reason == "YouTube: нет входа")
+    #expect(q.youtube.busy == nil)
   }
 
   @Test func responseOk() throws {

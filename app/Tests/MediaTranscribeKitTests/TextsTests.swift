@@ -197,6 +197,29 @@ struct TextsTests {
     #expect(youtubeCheckButton == "Проверить вход")
   }
 
+  @Test func youtubeRowShowsProgressAndCheckedTime() {
+    let utc = TimeZone(identifier: "UTC")!
+    let checked = "2026-12-10T09:05:30.123+00:00"
+    #expect(
+      youtubeRowText(
+        YouTubeStatus(loggedIn: true, checked: checked), checking: false, timeZone: utc)
+        == "YouTube: вход есть · проверено в 09:05")
+    #expect(
+      youtubeRowText(
+        YouTubeStatus(
+          loggedIn: nil, reason: "Профиль youtube не открылся", checked: "2026-12-10T21:40:00Z"),
+        checking: false, timeZone: utc)
+        == "YouTube: Профиль youtube не открылся · проверено в 21:40")
+    #expect(youtubeRowText(YouTubeStatus(loggedIn: true), checking: false) == "YouTube: вход есть")
+    #expect(youtubeRowText(YouTubeStatus(loggedIn: true), checking: true) == "YouTube: проверяю…")
+    #expect(
+      youtubeRowText(YouTubeStatus(busy: "checking"), checking: false) == "YouTube: проверяю…")
+    #expect(
+      youtubeRowText(YouTubeStatus(busy: "launching"), checking: true)
+        == "YouTube: открываю профиль youtube…")
+    #expect(youtubeCheckedTime(Date(timeIntervalSince1970: 0), timeZone: utc) == "00:00")
+  }
+
   @Test func framesChoicesAreExplained() {
     #expect(framesTitle == "Снимки экрана")
     #expect(

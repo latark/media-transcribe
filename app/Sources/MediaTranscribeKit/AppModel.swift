@@ -274,6 +274,8 @@ public final class AppModel {
 
   /// «Проверить вход»: служба спрашивает мост сразу, не ждёт получасового срока.
   /// Сбой моста — не ошибка действия: служба отвечает `logged_in: null` и причиной, они попадают в строку меню.
+  /// Профиль youtube закрыт — служба сама открывает его (до ~25 с); ход виден по `queue.youtube.busy`.
+  /// Итог всегда со временем проверки: и когда служба не ответила, строка меняется.
   public func checkYouTubeLogin() async {
     guard connection == .connected, !youtubeChecking else { return }
     youtubeChecking = true
@@ -282,9 +284,13 @@ public final class AppModel {
       var status: YouTubeStatus = try await client.request("youtube_login", timeout: .seconds(60))
         .decoded()
       status.checked = ISO8601DateFormatter().string(from: now())
+      status.busy = nil
       queue?.youtube = status
     } catch {
       report(error)
+      queue?.youtube = YouTubeStatus(
+        loggedIn: nil, reason: youtubeNoAnswerReason,
+        checked: ISO8601DateFormatter().string(from: now()))
     }
   }
 

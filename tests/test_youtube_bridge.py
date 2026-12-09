@@ -329,6 +329,9 @@ class FakeYoutube:
     def observe(self, listener: Callable[[bool], None]) -> None:
         self.listener = listener
 
+    def observe_launch(self, listener: Callable[[bool], None]) -> None:
+        pass
+
 
 class Clock:
     def __init__(self) -> None:
