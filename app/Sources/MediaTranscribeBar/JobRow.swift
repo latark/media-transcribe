@@ -24,19 +24,20 @@ struct JobRow: View {
           .font(.caption)
           .foregroundStyle(job.state == JobState.dead ? .red : .secondary)
           .lineLimit(2)
+          .help(jobErrorDetail(job) ?? jobSubtitle(job))
       }
       if job.isWorking, let progress = job.stepProgress {
         ProgressView(value: min(max(progress, 0), 1))
       }
       if confirmingCancel {
         HStack {
-          Text("Файлы шагов будут удалены.").font(.caption)
+          Text("Скачанные файлы и промежуточные результаты будут удалены.").font(.caption)
           Spacer()
           Button("Отменить задание", role: .destructive) {
             confirmingCancel = false
             Task { await model.cancel(job: job) }
           }
-          Button("Не отменять") { confirmingCancel = false }
+          Button("Оставить") { confirmingCancel = false }
         }
         .font(.caption)
         .buttonStyle(.borderless)
@@ -50,26 +51,32 @@ struct JobRow: View {
         Button("Открыть расшифровку", systemImage: "doc.text") {
           Task { await model.open(job: job, .transcript) }
         }
+        .help("Открыть расшифровку")
         Button("Показать в Finder", systemImage: "folder") {
           Task { await model.open(job: job, .folder) }
         }
+        .help("Показать в Finder")
       }
       if job.canRetry {
-        Button("Повторить", systemImage: "arrow.clockwise") {
+        Button("Попробовать снова", systemImage: "arrow.clockwise") {
           Task { await model.retry(job: job) }
         }
+        .help("Попробовать снова")
       }
       if job.canResume {
-        Button("Продолжить", systemImage: "play.fill") {
+        Button("Продолжить задание", systemImage: "play.fill") {
           Task { await model.resume(job: job) }
         }
+        .help("Продолжить задание")
       } else if job.canPause {
-        Button("Пауза", systemImage: "pause.fill") {
+        Button("Поставить задание на паузу", systemImage: "pause.fill") {
           Task { await model.pause(job: job) }
         }
+        .help("Поставить задание на паузу")
       }
       if job.canCancel {
-        Button("Отменить", systemImage: "xmark") { confirmingCancel = true }
+        Button("Отменить задание", systemImage: "xmark") { confirmingCancel = true }
+          .help("Отменить задание")
       }
     }
     .labelStyle(.iconOnly)

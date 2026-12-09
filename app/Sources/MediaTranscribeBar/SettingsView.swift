@@ -35,13 +35,13 @@ struct SettingsView: View {
         Text(
           NotificationService.isAvailable
             ? "Mac не разрешил уведомления. Включите их в Системных настройках."
-            : "Уведомления работают только из собранного приложения (scripts/bundle.sh)."
+            : "Уведомления доступны только в установленном приложении Media Transcribe."
         )
         .font(.caption)
         .foregroundStyle(.secondary)
       }
       Toggle("Показывать иконку в строке меню", isOn: $showIcon)
-      Text("Служба и команда media-transcribe работают и без иконки.")
+      Text("Служба и команда media-transcribe работают и без значка в строке меню.")
         .font(.caption)
         .foregroundStyle(.secondary)
       Toggle(
@@ -61,8 +61,16 @@ struct SettingsView: View {
           Button("Открыть Настройки") { LoginItemService.openSystemSettings() }
         }
       }
+      Text(
+        "После сбоя или перезагрузки приложение вернётся в строку меню. «Выйти» закрывает его до следующего входа."
+      )
+      .font(.caption)
+      .foregroundStyle(.secondary)
       if let loginError {
-        Text(loginError).font(.caption).foregroundStyle(.secondary)
+        Text("Не удалось изменить автозапуск.")
+          .font(.caption)
+          .foregroundStyle(.secondary)
+          .help(loginError)
       }
     }
     .onAppear { loginStatus = LoginItemService.status }

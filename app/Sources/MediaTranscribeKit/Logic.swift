@@ -82,8 +82,8 @@ public nonisolated enum IconState: String, Sendable, Equatable, CaseIterable {
     switch self {
     case .idle: "Media Transcribe: очередь пуста"
     case .working: "Media Transcribe: идёт работа"
-    case .paused: "Media Transcribe: пауза"
-    case .needsHelp: "Media Transcribe: нужна помощь"
+    case .paused: "Media Transcribe: очередь на паузе"
+    case .needsHelp: "Media Transcribe: нужно внимание, откройте меню"
     }
   }
 }
@@ -107,61 +107,6 @@ public nonisolated func iconState(connected: Bool, queue: Queue?, jobs: [Job]) -
 
 // MARK: - Тексты
 
-/// Человеческая причина паузы очереди и, если есть, что делать.
-public nonisolated func pauseReasonText(_ reason: String) -> String {
-  switch reason {
-  case "user": "Вы поставили очередь на паузу"
-  case "power": "Режим энергосбережения"
-  case "thermal": "Mac нагрелся"
-  case "NOT_LOGGED_IN": "Нужен вход в YouTube: войдите в профиль Chrome «YouTube»"
-  case "SHAPE": "Krisp ответил в неожиданной форме: нужна проверка"
-  case "KRISP_NO_SPACE": "В Krisp нет места: удалите лишние встречи"
-  case "DISK_FULL": "На диске нет места"
-  case "NO_BRIDGE": "Нет связи с мостом браузера: запустите Chrome с расширением"
-  default: "Пауза: \(reason)"
-  }
-}
-
-public nonisolated func stateLabel(_ state: String) -> String {
-  switch state {
-  case JobState.queued: "В очереди"
-  case JobState.paused: "На паузе"
-  case JobState.failed: "Ошибка, повтор позже"
-  case JobState.dead: "Не получилось"
-  case JobState.done: "Готово"
-  case JobState.cancelled: "Отменено"
-  case "probing": "Проверка ссылки"
-  case "subtitles": "Субтитры"
-  case "fetching": "Загрузка"
-  case "audio": "Звук"
-  case "frames": "Кадры"
-  case "uploading": "Отправка в Krisp"
-  case "transcribing": "Krisp расшифровывает"
-  case "words": "Время слов"
-  case "verifying": "Проверка качества"
-  case "cleaning": "Уборка"
-  default: state
-  }
-}
-
-public nonisolated func framesLabel(_ mode: FramesMode) -> String {
-  switch mode {
-  case .slides: "Слайды"
-  case .screen: "Экран"
-  case .interval: "По времени"
-  case .describe: "Слайды и текст"
-  case .none: "Без кадров"
-  }
-}
-
-/// Подпись шага задания: `step_label` службы, а если пусто — название состояния.
-public nonisolated func jobSubtitle(_ job: Job) -> String {
-  if job.state == JobState.failed || job.state == JobState.dead, let error = job.error {
-    return error.message
-  }
-  return job.stepLabel.isEmpty ? stateLabel(job.state) : job.stepLabel
-}
-
 /// Русское множественное число: 1 задание, 2 задания, 5 заданий.
 public nonisolated func plural(_ n: Int, _ one: String, _ few: String, _ many: String) -> String {
   let m100 = n % 100
@@ -183,30 +128,6 @@ nonisolated func krispSize(_ bytes: Int64) -> String {
       "\((Double(bytes) / 1e6).formatted(.number.locale(Locale(identifier: "ru_RU")).precision(.fractionLength(0)))) МБ"
   }
   return (Double(bytes) / 1e9).formatted(style) + " ГБ"
-}
-
-/// «5,2 из 10 ГБ · 157 встреч»; без лимита — «занято 5,2 ГБ · 157 встреч».
-public nonisolated func krispSpaceText(_ space: KrispSpace) -> String {
-  let meetings = "\(space.meetings) \(plural(space.meetings, "встреча", "встречи", "встреч"))"
-  guard let limit = space.limitBytes, limit > 0 else {
-    return "занято \(krispSize(space.usedBytes)) · \(meetings)"
-  }
-  // Единицу пишем один раз: «5,2 из 10 ГБ», но «800 МБ из 10 ГБ».
-  let used = krispSize(space.usedBytes)
-  let total = krispSize(limit)
-  let unit = String(total.suffix(2))
-  let usedShort = used.hasSuffix(unit) ? String(used.dropLast(3)) : used
-  return "\(usedShort) из \(total) · \(meetings)"
-}
-
-/// Короткая строка вместо места, когда `krisp_space` не ответил.
-public nonisolated func krispSpaceErrorText(_ error: ServiceError?) -> String {
-  switch error?.code {
-  case "NO_BRIDGE": "нет связи с Chrome"
-  case "NOT_LOGGED_IN": "нужен вход в Krisp"
-  case "UNSUPPORTED": "служба не умеет проверять место"
-  default: "не удалось узнать место"
-  }
 }
 
 /// Пора ли снова спрашивать место: раз в несколько минут, после сбоя — чаще.
@@ -248,14 +169,6 @@ public nonisolated struct NotificationContent: Sendable, Equatable {
   public var title: String
   public var body: String
   public var level: NotificationLevel
-}
-
-/// `alert` службы → уведомление Mac: `info` — пассивное, остальное — активное (ADR 0005).
-public nonisolated func notificationContent(for alert: Alert) -> NotificationContent {
-  NotificationContent(
-    identifier: "alert.\(alert.code).\(alert.job.map(String.init) ?? "queue")",
-    title: alert.title, body: alert.body,
-    level: alert.level == .info ? .passive : .active)
 }
 
 /// Одно сводное уведомление на пачку готовых заданий (всегда пассивное).

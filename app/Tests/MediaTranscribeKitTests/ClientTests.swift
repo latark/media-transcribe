@@ -233,7 +233,8 @@ struct ModelTests {
     defer { model.stop() }
     #expect(await waitUntil { model.connection == .connected })
     #expect(await model.add(target: "https://bad.example", frames: .slides) == false)
-    #expect(model.lastError == "Эта площадка не поддерживается")
+    #expect(model.lastError == humanError(code: "NOT_ALLOWED"))
+    #expect(model.lastErrorDetail == "NOT_ALLOWED: Эта площадка не поддерживается")
   }
 
   @Test func dropMarksDisconnectedThenRecovers() async {

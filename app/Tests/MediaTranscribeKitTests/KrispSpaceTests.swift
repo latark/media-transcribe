@@ -7,19 +7,19 @@ import Testing
 struct KrispSpaceTests {
   @Test func textWithLimit() {
     let s = KrispSpace(usedBytes: 5_170_000_000, limitBytes: 10_000_000_000, meetings: 157)
-    #expect(krispSpaceText(s) == "5,2 из 10 ГБ · 157 встреч")
+    #expect(krispSpaceText(s) == "занято 5,2 из 10 ГБ (157 записей)")
   }
 
   @Test func textPluralsAndSmallSizes() {
     let one = KrispSpace(usedBytes: 800_000_000, limitBytes: 10_000_000_000, meetings: 1)
-    #expect(krispSpaceText(one) == "800 МБ из 10 ГБ · 1 встреча")
+    #expect(krispSpaceText(one) == "занято 800 МБ из 10 ГБ (1 запись)")
     let two = KrispSpace(usedBytes: 2_000_000_000, limitBytes: 10_000_000_000, meetings: 22)
-    #expect(krispSpaceText(two) == "2 из 10 ГБ · 22 встречи")
+    #expect(krispSpaceText(two) == "занято 2 из 10 ГБ (22 записи)")
   }
 
   @Test func textWithoutLimit() {
     let s = KrispSpace(usedBytes: 5_170_000_000, meetings: 3)
-    #expect(krispSpaceText(s) == "занято 5,2 ГБ · 3 встречи")
+    #expect(krispSpaceText(s) == "занято 5,2 ГБ (3 записи)")
   }
 
   @Test func fractionIsClamped() {
@@ -33,8 +33,8 @@ struct KrispSpaceTests {
     let noBridge = ServiceError(code: "NO_BRIDGE", message: "x")
     #expect(krispSpaceErrorText(noBridge) == "нет связи с Chrome")
     let shape = ServiceError(code: "SHAPE", message: "x")
-    #expect(krispSpaceErrorText(shape) == "не удалось узнать место")
-    #expect(krispSpaceErrorText(nil) == "не удалось узнать место")
+    #expect(krispSpaceErrorText(shape) == "что-то пошло не так")
+    #expect(krispSpaceErrorText(nil) == "что-то пошло не так")
   }
 
   @Test func refreshThrottle() {

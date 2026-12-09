@@ -95,8 +95,9 @@ final class AppEnvironment {
   init() {
     let client = ServiceClient(socketPath: MTPaths.socket())
     model = AppModel(client: client)
-    model.onAlert = { [notifications] alert in
-      Task { await notifications.post(notificationContent(for: alert)) }
+    model.onAlert = { [notifications, weak model] alert in
+      let title = alert.job.flatMap { id in model?.jobs.first { $0.id == id }?.title }
+      Task { await notifications.post(notificationContent(for: alert, jobTitle: title)) }
     }
     model.onJobsDone = { [notifications] jobs in
       guard let content = doneSummary(jobs) else { return }

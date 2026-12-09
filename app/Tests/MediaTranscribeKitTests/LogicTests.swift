@@ -143,21 +143,6 @@ struct MiscTests {
     #expect(!Job(id: 1, state: "queued").needsSpinner)
   }
 
-  @Test func subtitle() {
-    #expect(
-      jobSubtitle(Job(id: 1, state: "transcribing", stepLabel: "Krisp расшифровывает"))
-        == "Krisp расшифровывает")
-    #expect(jobSubtitle(Job(id: 1, state: "queued")) == "В очереди")
-    let dead = Job(id: 1, state: "dead", error: JobError(code: "X", message: "не вышло"))
-    #expect(jobSubtitle(dead) == "не вышло")
-  }
-
-  @Test func pauseReasons() {
-    #expect(pauseReasonText("user").contains("пауз"))
-    #expect(pauseReasonText("NOT_LOGGED_IN").contains("YouTube"))
-    #expect(pauseReasonText("ZZZ") == "Пауза: ZZZ")
-  }
-
   @Test func alertNotificationLevels() {
     func level(_ l: AlertLevel) -> NotificationLevel {
       notificationContent(for: Alert(level: l, code: "C", title: "t", body: "b")).level
@@ -167,7 +152,8 @@ struct MiscTests {
     #expect(level(.critical) == .active)
     let n = notificationContent(
       for: Alert(level: .critical, code: "SHAPE", title: "T", body: "B", job: 3))
-    #expect(n.title == "T" && n.body == "B" && n.identifier == "alert.SHAPE.3")
+    #expect(n.title == "T" && n.identifier == "alert.SHAPE.3")
+    #expect(n.body == humanError(code: "SHAPE"))
   }
 
   @Test func doneSummaryIsOnePerBatch() {

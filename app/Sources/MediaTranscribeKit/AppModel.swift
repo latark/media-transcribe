@@ -26,6 +26,8 @@ public final class AppModel {
   public private(set) var krispSpaceError: ServiceError?
   /// Последняя ошибка действия пользователя — показывается в окне.
   public var lastError: String?
+  /// Сырой код и сообщение к `lastError` — для всплывающей подсказки.
+  public var lastErrorDetail: String?
   /// Сообщение после успешного `add` (например, «Уже в очереди»).
   public var lastNotice: String?
 
@@ -172,13 +174,17 @@ public final class AppModel {
 
   private func report(_ error: any Error) {
     if let e = error as? ServiceError {
-      lastError = e.message
+      lastError = humanError(code: e.code, message: e.message)
+      lastErrorDetail = errorDetail(code: e.code, message: e.message)
     } else if let e = error as? ClientError, e == .timeout {
       lastError = "Служба не ответила вовремя"
+      lastErrorDetail = nil
     } else if error is ClientError {
       lastError = "Нет связи со службой"
+      lastErrorDetail = nil
     } else {
-      lastError = "Не удалось выполнить действие: \(error.localizedDescription)"
+      lastError = "Не удалось выполнить действие"
+      lastErrorDetail = error.localizedDescription
     }
   }
 
@@ -196,6 +202,7 @@ public final class AppModel {
     do {
       let result: AddResult = try await client.request("add", args).decoded()
       lastError = nil
+      lastErrorDetail = nil
       lastNotice = result.existing ? "Уже в очереди: \(result.job.title)" : nil
       upsert(result.job)
       return true
@@ -209,6 +216,7 @@ public final class AppModel {
     do {
       try await client.request(op, args)
       lastError = nil
+      lastErrorDetail = nil
     } catch {
       report(error)
     }
@@ -235,6 +243,7 @@ public final class AppModel {
         "open", ["job": .int(job.id), "what": .string(what)]
       ).decoded()
       lastError = nil
+      lastErrorDetail = nil
       opener?(result.path, target)
     } catch {
       report(error)
