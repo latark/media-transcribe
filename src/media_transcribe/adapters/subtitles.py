@@ -3,9 +3,9 @@
 Один заход: `yt-dlp --skip-download --write-subs [--write-auto-subs] --dump-json --no-simulate` — описание ролика
 (какие дорожки есть) и сами файлы субтитров. Выбор дорожки и разбор — `core/subtitles.py`.
 
-Гостем (без входа). Cookies профиля Chrome `YouTube` — только если гость получил «Sign in to confirm» или
-закрытый ролик (`needs_login`, `fetch_with_login_fallback`). Браузер не открывается: yt-dlp читает файл
-cookies профиля с диска. Мост и CDP не используются.
+Гостем (без входа). Cookies — только если гость получил «Sign in to confirm» или закрытый ролик (`needs_login`,
+`fetch_with_login_fallback`): тогда cookies профиля `youtube` берутся у моста (`adapters/youtube_cookies.py`) во
+временный файл и идут как `--cookies <файл>`. Папку Chrome служба не читает (ADR 0006); CDP не используется.
 """
 
 import json
@@ -13,30 +13,18 @@ import re
 import subprocess
 import tempfile
 from collections.abc import Callable
+from contextlib import AbstractContextManager
 from pathlib import Path
 from typing import Any, cast
 
 from ..app.ports import JSON, StepContext
 from ..core import errors as E
+from ..core import jobkey, retry
 from ..core import subtitles as core
 from ..core.errors import MTError
 from . import proc
 
 SLEEP = ["--sleep-requests", "1", "--sleep-interval", "5", "--max-sleep-interval", "10"]
-DEFAULT_PROFILE = "YouTube"
-_profile = DEFAULT_PROFILE
-
-
-def set_profile(profile: str) -> None:
-    """Профиль Chrome для `--cookies-from-browser`: ставит служба из настройки `youtube_chrome_profile`."""
-    global _profile  # noqa: PLW0603 — один процесс службы, одна настройка
-    _profile = profile or DEFAULT_PROFILE
-
-
-def cookies_args() -> list[str]:
-    return ["--cookies-from-browser", f"chrome:{_profile}"]
-
-
 SUB_LANGS = "ru.*,en.*"
 TIMEOUT = 600
 
@@ -59,9 +47,14 @@ _NETWORK = re.compile(
     r"unable to download|name or service not known|network is unreachable",
     re.I,
 )
-_PROFILE = re.compile(r"safe storage|cookies database|failed to decrypt|could not find chrome|keyring", re.I)
 
 type Runner = Callable[[list[str]], subprocess.CompletedProcess[str]]
+# Источник файла cookies: контекстный менеджер с путём к `cookies.txt` (удаляется на выходе); ошибки моста — `MTError`.
+type CookieSource = Callable[[], AbstractContextManager[Path]]
+
+
+def cookies_args(cookies: Path) -> list[str]:
+    return ["--cookies", str(cookies)]
 
 
 def needs_login(output: str) -> bool:
@@ -70,7 +63,7 @@ def needs_login(output: str) -> bool:
     return any(m in low for m in LOGIN_MARKERS)
 
 
-def command(url: str, out_dir: Path, auto: bool, cookies: bool) -> list[str]:
+def command(url: str, out_dir: Path, auto: bool, cookies: Path | None) -> list[str]:
     """Команда одного захода. `--write-auto-subs` — только при `subs=auto`: иначе yt-dlp зря качал бы лишнюю дорожку."""
     cmd = [
         "yt-dlp",
@@ -94,16 +87,16 @@ def command(url: str, out_dir: Path, auto: bool, cookies: bool) -> list[str]:
         "-o",
         "s.%(ext)s",
     ]
-    if cookies:
-        cmd += cookies_args()
+    if cookies is not None:
+        cmd += cookies_args(cookies)
     return [*cmd, "--", url]
 
 
 def failure(output: str, cookies_used: bool) -> MTError:
     """Ошибка по выводу yt-dlp. После захода с cookies вход всё ещё нужен — `NOT_LOGGED_IN` (пауза очереди)."""
     tail = (output.strip().splitlines() or ["?"])[-1][:300]
-    if cookies_used and (_PROFILE.search(output) or "sign in to confirm" in output.lower()):
-        return MTError(E.NOT_LOGGED_IN, f"профиль Chrome «YouTube» не пустил: {tail}")
+    if cookies_used and "sign in to confirm" in output.lower():
+        return MTError(E.NOT_LOGGED_IN, f"{retry.YOUTUBE_NO_LOGIN} ({tail})")
     if _UNAVAILABLE.search(output):
         return MTError(E.UNAVAILABLE, f"yt-dlp: {tail}")
     if _NETWORK.search(output):
@@ -112,13 +105,17 @@ def failure(output: str, cookies_used: bool) -> MTError:
 
 
 def fetch_with_login_fallback(
-    url: str, out_dir: Path, auto: bool, run: Runner
+    url: str, out_dir: Path, auto: bool, run: Runner, cookies: CookieSource | None = None
 ) -> tuple[subprocess.CompletedProcess[str], bool]:
-    """Заход гостем; отказ «нужен вход» — один повторный заход с cookies. Возвращает ответ и «были ли cookies»."""
-    first = run(command(url, out_dir, auto, cookies=False))
-    if first.returncode == 0 or not needs_login(first.stderr + first.stdout):
+    """Заход гостем; отказ «нужен вход» — один повторный заход с cookies из моста (мост зовём только тогда).
+    Возвращает ответ и «были ли cookies». Нет входа или сбой моста — `MTError` с кодом моста.
+    Cookies YouTube — только для ссылок YouTube, как в загрузке медиа (fetchers)."""
+    first = run(command(url, out_dir, auto, None))
+    youtube = jobkey.site_of(url) == "youtube"
+    if first.returncode == 0 or cookies is None or not youtube or not needs_login(first.stderr + first.stdout):
         return first, False
-    return run(command(url, out_dir, auto, cookies=True)), True
+    with cookies() as path:
+        return run(command(url, out_dir, auto, path)), True
 
 
 def parse_info(stdout: str) -> dict[str, Any]:
@@ -179,8 +176,9 @@ class YtDlpSubtitles:
     По умолчанию yt-dlp идёт через `proc.run`: своя группа процессов, отмена и пауза задания останавливают его
     (как ffmpeg кадров). `run` подменяют тесты."""
 
-    def __init__(self, run: Runner | None = None) -> None:
+    def __init__(self, run: Runner | None = None, cookies: CookieSource | None = None) -> None:
         self._run = run
+        self._cookies = cookies
 
     def subtitles(self, source: str, auto: bool, ctx: StepContext) -> JSON | None:
         ctx.progress(None, "Субтитры: ищу")
@@ -188,7 +186,7 @@ class YtDlpSubtitles:
         with tempfile.TemporaryDirectory(prefix="subs-") as tmp:
             out_dir = Path(tmp)
             try:
-                done, cookies = fetch_with_login_fallback(source, out_dir, auto, run)
+                done, cookies = fetch_with_login_fallback(source, out_dir, auto, run, self._cookies)
             except subprocess.TimeoutExpired:
                 raise MTError(E.NETWORK, "yt-dlp: субтитры не получены за 10 минут") from None
             if done.returncode != 0:

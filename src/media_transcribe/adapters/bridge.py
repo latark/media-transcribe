@@ -1,4 +1,4 @@
-"""Клиент «Моста» (browser-bridge, `~/projects/other/browser-bridge`): операции `krisp.tree` и `krisp.trash`.
+"""Клиент «Моста» (browser-bridge, `~/projects/other/browser-bridge`): операции `krisp.*`, `youtube.login`/`cookies`.
 
 ADR 0003: браузер — только через мост, без демона CDP. Мост — расширение в обычном Chrome владельца и хост
 native messaging; хост слушает unix-сокет `<BRIDGE_DIR>/<браузер>.sock` (по умолчанию
@@ -111,3 +111,20 @@ class Bridge:
         if r.get("gone") is True or r.get("trashed") is True:
             return r
         raise MTError(E.SHAPE, "мост krisp.trash: в ответе нет trashed или gone")
+
+    def youtube_login(self) -> JSON:
+        """`youtube.login`: `{logged_in: bool, count: int}`. Профиль выбирает сам мост (привязка модуля youtube)."""
+        res = self.call("youtube.login", {})
+        if not isinstance(res, dict) or not isinstance(cast(JSON, res).get("logged_in"), bool):
+            raise MTError(E.SHAPE, "мост youtube.login: в ответе нет logged_in")
+        return cast(JSON, res)
+
+    def youtube_cookies(self) -> JSON:
+        """`youtube.cookies`: `{logged_in, cookies: [...]}`. Значения cookies в сообщения об ошибках не попадают."""
+        res = self.call("youtube.cookies", {})
+        if not isinstance(res, dict):
+            raise MTError(E.SHAPE, "мост youtube.cookies: ответ — не объект")
+        r = cast(JSON, res)
+        if not isinstance(r.get("logged_in"), bool) or not isinstance(r.get("cookies"), list):
+            raise MTError(E.SHAPE, "мост youtube.cookies: нет logged_in или cookies")
+        return r

@@ -21,7 +21,6 @@ def test_get_defaults_and_roundtrip(home: Path) -> None:
             await c.request("hello", {"v": 1})
             got = (await c.request("settings_get", {}))["result"]
             assert got == {
-                "youtube_chrome_profile": None,
                 "extra_hosts": [],
                 "krisp_limit_bytes": DEFAULT,
                 "krisp_limit_default_bytes": DEFAULT,
@@ -56,7 +55,8 @@ def test_get_defaults_and_roundtrip(home: Path) -> None:
         ("krisp_limit_bytes", -5),
         ("krisp_limit_bytes", True),
         ("krisp_limit_bytes", 1.5),
-        ("youtube_chrome_profile", 5),
+        ("youtube_chrome_profile", "Default"),  # настройка убрана: профиль выбирает мост (ADR 0006)
+        ("youtube_chrome_profile", None),
         ("nope", "x"),
     ],
 )

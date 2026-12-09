@@ -211,6 +211,8 @@ class FakeBridge:
                 op, args = req["op"], req["args"]
                 if op == "krisp.tree":
                     res: JSON = {"id": 1, "ok": True, "result": tree(args["id"])}
+                elif op == "youtube.login":
+                    res = {"id": 1, "ok": True, "result": {"logged_in": True, "count": 3}}
                 elif op == "krisp.trash":
                     res = {"id": 1, "ok": True, "result": {"trashed": True, "already": False, "hard_delete_at": None}}
                 else:
@@ -336,7 +338,8 @@ def test_serve_youtube_and_file_to_done(world: tuple[Path, Paths, FakeKrisp]) ->
     assert sum("-J" in c for c in ytdlp_runs) == 1
     assert sum("--write-subs" in c for c in ytdlp_runs) == 1
     assert sum("-f" in c for c in ytdlp_runs) == 1
-    assert not any("--cookies-from-browser" in c for c in ytdlp_runs)  # гость справился — cookies не трогали
+    assert not any(a.startswith("--cookies") for c in ytdlp_runs for a in c)  # гость справился — cookies не трогали
+    assert "youtube.cookies" not in [c["op"] for c in bridge.calls]  # и мост за ними не ходил
 
     # Krisp: две загрузки, обе встречи — свои, слова и корзина через мост; медиа после уборки удалены
     assert len(krisp.imports) == 2 and krisp.put_bytes == 2 * len(b"synthetic mp3")
@@ -376,6 +379,7 @@ def test_real_ports_without_network_or_key(
         ports = real_ports(paths)
     assert isinstance(ports.fetcher, fetchers.MediaFetcher)
     assert ports.krisp is not None
+    assert ports.youtube is not None
     assert calls(root) == []  # `security` (ключ Krisp) не вызывался
     # первый запрос к API берёт ключ
     with contextlib.suppress(Exception):

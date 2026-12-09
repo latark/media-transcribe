@@ -65,6 +65,8 @@ public final class AppModel {
   /// Когда пользователь в последний раз нажал «Проверить сейчас» (для ограничения частоты).
   public private(set) var krispProbeAskedAt: Date?
   public private(set) var krispProbing = false
+  /// Идёт «Проверить вход» в YouTube.
+  public private(set) var youtubeChecking = false
   /// Что мы сами поставили из-за энергии: на переподключении сверяем с очередью.
   @ObservationIgnored private var energyApplied: PauseReason?
   @ObservationIgnored private var energy = EnergyPolicy()
@@ -264,6 +266,24 @@ public final class AppModel {
     } catch {
       report(error)
       return false
+    }
+  }
+
+  // MARK: Вход в YouTube
+
+  /// «Проверить вход»: служба спрашивает мост сразу, не ждёт получасового срока.
+  /// Сбой моста — не ошибка действия: служба отвечает `logged_in: null` и причиной, они попадают в строку меню.
+  public func checkYouTubeLogin() async {
+    guard connection == .connected, !youtubeChecking else { return }
+    youtubeChecking = true
+    defer { youtubeChecking = false }
+    do {
+      var status: YouTubeStatus = try await client.request("youtube_login", timeout: .seconds(60))
+        .decoded()
+      status.checked = ISO8601DateFormatter().string(from: now())
+      queue?.youtube = status
+    } catch {
+      report(error)
     }
   }
 

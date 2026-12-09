@@ -157,7 +157,9 @@ struct MainView: View {
         StatusLines(
           queue: queue, space: model.krispSpace, spaceError: model.krispSpaceError,
           probeAskedAt: model.krispProbeAskedAt, probing: model.krispProbing,
-          onProbe: { Task { await model.probeKrispNow() } })
+          onProbe: { Task { await model.probeKrispNow() } },
+          youtubeChecking: model.youtubeChecking,
+          onYouTubeCheck: { Task { await model.checkYouTubeLogin() } })
       }
       HStack {
         Button("Настройки…") {
@@ -228,18 +230,35 @@ struct StatusLines: View {
   let probeAskedAt: Date?
   let probing: Bool
   let onProbe: () -> Void
+  let youtubeChecking: Bool
+  let onYouTubeCheck: () -> Void
 
   var body: some View {
     VStack(alignment: .leading, spacing: 2) {
       krispRow
       spaceRow
-      HStack(spacing: 4) {
-        Image(systemName: "person.crop.circle")
-        Text(youtubeStatusText)
-      }
-      .help(youtubeStatusHelp)
+      youtubeRow
     }
     .font(.caption)
+  }
+
+  private var youtubeRow: some View {
+    HStack(spacing: 4) {
+      Image(
+        systemName: queue.youtube.loggedIn == true
+          ? "person.crop.circle.badge.checkmark" : "person.crop.circle")
+      Text(youtubeStatusLine(queue.youtube))
+        .fixedSize(horizontal: false, vertical: true)
+      Spacer(minLength: 4)
+      if youtubeChecking {
+        ProgressView().controlSize(.mini)
+      } else {
+        Button(youtubeCheckButton, action: onYouTubeCheck)
+          .buttonStyle(.link)
+          .help("Спросить расширение «Мост», вошли ли вы в YouTube в Chrome")
+      }
+    }
+    .help(youtubeStatusHelp)
   }
 
   @ViewBuilder private var krispRow: some View {
