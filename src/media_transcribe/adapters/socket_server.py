@@ -288,6 +288,11 @@ async def _retry(c: _Conn, a: JSON) -> JSON:
     return {}
 
 
+async def _forget(c: _Conn, a: JSON) -> JSON:
+    c.service.forget(_need_int(a, "job"))
+    return {}
+
+
 async def _open(c: _Conn, a: JSON) -> JSON:
     return {"path": c.service.open_path(_need_int(a, "job"), _opt_str(a, "what") or "folder")}
 
@@ -338,6 +343,7 @@ _HANDLERS: dict[str, Handler] = {
     "resume": _resume,
     "cancel": _cancel,
     "retry": _retry,
+    "forget": _forget,
     "open": _open,
     "speakers": _speakers,
     "subscribe": _subscribe,

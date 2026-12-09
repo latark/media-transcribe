@@ -97,6 +97,61 @@ struct TextsTests {
     #expect(jobSubtitle(Job(id: 1, state: "queued")) == "Ждёт расшифровки")
   }
 
+  /// Часовой пояс и «сейчас» заданы явно: тест не зависит от машины.
+  private static var calendar: Calendar {
+    var c = Calendar(identifier: .gregorian)
+    c.timeZone = TimeZone(secondsFromGMT: 3 * 3600)!
+    return c
+  }
+  private static let now = Date(timeIntervalSince1970: 1_796_817_600)  // 9 дек 2026, 12:00 UTC
+
+  @Test func doneSubtitleHasDateAndDuration() {
+    let cal = Self.calendar
+    let done = Job(id: 1, state: "done", created: "2026-12-08T10:00:00Z", duration: 27 * 60 + 10)
+    #expect(jobSubtitle(done, now: Self.now, calendar: cal) == "Готово · 8 дек · 27 мин")
+    // Создано в 23:30 UTC — по Москве уже следующий день.
+    let late = Job(id: 1, state: "done", created: "2026-12-08T23:30:00Z", duration: 3725)
+    #expect(jobSubtitle(late, now: Self.now, calendar: cal) == "Готово · 9 дек · 1 ч 02 мин")
+    let oldYear = Job(id: 1, state: "done", created: "2025-03-01T10:00:00Z", duration: 45)
+    #expect(jobSubtitle(oldYear, now: Self.now, calendar: cal) == "Готово · 1 мар 2025 · 45 с")
+  }
+
+  @Test func doneSubtitleSkipsMissingParts() {
+    let cal = Self.calendar
+    let noDuration = Job(id: 1, state: "done", created: "2026-12-08T10:00:00Z")
+    #expect(jobSubtitle(noDuration, now: Self.now, calendar: cal) == "Готово · 8 дек")
+    let noDate = Job(id: 1, state: "done", created: "", duration: 600)
+    #expect(jobSubtitle(noDate, now: Self.now, calendar: cal) == "Готово · 10 мин")
+    #expect(jobSubtitle(Job(id: 1, state: "done"), now: Self.now, calendar: cal) == "Готово")
+  }
+
+  @Test func otherStatesKeepTheirOwnText() {
+    let cal = Self.calendar
+    let cancelled = Job(
+      id: 1, state: "cancelled", created: "2026-12-08T10:00:00Z", duration: 600)
+    #expect(jobSubtitle(cancelled, now: Self.now, calendar: cal) == "Отменено")
+    let queued = Job(id: 1, state: "queued", created: "2026-12-08T10:00:00Z", duration: 600)
+    #expect(jobSubtitle(queued, now: Self.now, calendar: cal) == "Ждёт расшифровки")
+  }
+
+  @Test func durationFormats() {
+    #expect(durationText(0.4) == "")
+    #expect(durationText(.nan) == "")
+    #expect(durationText(59) == "59 с")
+    #expect(durationText(60) == "1 мин")
+    #expect(durationText(27 * 60 + 29) == "27 мин")
+    #expect(durationText(3600) == "1 ч")
+    #expect(durationText(3600 + 5 * 60) == "1 ч 05 мин")
+    #expect(durationText(2 * 3600 + 35 * 60) == "2 ч 35 мин")
+    #expect(durationText(3599.9) == "1 ч")  // округление до минуты не даёт «60 мин»
+  }
+
+  @Test func forgetRefusalTextHasNoJargon() {
+    #expect(forgetTitle == "Убрать из списка")
+    #expect(!forgetRefusedText.contains("BAD_REQUEST"))
+    #expect(!forgetRefusedText.contains("встреч"))
+  }
+
   @Test func failedAndDeadJobsShowReadableReason() {
     let err = JobError(code: "UNAVAILABLE", message: "проверка медиа: no_audio")
     let dead = Job(id: 1, state: "dead", error: err)
@@ -112,14 +167,17 @@ struct TextsTests {
     func ago(_ s: TimeInterval) -> Date { now.addingTimeInterval(-s) }
     #expect(
       krispStatusText(ok: true, checked: ago(15 * 3600 + 39 * 60), now: now)
-        == "Krisp: всё работает (проверено 15 ч назад)")
+        == "Krisp работает · 15 ч назад")
     #expect(
       krispStatusText(ok: true, checked: ago(5 * 60), now: now)
-        == "Krisp: всё работает (проверено 5 мин назад)")
+        == "Krisp работает · 5 мин назад")
     #expect(krispCheckedText(ago(10), now: now) == "проверено только что")
     #expect(krispCheckedText(ago(3 * 86400), now: now) == "проверено 3 дн. назад")
-    #expect(krispStatusText(ok: true, checked: nil, now: now) == "Krisp: всё работает")
-    #expect(krispStatusText(ok: false, checked: nil, now: now) == "Krisp: не отвечает как нужно")
+    #expect(krispStatusText(ok: true, checked: nil, now: now) == "Krisp работает")
+    #expect(krispStatusText(ok: false, checked: nil, now: now) == "Krisp не отвечает")
+    #expect(
+      krispStatusText(ok: false, checked: ago(20 * 3600), now: now)
+        == "Krisp не отвечает · 20 ч назад")
     #expect(!krispStatusText(ok: true, checked: ago(60), now: now).contains("проба"))
   }
 

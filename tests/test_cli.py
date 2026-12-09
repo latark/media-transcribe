@@ -101,6 +101,22 @@ def test_add_status_pause_through_service(home: Path, capsys: pytest.CaptureFixt
         assert "NOT_ALLOWED" in capsys.readouterr().err
 
 
+def test_forget_command(home: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    with Background(home):
+        assert main(["add", "https://youtu.be/AbCdEfGhI_-"]) == 0
+        capsys.readouterr()
+        assert main(["forget", "1"]) == EXIT_ERROR  # ждёт расшифровки — убирать нельзя
+        assert "BAD_REQUEST" in capsys.readouterr().err
+        assert main(["forget", "999"]) == EXIT_ERROR
+        assert "NOT_FOUND" in capsys.readouterr().err
+        assert main(["cancel", "1"]) == 0
+        capsys.readouterr()
+        assert main(["forget", "1"]) == 0
+        assert "убрано из списка" in capsys.readouterr().out
+        assert main(["status", "--json"]) == 0
+        assert json.loads(capsys.readouterr().out)["jobs"] == []
+
+
 def test_bad_args_exit_2(home: Path) -> None:
     with pytest.raises(SystemExit) as e:
         main(["add"])
