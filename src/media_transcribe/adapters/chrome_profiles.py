@@ -7,6 +7,7 @@ google.com, срок которых не вышел. Значения не чи�
 """
 
 import json
+import os
 import shutil
 import sqlite3
 import tempfile
@@ -17,7 +18,13 @@ from typing import cast
 from ..app.ports import JSON
 from . import subtitles
 
-CHROME_ROOT = Path.home() / "Library" / "Application Support" / "Google" / "Chrome"
+
+def chrome_root() -> Path:
+    """Папка Chrome; `MT_CHROME_ROOT` — для тестов, чтобы они не трогали настоящую."""
+    return Path(os.environ.get("MT_CHROME_ROOT") or Path.home() / "Library/Application Support/Google/Chrome")
+
+
+CHROME_ROOT = chrome_root()
 DEFAULT_NAME = "YouTube"
 LOGIN_COOKIES = ("LOGIN_INFO", "__Secure-3PSID", "SAPISID")
 _HOSTS = ("youtube.com", "google.com")
@@ -98,8 +105,8 @@ def logged_in(root: Path, profile: str, now: float | None = None) -> bool:
 class YoutubeChrome:
     """Порт `YoutubeOps`: список профилей, проверка входа и выбор профиля для yt-dlp."""
 
-    def __init__(self, root: Path = CHROME_ROOT) -> None:
-        self.root = root
+    def __init__(self, root: Path | None = None) -> None:
+        self.root = root or chrome_root()
 
     def profiles(self) -> list[JSON]:
         return profiles(self.root)
