@@ -7,6 +7,8 @@ import UserNotifications
 enum SettingsKey {
   static let notificationsEnabled = "notificationsEnabled"
   static let showIcon = "showIcon"
+  /// Пользователь выключил автозапуск: при запуске агента заново не регистрируем.
+  static let loginItemDisabled = "loginItemDisabled"
 }
 
 /// Уведомления Mac. Работают только из .app с идентификатором пакета (ADR 0005).
@@ -20,7 +22,25 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
     if Self.isAvailable { UNUserNotificationCenter.current().delegate = self }
   }
 
-  /// Спрашиваем разрешение в момент включения уведомлений, а не при запуске.
+  /// Текущее разрешение системы.
+  func authorization() async -> NotificationAuthorization {
+    guard Self.isAvailable else { return .denied }
+    switch await UNUserNotificationCenter.current().notificationSettings().authorizationStatus {
+    case .notDetermined: return .notDetermined
+    case .authorized, .provisional, .ephemeral: return .authorized
+    default: return .denied
+    }
+  }
+
+  /// При первом запуске: уведомления включены по умолчанию, значит разрешение спрашиваем сразу.
+  func requestAuthorizationOnFirstLaunch() async {
+    let enabled = notificationsEnabled(
+      stored: UserDefaults.standard.object(forKey: SettingsKey.notificationsEnabled) as? Bool)
+    if shouldRequestNotificationAuthorization(enabled: enabled, status: await authorization()) {
+      _ = await requestAuthorization()
+    }
+  }
+
   func requestAuthorization() async -> Bool {
     guard Self.isAvailable else { return false }
     let granted = try? await UNUserNotificationCenter.current().requestAuthorization(
@@ -30,7 +50,8 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
 
   func post(_ content: NotificationContent) async {
     guard Self.isAvailable,
-      UserDefaults.standard.bool(forKey: SettingsKey.notificationsEnabled)
+      notificationsEnabled(
+        stored: UserDefaults.standard.object(forKey: SettingsKey.notificationsEnabled) as? Bool)
     else { return }
     let center = UNUserNotificationCenter.current()
     let settings = await center.notificationSettings()
@@ -93,8 +114,9 @@ final class AppEnvironment {
   init() {
     let client = ServiceClient(socketPath: MTPaths.socket())
     model = AppModel(client: client)
-    model.onAlert = { [notifications] alert in
-      Task { await notifications.post(notificationContent(for: alert)) }
+    model.onAlert = { [notifications, weak model] alert in
+      let title = alert.job.flatMap { id in model?.jobs.first { $0.id == id }?.title }
+      Task { await notifications.post(notificationContent(for: alert, jobTitle: title)) }
     }
     model.onJobsDone = { [notifications] jobs in
       guard let content = doneSummary(jobs) else { return }
@@ -105,10 +127,12 @@ final class AppEnvironment {
       switch target {
       case .transcript: NSWorkspace.shared.open(url)
       case .folder: NSWorkspace.shared.activateFileViewerSelecting([url])
+      case .results: NSWorkspace.shared.open(url)
       }
     }
     energy = EnergyMonitor { [model] reason in model.setEnergy(desired: reason) }
     model.start()
     energy?.evaluate()
+    Task { [notifications] in await notifications.requestAuthorizationOnFirstLaunch() }
   }
 }

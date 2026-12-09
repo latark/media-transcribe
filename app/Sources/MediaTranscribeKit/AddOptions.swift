@@ -1,0 +1,74 @@
+import Foundation
+
+/// Язык расшифровки в форме добавления.
+public nonisolated enum LanguageChoice: String, CaseIterable, Sendable, Identifiable {
+  /// Как у площадки: службе язык не передаём, она берёт его из сведений о записи.
+  case platform
+  case russian
+  case english
+  case auto
+
+  public var id: String { rawValue }
+
+  /// Значение поля `lang` в `add`; `nil` — не передавать.
+  public var wire: String? {
+    switch self {
+    case .platform: nil
+    case .russian: "ru"
+    case .english: "en"
+    case .auto: "auto"
+    }
+  }
+
+  public var title: String {
+    switch self {
+    case .platform: "Как у площадки"
+    case .russian: "Русский"
+    case .english: "Английский"
+    case .auto: "Определить автоматически"
+    }
+  }
+
+  /// Подсказка: автоопределение русского ненадёжно.
+  public static let hint =
+    "Для русской речи лучше выбрать язык сами: автоопределение её нередко путает с другими языками."
+}
+
+/// Настройки задания из формы добавления (`add`).
+public nonisolated struct AddOptions: Sendable, Equatable {
+  public var frames: FramesMode = .slides
+  /// Шаг в секундах для режима `interval`.
+  public var every: Int?
+  public var lang: LanguageChoice = .platform
+  /// Сохранить исходное видео рядом с расшифровкой (`keep_media`).
+  public var keepMedia = false
+  /// Расшифровать сразу, без ожидания других заданий (`now`).
+  public var now = false
+  /// Расшифровать заново, даже если такая запись уже есть (`again`).
+  public var again = false
+
+  public init(
+    frames: FramesMode = .slides, every: Int? = nil, lang: LanguageChoice = .platform,
+    keepMedia: Bool = false, now: Bool = false, again: Bool = false
+  ) {
+    self.frames = frames
+    self.every = every
+    self.lang = lang
+    self.keepMedia = keepMedia
+    self.now = now
+    self.again = again
+  }
+}
+
+/// Аргументы операции `add`: только то, что отличается от умолчаний службы.
+public nonisolated func addArgs(target: String, options: AddOptions) -> JSONValue {
+  var args: [String: JSONValue] = [
+    "target": .string(target), "frames": .string(options.frames.rawValue),
+  ]
+  if options.frames == .interval, let every = options.every { args["every"] = .int(every) }
+  if let lang = options.lang.wire { args["lang"] = .string(lang) }
+  if options.keepMedia { args["keep_media"] = .bool(true) }
+  if options.now { args["now"] = .bool(true) }
+  if options.again { args["again"] = .bool(true) }
+  return .object(args)
+}

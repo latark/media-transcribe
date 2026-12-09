@@ -35,9 +35,10 @@ struct ModelSpaceTests {
     defer { model.stop() }
     #expect(await waitUntil { model.krispSpace != nil })
     #expect(spaceCalls(server) == 1)
+    #expect(model.krispSpace?.checked == "2026-12-09T10:00:00+00:00")
     await model.refreshKrispSpaceIfStale()  // сразу после первого: не спрашиваем
     #expect(spaceCalls(server) == 1)
-    clock.advance(301)
+    clock.advance(61)
     await model.refreshKrispSpaceIfStale()
     #expect(spaceCalls(server) == 2)
   }

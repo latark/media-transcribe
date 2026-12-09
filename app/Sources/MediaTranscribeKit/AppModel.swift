@@ -1,4 +1,5 @@
 import Foundation
+import OSLog
 import Observation
 
 public enum ConnectionState: Sendable, Equatable {
@@ -12,22 +13,38 @@ public enum ConnectionState: Sendable, Equatable {
 public enum OpenTarget: String, Sendable {
   case transcript
   case folder
+  /// Общая папка со всеми расшифровками.
+  case results
 }
 
 /// Состояние приложения: очередь, задания и действия пользователя. Своей логики очереди нет —
 /// всё, что умеет приложение, есть в CLI (docs/architecture.md, «Связь: сокет»).
 @Observable
 public final class AppModel {
+  /// Сколько ждать ответа `krisp_space` и когда повторять после сбоя.
+  public var krispSpaceTimeout: Duration = .seconds(60)
+  public var krispSpaceRetryDelay: Duration = .seconds(60)
+  @ObservationIgnored private var spaceRetry: Task<Void, Never>?
+  private static let log = Logger(
+    subsystem: "com.latark.media-transcribe.bar", category: "krisp-space")
   public private(set) var connection: ConnectionState = .connecting
   public private(set) var queue: Queue?
   public private(set) var jobs: [Job] = []
+  /// Последние тревоги без задания — строка в окне меню (хранится только в памяти).
+  public private(set) var alertFeed = AlertFeed()
   public private(set) var krispSpace: KrispSpace?
   /// Последний запрос места не удался (место при этом может быть старым).
   public private(set) var krispSpaceError: ServiceError?
   /// Последняя ошибка действия пользователя — показывается в окне.
   public var lastError: String?
+  /// Сырой код и сообщение к `lastError` — для всплывающей подсказки.
+  public var lastErrorDetail: String?
   /// Сообщение после успешного `add` (например, «Уже в очереди»).
   public var lastNotice: String?
+  /// Настройки службы для окна «Настройки»; `nil` — ещё не получены.
+  public private(set) var serviceSettings: ServiceSettings?
+  /// Задание, у которого открыто окно «Имена спикеров».
+  public var speakersJob: Job?
 
   /// Уведомление службы `alert`.
   @ObservationIgnored public var onAlert: ((Alert) -> Void)?
@@ -45,9 +62,12 @@ public final class AppModel {
   @ObservationIgnored private let now: @Sendable () -> Date
   @ObservationIgnored private var spaceAskedAt: Date?
   @ObservationIgnored private var spaceInFlight = false
+  /// Когда пользователь в последний раз нажал «Проверить сейчас» (для ограничения частоты).
+  public private(set) var krispProbeAskedAt: Date?
+  public private(set) var krispProbing = false
   /// Что мы сами поставили из-за энергии: на переподключении сверяем с очередью.
   @ObservationIgnored private var energyApplied: PauseReason?
-  @ObservationIgnored private var energyDesired: PauseReason?
+  @ObservationIgnored private var energy = EnergyPolicy()
 
   public init(
     client: ServiceClient, doneBatchDelay: Duration = .seconds(3),
@@ -106,7 +126,10 @@ public final class AppModel {
     switch event {
     case .jobUpdated(let job): upsert(job)
     case .queueUpdated(let queue): apply(queue: queue)
-    case .alert(let alert): onAlert?(alert)
+    case .alert(let alert):
+      let title = alert.job.flatMap { id in jobs.first { $0.id == id }?.title }
+      alertFeed.add(alert, jobTitle: title, visibleJobIDs: Set(visibleJobs.map(\.id)))
+      onAlert?(alert)
     case .unknown: break
     }
   }
@@ -128,6 +151,7 @@ public final class AppModel {
     let probeChanged = queue.krisp.lastProbe != lastProbe
     lastProbe = queue.krisp.lastProbe
     self.queue = queue
+    alertFeed.resolve(activePauseReasons: queue.pauseReasons)
     syncEnergy()
     if probeChanged && connection == .connected {
       Task { await self.refreshKrispSpace() }
@@ -172,13 +196,14 @@ public final class AppModel {
 
   private func report(_ error: any Error) {
     if let e = error as? ServiceError {
-      lastError = e.message
-    } else if let e = error as? ClientError, e == .timeout {
-      lastError = "Служба не ответила вовремя"
-    } else if error is ClientError {
-      lastError = "Нет связи со службой"
+      lastError = humanError(code: e.code, message: e.message)
+      lastErrorDetail = errorDetail(code: e.code, message: e.message)
+    } else if let e = error as? ClientError {
+      lastError = clientErrorText(e)
+      lastErrorDetail = String(describing: e)
     } else {
-      lastError = "Не удалось выполнить действие: \(error.localizedDescription)"
+      lastError = "Не удалось выполнить действие"
+      lastErrorDetail = error.localizedDescription
     }
   }
 
@@ -186,17 +211,20 @@ public final class AppModel {
 
   /// Добавить ссылку или файл. `every` — шаг в секундах для режима `interval`.
   public func add(target: String, frames: FramesMode, every: Int? = nil) async -> Bool {
-    let trimmed = target.trimmingCharacters(in: .whitespacesAndNewlines)
+    await add(target: target, options: AddOptions(frames: frames, every: every))
+  }
+
+  /// Добавить ссылку или файл с настройками из формы.
+  public func add(target: String, options: AddOptions) async -> Bool {
+    let trimmed = normalizedTarget(target)
     guard !trimmed.isEmpty else { return false }
-    var args: JSONValue = ["target": .string(trimmed), "frames": .string(frames.rawValue)]
-    if frames == .interval, let every, case .object(var o) = args {
-      o["every"] = .int(every)
-      args = .object(o)
-    }
     do {
-      let result: AddResult = try await client.request("add", args).decoded()
+      let result: AddResult = try await client.request(
+        "add", addArgs(target: trimmed, options: options)
+      ).decoded()
       lastError = nil
-      lastNotice = result.existing ? "Уже в очереди: \(result.job.title)" : nil
+      lastErrorDetail = nil
+      lastNotice = result.existing ? "Уже в списке: \(result.job.title)" : nil
       upsert(result.job)
       return true
     } catch {
@@ -205,19 +233,131 @@ public final class AppModel {
     }
   }
 
+  /// «Расшифровать заново»: та же запись ещё раз, прежняя расшифровка остаётся в папке.
+  public func transcribeAgain(job: Job) async -> Bool {
+    let target = job.source ?? job.url ?? ""
+    guard !target.isEmpty else { return false }
+    return await add(
+      target: target,
+      options: AddOptions(frames: FramesMode(rawValue: job.frames) ?? .slides, again: true))
+  }
+
+  // MARK: Проба Krisp
+
+  /// «Проверить сейчас»: проба моста на тестовой встрече, не чаще раза в 5 минут.
+  /// Возвращает `false`, если пропущена (рано, уже идёт, нет связи) или служба вернула ошибку.
+  @discardableResult
+  public func probeKrispNow() async -> Bool {
+    guard connection == .connected, !krispProbing, !(queue?.krisp.notConfigured ?? false),
+      krispProbeAllowed(last: krispProbeAskedAt, now: now())
+    else { return false }
+    krispProbing = true
+    krispProbeAskedAt = now()
+    defer { krispProbing = false }
+    do {
+      let status: KrispStatus = try await client.request("krisp_probe").decoded()
+      queue?.krisp = status
+      lastError = nil
+      lastErrorDetail = nil
+      await refreshKrispSpace()
+      return status.ok
+    } catch {
+      report(error)
+      return false
+    }
+  }
+
+  // MARK: Настройки службы
+
+  /// Прочитать настройки службы; при сбое `serviceSettings` не меняется.
+  public func loadServiceSettings() async {
+    guard connection == .connected else { return }
+    if let loaded: ServiceSettings = try? await client.request("settings_get").decoded() {
+      serviceSettings = loaded
+    }
+  }
+
+  /// Сохранить дополнительные сайты. Возвращает текст ошибки для окна или `nil`, если всё записано.
+  public func saveExtraHosts(_ hosts: [String]) async -> String? {
+    await saveSetting("extra_hosts", .array(hosts.map { JSONValue.string($0) }))
+  }
+
+  /// Сохранить предел места в Krisp; `nil` — вернуть значение по умолчанию.
+  public func saveKrispLimit(bytes: Int?) async -> String? {
+    let error = await saveSetting("krisp_limit_bytes", bytes.map { JSONValue.int($0) } ?? .null)
+    if error == nil { await refreshKrispSpace() }
+    return error
+  }
+
+  private func saveSetting(_ key: String, _ value: JSONValue) async -> String? {
+    do {
+      _ = try await client.request("settings_set", ["key": .string(key), "value": value])
+      await loadServiceSettings()
+      return nil
+    } catch let e as ServiceError {
+      return e.code == "BAD_REQUEST" && !e.message.isEmpty
+        ? e.message : humanError(code: e.code, message: e.message)
+    } catch let e as ClientError {
+      return clientErrorText(e)
+    } catch {
+      return "Не удалось сохранить настройку"
+    }
+  }
+
+  // MARK: Спикеры
+
+  /// Список спикеров готового задания; `nil` — служба не ответила (причина в `lastError`).
+  public func loadSpeakers(job: Job) async -> [SpeakerEntry]? {
+    await speakersCall(["job": .int(job.id)])
+  }
+
+  /// Записать имена; `nil` — не вышло. В ответе — новые подписи.
+  public func saveSpeakers(job: Job, names: [String: String]) async -> [SpeakerEntry]? {
+    guard !names.isEmpty else { return await loadSpeakers(job: job) }
+    return await speakersCall([
+      "job": .int(job.id), "names": .object(names.mapValues { JSONValue.string($0) }),
+    ])
+  }
+
+  private func speakersCall(_ args: [String: JSONValue]) async -> [SpeakerEntry]? {
+    do {
+      let result: SpeakersResult = try await client.request("speakers", .object(args)).decoded()
+      lastError = nil
+      lastErrorDetail = nil
+      return speakerEntries(result.speakers)
+    } catch {
+      report(error)
+      return nil
+    }
+  }
+
   private func simple(_ op: String, _ args: JSONValue) async {
     do {
       try await client.request(op, args)
       lastError = nil
+      lastErrorDetail = nil
     } catch {
       report(error)
     }
   }
 
+  /// Кнопка «Скрыть» у тревоги в окне меню.
+  public func dismissAlert(id: Int) { alertFeed.dismiss(id: id) }
+
   public func pauseQueue() async { await simple("pause", ["reason": .string("user")]) }
 
   /// Кнопка «Продолжить» у очереди: без `reason` служба снимает все причины (ручное решение).
-  public func resumeQueue() async { await simple("resume", [:]) }
+  /// Энергопаузу, которую человек снял сам, приложение снова не ставит, пока энергосостояние не сменится.
+  public func resumeQueue() async {
+    energy.manualResume()  // до запроса: служба пришлёт queue.updated раньше ответа
+    await simple("resume", [:])
+  }
+
+  /// «Продолжить всё равно» у паузы из-за энергосбережения: снимает только её, остальные причины остаются.
+  public func resumeDespiteEnergy() async {
+    energy.manualResume()
+    await simple("resume", ["reason": .string(PauseReason.power.rawValue)])
+  }
 
   public func pause(job: Job) async { await simple("pause", ["job": .int(job.id)]) }
   public func resume(job: Job) async { await simple("resume", ["job": .int(job.id)]) }
@@ -235,10 +375,16 @@ public final class AppModel {
         "open", ["job": .int(job.id), "what": .string(what)]
       ).decoded()
       lastError = nil
+      lastErrorDetail = nil
       opener?(result.path, target)
     } catch {
       report(error)
     }
+  }
+
+  /// «Все расшифровки»: открыть папку с результатами; путь — от службы.
+  public func openResultsFolder(home: String = NSHomeDirectory()) {
+    opener?(resultsFolderPath(serviceOutDir: queue?.outDir, home: home), .results)
   }
 
   /// Окно меню открыли: место спрашиваем не чаще раза в несколько минут (после сбоя — чаще).
@@ -254,20 +400,45 @@ public final class AppModel {
     spaceInFlight = true
     spaceAskedAt = now()
     defer { spaceInFlight = false }
+    let started = now()
     do {
-      krispSpace = try await client.request("krisp_space").decoded()
+      // Мост ходит в Krisp и бывает медленным: ждём минуту, а не обычные 10 секунд.
+      krispSpace = try await client.request("krisp_space", timeout: krispSpaceTimeout).decoded()
       krispSpaceError = nil
+      spaceRetry?.cancel()
+      Self.log.info(
+        "krisp_space: ответ за \(self.now().timeIntervalSince(started), format: .fixed(precision: 1)) с"
+      )
     } catch {
-      krispSpaceError =
-        (error as? ServiceError) ?? ServiceError(code: "INTERNAL", message: "\(error)")
+      let failure = serviceError(from: error)
+      Self.log.error(
+        "krisp_space не получилось: \(errorDetail(code: failure.code, message: failure.message), privacy: .public) [\(String(describing: error), privacy: .public)]"
+      )
+      krispSpaceError = failure
+      scheduleSpaceRetry()
     }
+  }
+
+  /// После сбоя спрашиваем снова через минуту, даже если меню никто не открывает.
+  private func scheduleSpaceRetry() {
+    spaceRetry?.cancel()
+    spaceRetry = Task { [krispSpaceRetryDelay] in
+      try? await Task.sleep(for: krispSpaceRetryDelay)
+      if Task.isCancelled { return }
+      await self.retrySpace()
+    }
+  }
+
+  private func retrySpace() async {
+    guard connection == .connected, krispSpaceError != nil else { return }
+    await refreshKrispSpace()
   }
 
   // MARK: Энергия
 
   /// Приложение сообщило, какая энергетическая пауза нужна сейчас (`desiredEnergyPause`).
   public func setEnergy(desired: PauseReason?) {
-    energyDesired = desired
+    energy.setDesired(desired)
     syncEnergy()
   }
 
@@ -279,9 +450,9 @@ public final class AppModel {
         queue.pauseReasons.contains(PauseReason.thermal.rawValue)
         ? .thermal : (queue.pauseReasons.contains(PauseReason.power.rawValue) ? .power : nil)
     }
-    let actions = energyActions(applied: energyApplied, desired: energyDesired)
+    let actions = energyActions(applied: energyApplied, desired: energy.effective)
     guard !actions.isEmpty else { return }
-    energyApplied = energyDesired
+    energyApplied = energy.effective
     Task {
       for action in actions {
         switch action {

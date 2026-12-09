@@ -189,3 +189,37 @@ def test_quality_guard_still_holds_on_done_path(tmp_path: Path) -> None:
     env.drain()
     assert env.job(job.id).error_code == E.QUALITY
     assert env.fakes.trashed == []
+
+
+class _SpaceOps:
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def probe(self, meeting_id: str) -> dict[str, object]:
+        return {"ok": True}
+
+    def space(self, limit_bytes: int | None) -> dict[str, object]:
+        self.calls += 1
+        return {"used_bytes": 1, "meetings": 1}
+
+
+def test_cancel_and_selfclean_refresh_krisp_space(tmp_path: Path) -> None:
+    """После корзины место в Krisp замеряется вне очереди (кэш `krisp_space`)."""
+    ops = _SpaceOps()
+    env = Env(tmp_path, Fakes(krisp=ops))  # pyright: ignore[reportArgumentType]
+    job = _dead(env, ("m1",))
+
+    async def cancel() -> None:
+        await env.service.cancel(job.id, delete_files=False)
+        await asyncio.sleep(0.1)
+
+    asyncio.run(cancel())
+    assert ops.calls == 1
+    old = _dead(env, ("m2",), days_ago=10)
+
+    async def clean() -> None:
+        assert await env.service.trash_stale() == old.id
+        await asyncio.sleep(0.1)
+
+    asyncio.run(clean())
+    assert ops.calls == 2

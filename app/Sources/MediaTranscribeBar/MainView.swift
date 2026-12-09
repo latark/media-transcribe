@@ -6,8 +6,7 @@ struct MainView: View {
   let model: AppModel
   @Environment(\.openWindow) private var openWindow
   @State private var link = ""
-  @State private var frames = FramesMode.slides
-  @State private var every = 10
+  @State private var options = AddOptions()
   @State private var adding = false
   /// Высота списка заданий по содержимому: у ScrollView в окне MenuBarExtra своей высоты нет,
   /// и без явной рамки список схлопывался в ноль (09.12.2026 — заданий не было видно).
@@ -26,19 +25,28 @@ struct MainView: View {
       case .versionMismatch(let message):
         VStack(alignment: .leading, spacing: 4) {
           Text("Версии приложения и службы не совпадают").font(.headline)
-          Text(message).font(.caption).foregroundStyle(.secondary)
-          Text("Обновите приложение или службу: media-transcribe install")
+          Text("Обновите приложение или службу командой: media-transcribe install")
             .font(.caption)
+            .help(message)
         }
       }
       if let error = model.lastError {
         Text(error).font(.caption).foregroundStyle(.red)
+          .help(model.lastErrorDetail ?? error)
       }
       Divider()
       footer
     }
     .padding(12)
     .frame(width: 380)
+    .dropDestination(for: URL.self) { urls, _ in
+      guard model.connection == .connected, !urls.isEmpty else { return false }
+      let chosen = options
+      Task {
+        for url in urls { _ = await model.add(target: dropTarget(url), options: chosen) }
+      }
+      return true
+    }
     .onAppear {
       fillFromClipboard()
       Task { await model.refreshKrispSpaceIfStale() }
@@ -59,13 +67,15 @@ struct MainView: View {
       Spacer()
       if model.connection == .connected, let queue = model.queue {
         if queue.paused {
-          Button("Продолжить очередь", systemImage: "play.fill") {
+          Button("Продолжить", systemImage: "play.fill") {
             Task { await model.resumeQueue() }
           }
+          .help("Снова начать обрабатывать задания")
         } else {
-          Button("Пауза очереди", systemImage: "pause.fill") {
+          Button("Пауза", systemImage: "pause.fill") {
             Task { await model.pauseQueue() }
           }
+          .help("Остановить расшифровку, пока вы не нажмёте «Продолжить»")
         }
       }
     }
@@ -77,12 +87,26 @@ struct MainView: View {
     if let queue = model.queue, queue.paused {
       VStack(alignment: .leading, spacing: 2) {
         ForEach(queue.pauseReasons, id: \.self) { reason in
-          Label(pauseReasonText(reason), systemImage: "pause.circle")
-            .font(.caption)
+          HStack(alignment: .firstTextBaseline) {
+            Label(pauseReasonText(reason), systemImage: "pause.circle")
+              .font(.caption)
+              .lineLimit(nil)
+              .fixedSize(horizontal: false, vertical: true)
+              .help(pauseReasonDetail(reason) ?? pauseReasonText(reason))
+            if reason == PauseReason.power.rawValue {
+              Spacer()
+              Button("Продолжить всё равно") { Task { await model.resumeDespiteEnergy() } }
+                .buttonStyle(.borderless)
+                .font(.caption)
+                .foregroundStyle(.tint)
+                .help("Расшифровка пойдёт, даже когда включено энергосбережение")
+            }
+          }
         }
       }
     }
-    addForm
+    alertStrip
+    AddForm(model: model, link: $link, options: $options, adding: adding, onAdd: add)
     let jobs = model.visibleJobs
     if jobs.isEmpty {
       Text("Заданий пока нет").foregroundStyle(.secondary).font(.caption)
@@ -101,29 +125,28 @@ struct MainView: View {
     }
   }
 
-  private var addForm: some View {
-    VStack(alignment: .leading, spacing: 6) {
-      TextField("Ссылка на видео или аудио", text: $link)
-        .textFieldStyle(.roundedBorder)
-        .onSubmit(add)
-      HStack {
-        Picker("Кадры", selection: $frames) {
-          ForEach(FramesMode.allCases) { Text(framesLabel($0)).tag($0) }
+  /// Последние тревоги без задания: пауза Krisp, мало места, сбой корзины. Скрываются кнопкой.
+  @ViewBuilder private var alertStrip: some View {
+    if !model.alertFeed.items.isEmpty {
+      VStack(alignment: .leading, spacing: 4) {
+        ForEach(model.alertFeed.items) { item in
+          HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Image(
+              systemName: item.level == .info ? "info.circle" : "exclamationmark.triangle"
+            )
+            .foregroundStyle(item.level == .info ? Color.secondary : Color.orange)
+            VStack(alignment: .leading, spacing: 1) {
+              Text(item.title).font(.caption.weight(.semibold))
+              Text(item.body).font(.caption).foregroundStyle(.secondary)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 4)
+            Button("Скрыть") { model.dismissAlert(id: item.id) }
+              .buttonStyle(.borderless)
+              .font(.caption)
+              .foregroundStyle(.tint)
+          }
         }
-        .fixedSize()
-        if frames == .interval {
-          TextField("с", value: $every, format: .number)
-            .frame(width: 44)
-            .textFieldStyle(.roundedBorder)
-          Text("с").foregroundStyle(.secondary)
-        }
-        Spacer()
-        Button("Добавить", action: add)
-          .keyboardShortcut(.defaultAction)
-          .disabled(link.trimmingCharacters(in: .whitespaces).isEmpty || adding)
-      }
-      if let notice = model.lastNotice {
-        Text(notice).font(.caption).foregroundStyle(.secondary)
       }
     }
   }
@@ -132,15 +155,20 @@ struct MainView: View {
     VStack(alignment: .leading, spacing: 4) {
       if model.connection == .connected, let queue = model.queue {
         StatusLines(
-          queue: queue, space: model.krispSpace, spaceError: model.krispSpaceError)
+          queue: queue, space: model.krispSpace, spaceError: model.krispSpaceError,
+          probeAskedAt: model.krispProbeAskedAt, probing: model.krispProbing,
+          onProbe: { Task { await model.probeKrispNow() } })
       }
       HStack {
         Button("Настройки…") {
           openWindow(id: SettingsWindow.id)
           NSApp.activate()
         }
+        Button("Все расшифровки") { model.openResultsFolder() }
+          .help("Открыть в Finder папку, где лежат все расшифровки")
         Spacer()
         Button("Выйти") { NSApp.terminate(nil) }
+          .help("Закрыть приложение до следующего входа в систему")
       }
       .buttonStyle(.borderless)
       .font(.caption)
@@ -153,7 +181,10 @@ struct MainView: View {
     let target = link
     adding = true
     Task {
-      if await model.add(target: target, frames: frames, every: every) { link = "" }
+      if await model.add(target: target, options: options) {
+        link = ""
+        options.now = false  // «сразу» — для одной записи, а не навсегда
+      }
       adding = false
     }
   }
@@ -177,81 +208,112 @@ struct ServiceDownView: View {
         Text("media-transcribe install")
           .font(.system(.caption, design: .monospaced))
           .textSelection(.enabled)
-        Button("Скопировать", systemImage: "doc.on.doc") {
+        Button("Скопировать команду", systemImage: "doc.on.doc") {
           NSPasteboard.general.clearContents()
           NSPasteboard.general.setString("media-transcribe install", forType: .string)
         }
         .labelStyle(.iconOnly)
         .buttonStyle(.borderless)
+        .help("Скопировать команду")
       }
     }
   }
 }
 
-/// Строки состояния: Krisp (работает ли, последняя проба, место) и вход в YouTube.
+/// Строки состояния: Krisp (работает ли, когда проверено, место) и вход в YouTube.
 struct StatusLines: View {
   let queue: Queue
   let space: KrispSpace?
   let spaceError: ServiceError?
+  let probeAskedAt: Date?
+  let probing: Bool
+  let onProbe: () -> Void
 
   var body: some View {
     VStack(alignment: .leading, spacing: 2) {
-      HStack(spacing: 4) {
-        Image(systemName: queue.krisp.ok ? "checkmark.circle" : "xmark.circle")
-        Text(queue.krisp.ok ? "Krisp работает" : "Krisp не отвечает как нужно")
-        if let probe = parseISO(queue.krisp.lastProbe) {
-          Text("· проба").foregroundStyle(.secondary)
-          Text(probe, style: .relative).foregroundStyle(.secondary)
-        }
-      }
-      if let error = queue.krisp.error, !queue.krisp.ok {
-        Label(pauseReasonText(error.code), systemImage: "exclamationmark.triangle")
-          .foregroundStyle(.orange)
-      }
+      krispRow
       spaceRow
       HStack(spacing: 4) {
-        Image(systemName: youtubeSymbol)
-        Text(youtubeText)
+        Image(systemName: "person.crop.circle")
+        Text(youtubeStatusText)
       }
+      .help(youtubeStatusHelp)
     }
     .font(.caption)
   }
 
-  private var youtubeSymbol: String {
-    queue.youtube.loggedIn == false
-      ? "person.crop.circle.badge.exclamationmark" : "person.crop.circle"
-  }
-
-  private var youtubeText: String {
-    switch queue.youtube.loggedIn {
-    case true: "YouTube: вход выполнен"
-    case false: "YouTube: нужен вход (профиль Chrome «YouTube»)"
-    default: "YouTube: вход не проверен"
+  @ViewBuilder private var krispRow: some View {
+    TimelineView(.periodic(from: .now, by: 30)) { context in
+      HStack(spacing: 4) {
+        if queue.krisp.notConfigured {
+          Image(systemName: "questionmark.circle")
+          Text(krispStatusLine(queue.krisp, now: context.date))
+            .help(krispNotConfiguredHelp)
+        } else {
+          Image(systemName: queue.krisp.ok ? "checkmark.circle" : "xmark.circle")
+          Text(krispStatusLine(queue.krisp, now: context.date))
+          Spacer(minLength: 4)
+          if probing {
+            ProgressView().controlSize(.mini)
+          } else {
+            Button("Проверить сейчас", action: onProbe)
+              .buttonStyle(.link)
+              .disabled(!krispProbeAllowed(last: probeAskedAt, now: context.date))
+              .help(
+                krispProbeAllowed(last: probeAskedAt, now: context.date)
+                  ? "Проверить связь с Krisp ещё раз"
+                  : "Проверку можно повторять не чаще раза в 5 минут")
+          }
+        }
+      }
+    }
+    if queue.krisp.notConfigured {
+      Text(krispNotConfiguredHelp)
+        .foregroundStyle(.secondary)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+    if let error = queue.krisp.error, !queue.krisp.ok {
+      Label(krispProblemText(code: error.code), systemImage: "exclamationmark.triangle")
+        .foregroundStyle(.orange)
+        .help(errorDetail(code: error.code, message: error.message))
     }
   }
 
   @ViewBuilder private var spaceRow: some View {
     if let space {
       VStack(alignment: .leading, spacing: 3) {
-        Label(
-          "Krisp: " + krispSpaceText(space),
-          systemImage: space.isLow ? "exclamationmark.triangle" : "internaldrive"
-        )
+        TimelineView(.periodic(from: .now, by: 60)) { context in
+          Label(
+            "Место в Krisp: " + krispSpaceLine(space, now: context.date),
+            systemImage: space.isLow ? "exclamationmark.triangle" : "internaldrive")
+        }
         .foregroundStyle(space.isLow ? .orange : .primary)
+        .help(
+          space.isLow
+            ? "Места мало: удалите ненужные записи в Krisp"
+            : "Сколько места занято записями в Krisp")
         if let fraction = space.fraction {
           ProgressView(value: fraction)
             .tint(space.isLow ? .orange : .accentColor)
-            .accessibilityLabel("Занято в Krisp")
-            .accessibilityValue(fraction.formatted(.percent.precision(.fractionLength(0))))
+            .accessibilityLabel("Место в Krisp")
+            .accessibilityValue(
+              fraction.formatted(.percent.precision(.fractionLength(0))) + " занято, "
+                + krispSpaceText(space)
+            )
+            .help(
+              "Занято \(fraction.formatted(.percent.precision(.fractionLength(0)))) места в Krisp")
         }
         if let spaceError {
-          Text("Обновить не удалось: " + krispSpaceErrorText(spaceError))
+          Text("Обновить данные не удалось: " + krispSpaceErrorText(spaceError))
             .foregroundStyle(.secondary)
         }
       }
     } else if let spaceError {
-      Label("Krisp: " + krispSpaceErrorText(spaceError), systemImage: "internaldrive")
-        .foregroundStyle(.secondary)
+      Label(
+        "Место в Krisp: узнать не удалось — " + krispSpaceErrorText(spaceError),
+        systemImage: "internaldrive"
+      )
+      .foregroundStyle(.secondary)
     }
   }
 }

@@ -233,7 +233,8 @@ struct ModelTests {
     defer { model.stop() }
     #expect(await waitUntil { model.connection == .connected })
     #expect(await model.add(target: "https://bad.example", frames: .slides) == false)
-    #expect(model.lastError == "Эта площадка не поддерживается")
+    #expect(model.lastError == humanError(code: "NOT_ALLOWED"))
+    #expect(model.lastErrorDetail == "NOT_ALLOWED: Эта площадка не поддерживается")
   }
 
   @Test func dropMarksDisconnectedThenRecovers() async {
@@ -275,6 +276,49 @@ struct ModelTests {
     )
     #expect(await waitUntil { got.count == 1 })
     #expect(got.first?.code == "SHAPE")
+    #expect(model.alertFeed.items.map(\.code) == ["SHAPE"])  // без задания — ещё и строкой в окне
+    let id = model.alertFeed.items[0].id
+    model.dismissAlert(id: id)
+    #expect(model.alertFeed.items.isEmpty)
+  }
+
+  @Test func alertOfVisibleJobIsNotInFeed() async {
+    let server = FakeServer()
+    server.start()
+    defer { server.stop() }
+    let model = AppModel(client: makeClient(server))
+    model.start()
+    defer { model.stop() }
+    #expect(await waitUntil { model.jobs.count == 1 })
+    server.push(
+      #"{"event":"alert","data":{"level":"warning","code":"UNAVAILABLE","title":"Не получилось","body":"x","job":1}}"#
+    )
+    server.push(
+      #"{"event":"alert","data":{"level":"warning","code":"NO_BRIDGE","title":"Не убрал встречи старого задания из Krisp","body":"x","job":77}}"#
+    )
+    #expect(await waitUntil { model.alertFeed.items.count == 1 })
+    #expect(model.alertFeed.items[0].job == 77)
+  }
+
+  @Test func pauseAlertDisappearsWhenPauseIsLifted() async {
+    let server = FakeServer()
+    server.start()
+    defer { server.stop() }
+    let model = AppModel(client: makeClient(server))
+    model.start()
+    defer { model.stop() }
+    #expect(await waitUntil { model.queue != nil })
+    server.push(
+      #"{"event":"alert","data":{"level":"critical","code":"NO_BRIDGE","title":"Расшифровка на паузе: проба Krisp","body":"x"}}"#
+    )
+    #expect(await waitUntil { model.alertFeed.items.count == 1 })
+    server.push(
+      #"{"event":"queue.updated","data":\#(Fixtures.queue(paused: true, reasons: #"["NO_BRIDGE"]"#))}"#
+    )
+    #expect(await waitUntil { model.queue?.pauseReasons == ["NO_BRIDGE"] })
+    #expect(model.alertFeed.items.count == 1)
+    server.push(#"{"event":"queue.updated","data":\#(Fixtures.queue())}"#)
+    #expect(await waitUntil { model.alertFeed.items.isEmpty })
   }
 
   @Test func doneJobsBatchIntoOneSummary() async {
@@ -334,6 +378,81 @@ struct ModelTests {
     #expect(await waitUntil { server.receivedRequests.contains { $0.op == "resume" } })
     #expect(
       server.receivedRequests.last { $0.op == "resume" }?.args["reason"]?.stringValue == "power")
+  }
+
+  private func energyServer() -> FakeServer {
+    FakeServer { r in
+      func queueEvent(_ reasons: String) -> String {
+        #"{"event":"queue.updated","data":\#(Fixtures.queue(paused: reasons != "[]", reasons: reasons))}"#
+      }
+      switch r.op {
+      case "pause":
+        let reason = r.args["reason"]?.stringValue ?? "user"
+        return [FakeServer.ok(r.id), queueEvent(#"["\#(reason)"]"#)]
+      case "resume": return [FakeServer.ok(r.id), queueEvent("[]")]
+      default: return FakeServer.defaultHandler(r)
+      }
+    }
+  }
+
+  private func pauses(_ server: FakeServer) -> Int {
+    server.receivedRequests.filter { $0.op == "pause" }.count
+  }
+
+  @Test func manualResumeKeepsPowerPauseOff() async {
+    let server = energyServer()
+    server.start()
+    defer { server.stop() }
+    let model = AppModel(client: makeClient(server))
+    model.start()
+    defer { model.stop() }
+    #expect(await waitUntil { model.queue != nil })
+    model.setEnergy(desired: .power)
+    #expect(await waitUntil { pauses(server) == 1 })
+    #expect(await waitUntil { model.queue?.pauseReasons == ["power"] })
+    await model.resumeQueue()
+    #expect(await waitUntil { model.queue?.pauseReasons == [] })
+    try? await Task.sleep(for: .milliseconds(300))
+    #expect(pauses(server) == 1)  // сняли вручную — энергия паузу не возвращает
+    model.setEnergy(desired: .power)  // то же состояние ещё раз
+    try? await Task.sleep(for: .milliseconds(200))
+    #expect(pauses(server) == 1)
+    model.setEnergy(desired: nil)
+    model.setEnergy(desired: .power)  // энергосостояние сменилось и вернулось
+    #expect(await waitUntil { pauses(server) == 2 })
+  }
+
+  @Test func thermalPauseIsAlwaysReapplied() async {
+    let server = energyServer()
+    server.start()
+    defer { server.stop() }
+    let model = AppModel(client: makeClient(server))
+    model.start()
+    defer { model.stop() }
+    #expect(await waitUntil { model.queue != nil })
+    model.setEnergy(desired: .thermal)
+    #expect(await waitUntil { model.queue?.pauseReasons == ["thermal"] })
+    await model.resumeQueue()
+    #expect(await waitUntil { pauses(server) == 2 })
+    #expect(
+      server.receivedRequests.last { $0.op == "pause" }?.args["reason"]?.stringValue == "thermal")
+  }
+
+  @Test func resumeDespiteEnergySendsOnlyThatReason() async {
+    let server = energyServer()
+    server.start()
+    defer { server.stop() }
+    let model = AppModel(client: makeClient(server))
+    model.start()
+    defer { model.stop() }
+    #expect(await waitUntil { model.queue != nil })
+    model.setEnergy(desired: .power)
+    #expect(await waitUntil { model.queue?.pauseReasons == ["power"] })
+    await model.resumeDespiteEnergy()
+    let resume = server.receivedRequests.last { $0.op == "resume" }
+    #expect(resume?.args["reason"]?.stringValue == "power")
+    try? await Task.sleep(for: .milliseconds(300))
+    #expect(pauses(server) == 1)
   }
 
   @Test func energyPauseIsReappliedAfterServiceRestart() async {

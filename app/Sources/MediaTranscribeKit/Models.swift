@@ -30,6 +30,8 @@ public nonisolated struct Job: Codable, Sendable, Equatable, Identifiable {
   public var key: String
   public var title: String
   public var url: String?
+  /// Ссылка или полный путь к файлу, как задание было добавлено.
+  public var source: String?
   public var state: String
   public var stepProgress: Double?
   public var stepLabel: String
@@ -41,14 +43,14 @@ public nonisolated struct Job: Codable, Sendable, Equatable, Identifiable {
   public var outDir: String?
 
   enum CodingKeys: String, CodingKey {
-    case id, key, title, url, state, frames, attempt, error, created, updated
+    case id, key, title, url, source, state, frames, attempt, error, created, updated
     case stepProgress = "step_progress"
     case stepLabel = "step_label"
     case outDir = "out_dir"
   }
 
   public init(
-    id: Int, key: String = "", title: String = "", url: String? = nil,
+    id: Int, key: String = "", title: String = "", url: String? = nil, source: String? = nil,
     state: String = JobState.queued, stepProgress: Double? = nil, stepLabel: String = "",
     frames: String = "slides", attempt: Int = 0, error: JobError? = nil,
     created: String = "", updated: String = "", outDir: String? = nil
@@ -57,6 +59,7 @@ public nonisolated struct Job: Codable, Sendable, Equatable, Identifiable {
     self.key = key
     self.title = title
     self.url = url
+    self.source = source
     self.state = state
     self.stepProgress = stepProgress
     self.stepLabel = stepLabel
@@ -87,29 +90,43 @@ public nonisolated struct KrispStatus: Codable, Sendable, Equatable {
   public var lastProbe: String?
   /// Почему проба не прошла (есть при `ok == false`).
   public var error: ServiceError?
+  /// Проба не запускалась: не задана тестовая встреча или нет связи с мостом (причина — служебная строка).
+  public var skipped: String?
 
   enum CodingKeys: String, CodingKey {
-    case ok, error
+    case ok, error, skipped
     case lastProbe = "last_probe"
   }
 
-  public init(ok: Bool, lastProbe: String? = nil, error: ServiceError? = nil) {
+  public init(
+    ok: Bool, lastProbe: String? = nil, error: ServiceError? = nil, skipped: String? = nil
+  ) {
     self.ok = ok
     self.lastProbe = lastProbe
     self.error = error
+    self.skipped = skipped
   }
+
+  /// Проверку Krisp ещё не настроили.
+  public var notConfigured: Bool { skipped != nil }
 }
 
 public nonisolated struct YouTubeStatus: Codable, Sendable, Equatable {
   /// `nil` — ещё не проверяли.
   public var loggedIn: Bool?
+  /// Папка профиля Chrome, который проверяли, и когда (ISO 8601).
+  public var profile: String?
+  public var checked: String?
 
   enum CodingKeys: String, CodingKey {
+    case profile, checked
     case loggedIn = "logged_in"
   }
 
-  public init(loggedIn: Bool? = nil) {
+  public init(loggedIn: Bool? = nil, profile: String? = nil, checked: String? = nil) {
     self.loggedIn = loggedIn
+    self.profile = profile
+    self.checked = checked
   }
 }
 
@@ -120,16 +137,21 @@ public nonisolated struct Queue: Codable, Sendable, Equatable {
   public var queued: Int
   public var krisp: KrispStatus
   public var youtube: YouTubeStatus
+  /// Папка с результатами; у старой службы нет.
+  public var outDir: String?
 
   enum CodingKeys: String, CodingKey {
     case paused, running, queued, krisp, youtube
     case pauseReasons = "pause_reasons"
+    case outDir = "out_dir"
   }
 
   public init(
     paused: Bool = false, pauseReasons: [String] = [], running: Int = 0, queued: Int = 0,
-    krisp: KrispStatus = KrispStatus(ok: true), youtube: YouTubeStatus = YouTubeStatus()
+    krisp: KrispStatus = KrispStatus(ok: true), youtube: YouTubeStatus = YouTubeStatus(),
+    outDir: String? = nil
   ) {
+    self.outDir = outDir
     self.paused = paused
     self.pauseReasons = pauseReasons
     self.running = running
@@ -184,17 +206,20 @@ public nonisolated struct KrispSpace: Codable, Sendable, Equatable {
   public var usedBytes: Int64
   public var limitBytes: Int64?
   public var meetings: Int
+  /// Когда служба в последний раз спрашивала Krisp (ISO 8601): место берётся из её кэша.
+  public var checked: String?
 
   enum CodingKeys: String, CodingKey {
-    case meetings
+    case meetings, checked
     case usedBytes = "used_bytes"
     case limitBytes = "limit_bytes"
   }
 
-  public init(usedBytes: Int64, limitBytes: Int64? = nil, meetings: Int) {
+  public init(usedBytes: Int64, limitBytes: Int64? = nil, meetings: Int, checked: String? = nil) {
     self.usedBytes = usedBytes
     self.limitBytes = limitBytes
     self.meetings = meetings
+    self.checked = checked
   }
 
   /// Свободно меньше 15 % лимита (`docs/architecture.md`, «Krisp»).
@@ -207,17 +232,6 @@ public nonisolated struct KrispSpace: Codable, Sendable, Equatable {
   public var fraction: Double? {
     guard let limit = limitBytes, limit > 0 else { return nil }
     return min(1, max(0, Double(usedBytes) / Double(limit)))
-  }
-}
-
-/// Результат `youtube_login`.
-public nonisolated struct YouTubeLogin: Codable, Sendable, Equatable {
-  public var loggedIn: Bool
-  public var profile: String
-
-  enum CodingKeys: String, CodingKey {
-    case profile
-    case loggedIn = "logged_in"
   }
 }
 

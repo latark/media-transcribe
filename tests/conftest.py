@@ -16,3 +16,9 @@ def home(monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     monkeypatch.setenv("MT_OUT", str(root / "out"))
     yield root
     shutil.rmtree(root, ignore_errors=True)
+
+
+@pytest.fixture(autouse=True)
+def no_real_chrome(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Тесты не читают настоящую папку Chrome (macOS спрашивает доступ у владельца): корень — пустая папка."""
+    monkeypatch.setenv("MT_CHROME_ROOT", str(tmp_path / "no-chrome"))

@@ -23,6 +23,7 @@ import hashlib
 import json
 import os
 import random
+import re
 import shutil
 import threading
 import time
@@ -89,6 +90,17 @@ _IDLE_WAKE = 300.0
 KRISP_PROBE_EVERY = 24 * 3600.0
 KRISP_PROBE_SETTING = "krisp_probe_meeting"
 KRISP_LIMIT_SETTING = "krisp_limit_bytes"
+# Место в Krisp — кэш в `queue.krisp_space`: мост открывает в Chrome окно и отвечает около 10 с, поэтому в Krisp
+# ходим не чаще раза в полчаса (и вне очереди — после пробы, корзины и выгрузки).
+KRISP_SPACE_KEY = "krisp_space"
+KRISP_SPACE_EVERY = 30 * 60.0
+# Профиль Chrome для yt-dlp; пусто — профиль «YouTube». Службе папка Chrome закрыта: вход не проверяется.
+YOUTUBE_PROFILE_SETTING = "youtube_chrome_profile"
+YOUTUBE_LOGIN_TEXT = "проверка входа будет через расширение моста"
+EXTRA_HOSTS_SETTING = "extra_hosts"
+# Какие настройки приложение и CLI читают и меняют операциями `settings_get` и `settings_set`.
+CLIENT_SETTINGS = frozenset({YOUTUBE_PROFILE_SETTING, EXTRA_HOSTS_SETTING, KRISP_LIMIT_SETTING})
+_HOST = re.compile(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+")
 # Встречи заданий dead и cancelled остаются в Krisp на разбор столько, потом самоуборка (docs/architecture.md).
 DEAD_TRASH_AFTER = 7 * 86400.0
 # Не вышло убрать встречи задания в самоуборке — это задание не трогаем столько секунд, чтобы оно не держало очередь.
@@ -96,7 +108,7 @@ _TRASH_RETRY = 3600.0
 # Что остаётся в папке отменённого задания, если встречи не ушли в корзину: по `krisp.json` их подберёт самоуборка.
 _KEEP_FOR_TRASH = frozenset({"krisp.json", "audio.json"})
 # Удачная проба снимает паузу только по кодам, которые проба и проверяет (мост, вход, форма ответа).
-PROBE_CLEARS = frozenset({E.SHAPE, E.NOT_LOGGED_IN, E.NO_BRIDGE})
+PROBE_CLEARS = frozenset({E.SHAPE, E.NOT_LOGGED_IN, E.NO_BRIDGE, *retry.BRIDGE_PROFILE_CODES})
 
 type Listener = Callable[[str, JSON], None]
 
@@ -136,6 +148,35 @@ class _Outcome:
     lang: str | None = None
 
 
+def _hosts_value(value: object) -> list[str]:
+    """Домены владельца для `extra_hosts`: список строк вида `example.org` (без схемы, пути и пробелов)."""
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise MTError(E.BAD_REQUEST, 'extra_hosts — список доменов, например ["example.org"]')
+    out: list[str] = []
+    for item in cast(list[object], value):
+        if not isinstance(item, str):
+            raise MTError(E.BAD_REQUEST, "extra_hosts — список строк")
+        host = item.strip().lower().strip(".")
+        if not host:
+            continue
+        if not _HOST.fullmatch(host):
+            raise MTError(E.BAD_REQUEST, f"«{item}» — не домен. Нужно имя сайта без http:// и без пути: example.org")
+        if host not in out:
+            out.append(host)
+    return out
+
+
+def _limit_value(value: object) -> int | None:
+    """Предел места Krisp в байтах: целое больше нуля; `null` — вернуть умолчание (тариф Core)."""
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise MTError(E.BAD_REQUEST, "krisp_limit_bytes — целое число байт больше нуля или null")
+    return value
+
+
 class Service:
     def __init__(  # noqa: PLR0913 — зависимости службы, все именованные после *
         self,
@@ -161,6 +202,10 @@ class Service:
         self._trash_retry_at: dict[int, float] = {}
         self._listeners: list[Listener] = []
         self._wake: asyncio.Event | None = None
+        self._space_attempt = 0.0  # когда в последний раз ходили в Krisp за местом (удачно или нет)
+        self._space_lock: asyncio.Lock | None = None
+        self._space_task: asyncio.Task[None] | None = None
+        self._space_redo = False
 
     # --- события ---
 
@@ -194,6 +239,7 @@ class Service:
             "key": job.key,
             "title": job.title,
             "url": job.url,
+            "source": job.source,
             "state": str(job.state),
             "step": str(job.step),
             "step_progress": run.fraction if run else None,
@@ -221,6 +267,7 @@ class Service:
             "queued": sum(1 for j in active if j.id not in self._running),
             "krisp": krisp if isinstance(krisp, dict) else {"ok": True, "last_probe": None},
             "youtube": youtube if isinstance(youtube, dict) else {"logged_in": None},
+            "out_dir": str(self.paths.out_root),
         }
 
     def status(self) -> JSON:
@@ -234,14 +281,15 @@ class Service:
         if not target:
             raise MTError(E.BAD_REQUEST, "пустая ссылка")
         if jobkey.is_url(target):
-            extra = self.store.setting("extra_hosts")
-            hosts = [str(h) for h in cast(list[object], extra)] if isinstance(extra, list) else []
-            link = jobkey.parse(target, hosts)
+            link = jobkey.parse(target, self._extra_hosts())
             new = NewJob(key=link.key, source=link.url, url=link.url, title=opts.title or link.url, options=opts)
         else:
-            path = Path(target)
+            try:
+                path = Path(target).expanduser()  # «~/Movies/лекция.mp4» — домашняя папка пользователя службы
+            except RuntimeError as exc:  # «~имя» без такого пользователя
+                raise MTError(E.BAD_REQUEST, f"не получилось раскрыть путь {target}: нет такой домашней папки") from exc
             if not path.is_absolute():
-                raise MTError(E.BAD_REQUEST, "путь к файлу должен быть полным")
+                raise MTError(E.BAD_REQUEST, f"{target} — не ссылка и не полный путь к файлу. Начните путь с / или ~")
             if not path.is_file():
                 raise MTError(E.NOT_FOUND, f"нет файла {path}")
             sha = await asyncio.to_thread(_sha256, path)
@@ -307,6 +355,7 @@ class Service:
 
     async def _after_cancel(self, job_id: int, delete_files: bool) -> None:
         err = await asyncio.to_thread(self._trash_meetings, job_id)
+        self._space_changed()
         if err is not None:
             self._alert("warning", err.code, "Встречи отменённого задания остались в Krisp",
                         f"{err.message}. Уберу их сам через {int(DEAD_TRASH_AFTER // 86400)} дн.", job_id)  # fmt: skip
@@ -360,6 +409,7 @@ class Service:
             if not _untrashed(d):
                 continue
             err = await asyncio.to_thread(self._trash_meetings, job.id)
+            self._space_changed()
             if err is None:
                 self._trash_retry_at.pop(job.id, None)
                 if job.state is S.CANCELLED and set(os.listdir(d)) <= _KEEP_FOR_TRASH:
@@ -426,12 +476,68 @@ class Service:
 
     # --- Krisp вне заданий ---
 
-    async def krisp_space(self) -> JSON:
-        """Операция `krisp_space`: занятое место в хранилище Krisp (сумма размеров встреч)."""
+    def _space_cache(self) -> JSON | None:
+        raw = self.store.queue_get(KRISP_SPACE_KEY)
+        if not isinstance(raw, dict) or not isinstance(cast(JSON, raw).get("used_bytes"), int):
+            return None
+        out = dict(cast(JSON, raw))
+        out.pop("limit_bytes", None)
+        out["limit_bytes"] = self._krisp_limit()  # предел могли поменять после замера
+        return out
+
+    def _space_store(self, space: JSON) -> JSON:
+        cached: JSON = {**space, "checked": self._iso()}
+        self.store.queue_set(KRISP_SPACE_KEY, cached)
+        return cached
+
+    async def krisp_space(self, fresh: bool = False) -> JSON:
+        """Операция `krisp_space`: занятое место в Krisp — из кэша (`checked` — когда замерено). Идёт в Krisp
+        сама, только если кэша нет или просят `fresh`: мост открывает окно в Chrome и отвечает около 10 с."""
+        if self.ports.krisp is None:
+            raise MTError(E.UNSUPPORTED, "место в Krisp: адаптер не подключён")
+        cache = None if fresh else self._space_cache()
+        if cache is not None:
+            return cache
+        return await self._space_refresh()
+
+    async def _space_refresh(self) -> JSON:
+        """Замер места в Krisp (в потоке) и запись кэша; ошибку отдаём вызывающему, старый кэш не трогаем."""
         ops = self.ports.krisp
         if ops is None:
             raise MTError(E.UNSUPPORTED, "место в Krisp: адаптер не подключён")
-        return await asyncio.to_thread(ops.space, self._krisp_limit())
+        if self._space_lock is None:
+            self._space_lock = asyncio.Lock()
+        async with self._space_lock:
+            self._space_attempt = self._clock()
+            limit = self._krisp_limit()
+            space = await asyncio.to_thread(ops.space, limit)
+            cached = self._space_store(space)
+        self._emit("queue.updated", self.queue_view())
+        return self._space_cache() or cached
+
+    def _space_due(self) -> float:
+        """Сколько секунд до планового замера (0 — пора): кэш старше получаса или его нет."""
+        cache = self.store.queue_get(KRISP_SPACE_KEY)
+        raw = cast(JSON, cache).get("checked") if isinstance(cache, dict) else None
+        last = max(self._space_attempt, _ts(raw) if isinstance(raw, str) else 0.0)
+        return max(0.0, last + KRISP_SPACE_EVERY - self._clock())
+
+    def _space_changed(self) -> None:
+        """В Krisp что-то загрузили или убрали: замер вне очереди, в фоне, без наложения друг на друга."""
+        if self.ports.krisp is None:
+            return
+        if self._space_task is not None and not self._space_task.done():
+            self._space_redo = True
+            return
+        self._space_task = asyncio.get_running_loop().create_task(self._space_background())
+
+    async def _space_background(self) -> None:
+        while True:
+            self._space_redo = False
+            with contextlib.suppress(Exception):  # не вышло — остаётся прежний кэш, следующий замер по расписанию
+                await self._space_refresh()
+            if not self._space_redo:
+                return
 
     async def krisp_probe(self) -> JSON:
         """Ежедневная проба: `krisp.tree` тестовой встречи (настройка `krisp_probe_meeting`). Системная ошибка
@@ -466,7 +572,7 @@ class Service:
             self.store.queue_set("krisp", state)
             if err.code in retry.SYSTEM_CODES:
                 self._set_pause(add={err.code})
-                self._alert("critical", err.code, "Очередь на паузе: проба Krisp", err.message)
+                self._alert("critical", err.code, "Расшифровка на паузе: проба Krisp", err.message)
             else:
                 self._alert("warning", err.code, "Проба Krisp не прошла", err.message)
                 self._emit("queue.updated", self.queue_view())
@@ -476,11 +582,54 @@ class Service:
             state["space_error"] = {"code": space.code, "message": space.message}
         elif space is not None:
             state["space"] = space
+            self._space_store(space)
+            self._space_attempt = self._clock()
             if krisp_space.low_free(space):
                 self._alert("warning", E.KRISP_NO_SPACE, "В Krisp мало места", _space_text(space))
         self.store.queue_set("krisp", state)
         self._set_pause(remove=set(PROBE_CLEARS) & self._pause_reasons())
         return state
+
+    # --- вход в YouTube ---
+
+    def chrome_profiles(self) -> JSON:
+        """Операция `chrome_profiles`: служба папку Chrome не читает (macOS блокирует), операция не поддержана."""
+        raise MTError(E.UNSUPPORTED, YOUTUBE_LOGIN_TEXT)
+
+    async def youtube_login(self) -> JSON:
+        """Операция `youtube_login`: вход будет проверять расширение моста; службе папка Chrome закрыта."""
+        raise MTError(E.UNSUPPORTED, YOUTUBE_LOGIN_TEXT)
+
+    def settings_get(self) -> JSON:
+        """Операция `settings_get`: настройки из белого списка. `krisp_limit_bytes` — действующий предел
+        (по умолчанию тариф Core), `extra_hosts` — список доменов, `youtube_chrome_profile` — строка или null."""
+        profile = self.store.setting(YOUTUBE_PROFILE_SETTING)
+        return {
+            YOUTUBE_PROFILE_SETTING: profile if isinstance(profile, str) else None,
+            EXTRA_HOSTS_SETTING: self._extra_hosts(),
+            KRISP_LIMIT_SETTING: self._krisp_limit(),
+            "krisp_limit_default_bytes": krisp_space.CORE_LIMIT_BYTES,
+        }
+
+    async def settings_set(self, key: str, value: object) -> JSON:
+        """Операция `settings_set`: настройка из белого списка, значение проверяется по типу ключа (`null` — вернуть
+        умолчание). Смена профиля YouTube вход не перепроверяет; смена предела места сразу уходит в `queue.updated`."""
+        if key not in CLIENT_SETTINGS:
+            raise MTError(E.BAD_REQUEST, f"настройка {key} не меняется через settings_set")
+        if key == EXTRA_HOSTS_SETTING:
+            self.store.set_setting(key, _hosts_value(value) or None)
+        elif key == KRISP_LIMIT_SETTING:
+            self.store.set_setting(key, _limit_value(value))
+            self._emit("queue.updated", self.queue_view())
+        else:
+            if value is not None and not isinstance(value, str):
+                raise MTError(E.BAD_REQUEST, "значение настройки — строка или null")
+            self.store.set_setting(key, (value.strip() or None) if isinstance(value, str) else None)
+        return {}
+
+    def _extra_hosts(self) -> list[str]:
+        raw = self.store.setting(EXTRA_HOSTS_SETTING)
+        return [str(h) for h in cast(list[object], raw)] if isinstance(raw, list) else []
 
     async def krisp_probe_now(self, meeting: str | None) -> JSON:
         """Операция `krisp_probe`: задать тестовую встречу (`meeting`, 32 hex; пустая строка — убрать) и сразу
@@ -515,6 +664,9 @@ class Service:
             if self.ports.krisp is None:
                 await asyncio.sleep(_IDLE_WAKE)
                 continue
+            if self._space_due() <= 0:
+                with contextlib.suppress(Exception):  # мост недоступен — кэш остаётся, следующая попытка через полчаса
+                    await self._space_refresh()
             wait = self._probe_due()
             if wait > 0:
                 await asyncio.sleep(min(wait, _IDLE_WAKE))
@@ -650,6 +802,8 @@ class Service:
             self._succeed(job, step, started, outcome)
         finally:
             self._running.pop(job.id, None)
+            if step in (S.UPLOADING, S.CLEANING):
+                self._space_changed()  # встречу загрузили или убрали в корзину — место в Krisp изменилось
             if job.id in self._trash_after:
                 self._trash_after.discard(job.id)
                 delete = job.id in self._delete_after
@@ -682,7 +836,7 @@ class Service:
             # Шаг не засчитан: после снятия паузы задание продолжит этот же шаг.
             if self.store.update(job.id, step, self._iso(), **common):
                 self._set_pause(add={err.code})
-                self._alert("critical", err.code, "Очередь на паузе", err.message, job.id)
+                self._alert("critical", err.code, "Расшифровка на паузе", err.message, job.id)
             return
         if kind is retry.Kind.PERMANENT or retry.exhausted(attempt, self._policy.max_attempts):
             if self.store.update(job.id, step, self._iso(), **common, attempt=attempt, state=S.DEAD):

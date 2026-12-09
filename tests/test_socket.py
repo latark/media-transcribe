@@ -181,7 +181,12 @@ def test_krisp_space(short_root: Path) -> None:
             await c.request("hello", {"v": 1})
             res = await c.request("krisp_space")
             assert res["ok"]
-            assert res["result"] == {"used_bytes": 123, "meetings": 1, "limit_bytes": 10 * 1000**3}
+            result = res["result"]
+            assert isinstance(result.pop("checked"), str)
+            assert result == {"used_bytes": 123, "meetings": 1, "limit_bytes": 10 * 1000**3}
+            assert (await c.request("krisp_space", {"fresh": True}))["ok"]
+            bad = await c.request("krisp_space", {"fresh": "да"})
+            assert bad["error"]["code"] == "BAD_REQUEST"
 
     asyncio.run(go())
 

@@ -4,6 +4,7 @@ import SwiftUI
 
 @main
 struct MediaTranscribeBarApp: App {
+  @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
   private let env = AppEnvironment()
   @AppStorage(SettingsKey.showIcon) private var showIcon = true
 
@@ -12,7 +13,7 @@ struct MediaTranscribeBarApp: App {
       MainView(model: env.model)
     } label: {
       let state = env.model.iconState
-      Image(systemName: state.symbolName)
+      Image(nsImage: MenuBarGlyph.image(for: state.badge))
         .accessibilityLabel(state.accessibilityLabel)
     }
     .menuBarExtraStyle(.window)
@@ -20,12 +21,18 @@ struct MediaTranscribeBarApp: App {
     // Своё окно, а не сцена Settings: на Tahoe SettingsLink из приложения-аксессуара не открывается.
     // Если иконка скрыта, при запуске показываем настройки — иначе до них не добраться.
     Window("Настройки Media Transcribe", id: SettingsWindow.id) {
-      SettingsView(notifications: env.notifications)
+      SettingsView(notifications: env.notifications, model: env.model)
     }
     .windowResizability(.contentSize)
     .defaultLaunchBehavior(
       UserDefaults.standard.object(forKey: SettingsKey.showIcon) as? Bool ?? true
         ? .suppressed : .presented)
+
+    Window("Имена спикеров", id: SpeakersWindow.id) {
+      SpeakersView(model: env.model)
+    }
+    .windowResizability(.contentSize)
+    .defaultLaunchBehavior(.suppressed)
   }
 }
 

@@ -20,9 +20,12 @@
 | `retry` | `{"job": id}` | `{}` |
 | `open` | `{"job": id, "what": "transcript\|folder"}` | `{"path": "..."}` (открывает клиент) |
 | `speakers` | `{"job": id, "names"?: {"1": "Имя"}}` — ключ как в подписи `transcript.md` («2:1» у кусков); пустое имя — подпись по умолчанию; без `names` — только список | `{"speakers": {ключ: подпись}}` |
-| `krisp_space` | `{}` | `{"used_bytes": int, "meetings": int, "limit_bytes"?: int}` (п. 12) |
+| `krisp_space` | `{"fresh"?: bool}` | `{"used_bytes": int, "meetings": int, "limit_bytes"?: int, "checked": iso}` (п. 12). Из кэша службы: в Krisp она ходит не чаще раза в 30 мин и после пробы, корзины, выгрузки; `fresh: true` — замер сейчас (мост отвечает до ~10 с, клиенту — до 60 с). Кэша ещё нет — замер сам |
 | `krisp_probe` | `{"meeting"?: "<32 hex>"}` | `queue.krisp` после пробы (п. 13) |
-| `youtube_login` | `{}` | `{"logged_in": bool, "profile": "YouTube"}` |
+| `youtube_login` | `{}` | `UNSUPPORTED`: «проверка входа будет через расширение моста». Службе папка Chrome закрыта (macOS блокирует чтение под launchd); `queue.youtube` всегда `{"logged_in": null}` |
+| `chrome_profiles` | `{}` | `UNSUPPORTED`, как `youtube_login` |
+| `settings_get` | `{}` | `{"youtube_chrome_profile": str\|null, "extra_hosts": [str], "krisp_limit_bytes": int (действующий), "krisp_limit_default_bytes": int}` |
+| `settings_set` | `{"key", "value"}` — ключи белого списка: `youtube_chrome_profile` (папка профиля; пусто — профиль «YouTube»; вход не перепроверяется), `extra_hosts` (список доменов вида `example.org`: нижний регистр, повторы и пустое убираются; не домен — `BAD_REQUEST`; `null` или `[]` — убрать), `krisp_limit_bytes` (целое больше нуля; `null` — умолчание, тариф Core 10 ГБ; смена уходит в `queue.updated`) | `{}` |
 | `subscribe` | `{}` | `{}` — дальше идут события |
 
 ## События (после `subscribe`)
@@ -37,12 +40,12 @@
 ## Типы
 
 ```
-Job   = {"id": int, "key": "youtube:abc", "title": str, "url": str|null, "state": str, "step_progress": 0..1|null,
+Job   = {"id": int, "key": "youtube:abc", "title": str, "url": str|null, "source": str (ссылка или полный путь к файлу), "state": str, "step_progress": 0..1|null,
          "step_label": str, "frames": str, "attempt": int, "error": {"code","message"}|null,
          "created": ISO, "updated": ISO, "out_dir": str|null, "step": str, "now": bool, "lang": str|null, "keep_media": bool}
 Queue = {"paused": bool, "pause_reasons": [str], "running": int, "queued": int,
          "krisp": {"ok": bool, "last_probe": ISO|null, "meeting"?: "<32 hex>", "error"?: {"code","message"}, "space"?: {…},
-                   "space_error"?: {"code","message"}, "skipped"?: str}, "youtube": {"logged_in": bool|null}}
+                   "space_error"?: {"code","message"}, "skipped"?: str}, "youtube": {"logged_in": bool|null, "profile"?: str, "checked"?: iso}, "out_dir": str}
 ```
 
 `lang` в `add` — язык речи для Krisp: двухбуквенный код ISO 639-1 (`en`, `en-US` обрежется до `en`) или `auto`;
@@ -77,10 +80,10 @@ sha256 файла). `url` — нормализованная ссылка, у ф
 
 `VERSION`, `BAD_REQUEST`, `NOT_FOUND`, `DUPLICATE`, `NOT_ALLOWED` (площадка не в белом списке), `UNSUPPORTED`
 (операция протокола, которую эта версия службы ещё не умеет), `SHAPE`, `NOT_LOGGED_IN`, `KRISP_NO_SPACE`,
-`DISK_FULL`, `NO_BRIDGE`, `NETWORK` (сеть, 429, 5xx — повтор), `UNAVAILABLE` (запись недоступна — без повтора),
+`DISK_FULL`, `NO_BRIDGE`, `AMBIGUOUS_PROFILE`, `PROFILE_NOT_RUNNING`, `WRONG_PROFILE` (мост стоит в нескольких профилях Chrome, нужный профиль не запущен, открыт не тот — как `NO_BRIDGE`), `NETWORK` (сеть, 429, 5xx — повтор), `UNAVAILABLE` (запись недоступна — без повтора),
 `QUALITY` (не прошла проверку качества), `INTERNAL`.
 
-Классы (`core/retry.py`): системные (`SHAPE`, `NOT_LOGGED_IN`, `KRISP_NO_SPACE`, `DISK_FULL`, `NO_BRIDGE`) ставят
+Классы (`core/retry.py`): системные (`SHAPE`, `NOT_LOGGED_IN`, `KRISP_NO_SPACE`, `DISK_FULL`, `NO_BRIDGE`, `AMBIGUOUS_PROFILE`, `PROFILE_NOT_RUNNING`, `WRONG_PROFILE`) ставят
 всю очередь на паузу — код попадает в `pause_reasons`; постоянные (`UNAVAILABLE`, `QUALITY`, `BAD_REQUEST`,
 `NOT_ALLOWED`, `NOT_FOUND`) — задание сразу `dead`; остальные — повтор с потолком 5 попыток. `step` в `Job` — шаг,
 к которому задание вернётся из `paused`/`failed`/`dead`.
@@ -98,7 +101,7 @@ sha256 файла). `url` — нормализованная ссылка, у ф
    перекрывает. После переподключения подписку и снимок запрашивают заново.
 4. **`status`**: `jobs` — не больше 50 последних заданий; порядок не важен, клиент сортирует по `id`.
 5. **Причины паузы.** `pause_reasons` — множество строк: `user`, `power`, `thermal` или код системной ошибки
-   (`NOT_LOGGED_IN`, `SHAPE`, `KRISP_NO_SPACE`, `DISK_FULL`, `NO_BRIDGE`). Очередь `paused`, пока множество не
+   (`NOT_LOGGED_IN`, `SHAPE`, `KRISP_NO_SPACE`, `DISK_FULL`, `NO_BRIDGE`, `AMBIGUOUS_PROFILE`, `PROFILE_NOT_RUNNING`, `WRONG_PROFILE`). Очередь `paused`, пока множество не
    пусто. `pause` без `reason` — то же, что `reason:"user"`. `resume` с `reason` снимает только эту причину;
    `resume` без `reason` снимает все причины (ручное решение владельца; служба вправе поставить системную
    причину заново). Повторный `pause` с той же причиной и `resume` без неё — не ошибки.
@@ -120,8 +123,8 @@ sha256 файла). `url` — нормализованная ссылка, у ф
     ответа, очередь этот запрос на паузу не ставит).
 13. **Проба Krisp** раз в сутки (тестовая встреча — настройка `krisp_probe_meeting`). Итог — в `queue.krisp`:
     `ok`, `last_probe`, `meeting` (тестовая встреча пробы), при сбое `error`, при удаче `space`. Системная ошибка пробы (`SHAPE`, `NOT_LOGGED_IN`,
-    `NO_BRIDGE`) ставит очередь на паузу с этим кодом в `pause_reasons` и шлёт `alert critical`; удачная проба
-    снимает только эти три причины. Без настройки проба не идёт: `krisp.skipped`, `last_probe: null`. Операция
+    `NO_BRIDGE`, `AMBIGUOUS_PROFILE`, `PROFILE_NOT_RUNNING`, `WRONG_PROFILE`) ставит очередь на паузу с этим кодом в `pause_reasons` и шлёт `alert critical`; удачная проба
+    снимает только эти причины. Без настройки проба не идёт: `krisp.skipped`, `last_probe: null` (приложение пишет «Krisp: проверка не настроена»). Операция
     `krisp_probe` проводит пробу сразу; с `meeting` сначала запоминает тестовую встречу (пустая строка — убрать
     настройку), не id из 32 hex — `BAD_REQUEST`. Ответ — новое `queue.krisp`, следом событие `queue.updated`.
 

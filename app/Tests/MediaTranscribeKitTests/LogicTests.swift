@@ -30,7 +30,10 @@ struct IconTests {
   }
 
   @Test func systemPauseNeedsHelp() {
-    for code in ["NOT_LOGGED_IN", "SHAPE", "KRISP_NO_SPACE", "DISK_FULL", "NO_BRIDGE"] {
+    for code in [
+      "NOT_LOGGED_IN", "SHAPE", "KRISP_NO_SPACE", "DISK_FULL", "NO_BRIDGE",
+      "AMBIGUOUS_PROFILE", "PROFILE_NOT_RUNNING", "WRONG_PROFILE",
+    ] {
       let q = Queue(paused: true, pauseReasons: [code])
       #expect(iconState(connected: true, queue: q, jobs: []) == .needsHelp, "\(code)")
     }
@@ -42,9 +45,20 @@ struct IconTests {
     #expect(iconState(connected: true, queue: q, jobs: []) == .needsHelp)
   }
 
-  @Test func symbolsAreDistinctAndTemplateOnly() {
-    let names = IconState.allCases.map(\.symbolName)
-    #expect(Set(names).count == names.count)
+  @Test func badgesAreDistinctAndIdleIsBare() {
+    let badges = IconState.allCases.map(\.badge)
+    #expect(badges.count == 4)
+    for (i, a) in badges.enumerated() {
+      for b in badges[(i + 1)...] { #expect(a != b) }
+    }
+    #expect(IconState.idle.badge == .none)
+    #expect(IconState.needsHelp.badge == .alert)
+    #expect(IconState.paused.badge == .pause)
+  }
+
+  @Test func accessibilityLabelsAreDistinct() {
+    let labels = IconState.allCases.map(\.accessibilityLabel)
+    #expect(Set(labels).count == labels.count)
   }
 }
 
@@ -67,6 +81,49 @@ struct EnergyTests {
     #expect(energyActions(applied: .thermal, desired: nil) == [.resume(.thermal)])
     #expect(
       energyActions(applied: .power, desired: .thermal) == [.resume(.power), .pause(.thermal)])
+  }
+}
+
+@Suite("Энергия: ручное «Продолжить»")
+struct EnergyPolicyTests {
+  /// Что должна держать служба после каждого события.
+  private func run(_ events: [(String, PauseReason?)]) -> [PauseReason?] {
+    var policy = EnergyPolicy()
+    var out: [PauseReason?] = []
+    for (kind, reason) in events {
+      if kind == "state" { policy.setDesired(reason) } else { policy.manualResume() }
+      out.append(policy.effective)
+    }
+    return out
+  }
+
+  @Test func powerPauseStaysOffAfterManualResume() {
+    let seq = run([("state", .power), ("resume", nil), ("state", .power), ("state", .power)])
+    #expect(seq == [.power, nil, nil, nil])
+  }
+
+  @Test func powerPauseReturnsAfterStateChanged() {
+    let seq = run([
+      ("state", .power), ("resume", nil), ("state", nil), ("state", .power),
+    ])
+    #expect(seq == [.power, nil, nil, .power])
+  }
+
+  @Test func thermalAlwaysPauses() {
+    let seq = run([("state", .thermal), ("resume", nil), ("state", .thermal)])
+    #expect(seq == [.thermal, .thermal, .thermal])
+  }
+
+  @Test func thermalAfterOverrideDropsOverrideAndPowerComesBack() {
+    let seq = run([
+      ("state", .power), ("resume", nil), ("state", .thermal), ("state", .power),
+    ])
+    #expect(seq == [.power, nil, .thermal, .power])
+  }
+
+  @Test func resumeWithoutEnergyReasonChangesNothing() {
+    let seq = run([("state", nil), ("resume", nil), ("state", .power)])
+    #expect(seq == [nil, nil, .power])
   }
 }
 
@@ -132,21 +189,6 @@ struct MiscTests {
     #expect(!Job(id: 1, state: "queued").needsSpinner)
   }
 
-  @Test func subtitle() {
-    #expect(
-      jobSubtitle(Job(id: 1, state: "transcribing", stepLabel: "Krisp расшифровывает"))
-        == "Krisp расшифровывает")
-    #expect(jobSubtitle(Job(id: 1, state: "queued")) == "В очереди")
-    let dead = Job(id: 1, state: "dead", error: JobError(code: "X", message: "не вышло"))
-    #expect(jobSubtitle(dead) == "не вышло")
-  }
-
-  @Test func pauseReasons() {
-    #expect(pauseReasonText("user").contains("пауз"))
-    #expect(pauseReasonText("NOT_LOGGED_IN").contains("YouTube"))
-    #expect(pauseReasonText("ZZZ") == "Пауза: ZZZ")
-  }
-
   @Test func alertNotificationLevels() {
     func level(_ l: AlertLevel) -> NotificationLevel {
       notificationContent(for: Alert(level: l, code: "C", title: "t", body: "b")).level
@@ -156,7 +198,8 @@ struct MiscTests {
     #expect(level(.critical) == .active)
     let n = notificationContent(
       for: Alert(level: .critical, code: "SHAPE", title: "T", body: "B", job: 3))
-    #expect(n.title == "T" && n.body == "B" && n.identifier == "alert.SHAPE.3")
+    #expect(n.title == "T" && n.identifier == "alert.SHAPE.3")
+    #expect(n.body == humanError(code: "SHAPE"))
   }
 
   @Test func doneSummaryIsOnePerBatch() {

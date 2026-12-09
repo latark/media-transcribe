@@ -25,11 +25,16 @@ from .adapters.store import SQLiteStore
 from .app.paths import Paths
 from .app.ports import JSON, Ports
 from .app.service import Service
+from .core import errors as E
 from .core import jobkey
 from .core.errors import MTError
 
 EXIT_ERROR, EXIT_USAGE, EXIT_NOT_RUNNING = 1, 2, 3
 
+TIMED_OUT = (
+    "служба не ответила за 60 секунд. Если это место в Krisp, мост мог не открыть окно в Chrome; "
+    "посмотрите: media-transcribe status"
+)
 NOT_RUNNING = (
     "служба media-transcribe не запущена.\n"
     "Поставить её в автозапуск: media-transcribe install; запустить разово в этом окне: media-transcribe serve"
@@ -87,6 +92,15 @@ def build_parser() -> argparse.ArgumentParser:
                        help=f"создать тестовую встречу «{krisp_probe.NAME}»: синтетическая речь (say), загрузка "
                             "в Krisp, затем --set на неё и проба")  # fmt: skip
 
+    st_cmd = sub.add_parser(
+        "settings",
+        help="настройки службы: без аргументов — показать; ключ значение — изменить",
+        description="Ключи: extra_hosts (домены через запятую, например example.org,example.com; пусто — убрать), "
+        "krisp_limit_bytes (байт; 0 или пусто — вернуть умолчание), youtube_chrome_profile (папка профиля Chrome).",
+    )
+    st_cmd.add_argument("key", nargs="?", help="extra_hosts | krisp_limit_bytes | youtube_chrome_profile")
+    st_cmd.add_argument("value", nargs="?", help="новое значение; пустая строка — вернуть умолчание")
+
     sub.add_parser("serve", help="служба (её запускает launchd)")
     sub.add_parser("install", help="поставить LaunchAgent")
     sub.add_parser("uninstall", help="убрать LaunchAgent")
@@ -116,6 +130,12 @@ def main(argv: list[str] | None = None) -> int:  # noqa: PLR0911 — по вых
     except MTError as err:
         print(f"ошибка {err.code}: {err.message}", file=sys.stderr)
         return EXIT_ERROR
+    except TimeoutError:
+        print(TIMED_OUT, file=sys.stderr)
+        return EXIT_ERROR
+    except (OSError, ValueError) as exc:  # сокет оборвался, служба прислала не JSON
+        print(f"связь со службой оборвалась ({exc}). Посмотрите: media-transcribe status", file=sys.stderr)
+        return EXIT_ERROR
 
 
 def _launch(cmd: str, paths: Paths) -> int:
@@ -130,7 +150,7 @@ def _launch(cmd: str, paths: Paths) -> int:
     return 0
 
 
-def _remote(client: Client, cmd: str, args: argparse.Namespace) -> int:  # noqa: PLR0911 — по выходу на команду
+def _remote(client: Client, cmd: str, args: argparse.Namespace) -> int:  # noqa: PLR0911, PLR0912 — по выходу на команду
     if cmd == "add":
         target: str = args.target
         if not jobkey.is_url(target):
@@ -171,12 +191,50 @@ def _remote(client: Client, cmd: str, args: argparse.Namespace) -> int:  # noqa:
         return _speakers(client, args)
     if cmd == "krisp":
         return _krisp(client, args)
+    if cmd == "settings":
+        return _settings(client, args)
     raise AssertionError(cmd)
+
+
+def _settings(client: Client, args: argparse.Namespace) -> int:
+    if args.key is None:
+        print(format_settings(client.request("settings_get")))
+        return 0
+    if args.value is None:
+        raise MTError(E.BAD_REQUEST, f'для {args.key} нужно значение; пустое — две кавычки: ""')
+    client.request("settings_set", {"key": args.key, "value": settings_value(args.key, args.value)})
+    print(format_settings(client.request("settings_get")))
+    return 0
+
+
+def settings_value(key: str, raw: str) -> object:
+    """Значение из командной строки → значение `settings_set`: пусто — вернуть умолчание."""
+    text = raw.strip()
+    if key == "extra_hosts":
+        return [h.strip() for h in text.split(",") if h.strip()]
+    if key == "krisp_limit_bytes":
+        if text in ("", "0"):
+            return None
+        if not text.isdigit():
+            raise MTError(E.BAD_REQUEST, "krisp_limit_bytes — число байт, например 10737418240")
+        return int(text)
+    return text or None
+
+
+def format_settings(res: JSON) -> str:
+    hosts = cast(list[str], res.get("extra_hosts") or [])
+    limit = cast(int, res["krisp_limit_bytes"])
+    default = limit == res.get("krisp_limit_default_bytes")
+    return "\n".join([
+        f"extra_hosts\t{', '.join(hosts) if hosts else '— (только известные площадки)'}",
+        f"krisp_limit_bytes\t{limit}{' (по умолчанию)' if default else ''}",
+        f"youtube_chrome_profile\t{res.get('youtube_chrome_profile') or '— (профиль «YouTube»)'}",
+    ])  # fmt: skip
 
 
 def _krisp(client: Client, args: argparse.Namespace) -> int:
     if args.krisp_cmd == "space":
-        print(format_space(client.request("krisp_space")))
+        print(format_space(client.request("krisp_space", {"fresh": True})))  # из консоли — всегда свежее
         return 0
     state = client.request("krisp_probe", {} if args.meeting is None else {"meeting": args.meeting})
     print(format_probe(state))
