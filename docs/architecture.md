@@ -22,6 +22,7 @@
 | 0005 | Уведомления Mac шлёт приложение, а не служба. |
 | 0006 | Cookies YouTube — через мост (`youtube.cookies`) во временный `cookies.txt`; чтение папки Chrome отклонено (macOS блокирует службу). |
 | 0007 | Репозиторий публичный на время разработки; в нём только синтетика. Пересмотр — при первой рабочей версии. |
+| 0008 | Реестр «уже расшифровывали» — отдельная таблица `registry`; повтор по ключу — сразу, похожее по названию и длительности — пауза до решения; только с `add.check` (приложение, CLI), expert-corpus не задет. Отпечаток звука — нет: нужна закачка. |
 
 ## Слои
 
@@ -118,6 +119,26 @@ queued → probing → subtitles → fetching → audio → frames → uploading
 на другом томе — копия с подсчётом sha256 за тот же проход), а шаг скачивания идёт и тогда, когда расшифровка и кадры
 не нужны. `meta.json` в результате собирает уборка: сведения шага `probing` (`upload_date`, `channel` — только то,
 что отдала площадка) плюс блок `source` и, с `keep_media`, `sha256` (формат — `docs/reference/protocol.md`).
+
+## Реестр и дубли
+
+Память «что уже расшифровано» — таблица `registry` (схема базы 5, ADR 0008), отдельно от очереди: `forget` и
+самоуборка её не трогают. Строку пишет переход задания в `done` (ключ, название, нормализованное название площадки,
+длительность, дата, папка результата, ссылка, язык; прежняя строка с тем же ключом заменяется). При старте службы
+реестр дозаполняется: готовые задания базы, затем папки `<out_root>/*/meta.json` — ключ из блока `source`, у старых
+результатов без него `legacy:<папка>` (только для сверки по названию). Повтор ничего не добавляет.
+
+Сверка включается аргументом `check` в `add` (приложение и CLI шлют его всегда, `again` её выключает):
+
+- **по ключу** — до постановки, без сети (`core/jobkey.py`): строка с этим ключом и живой папкой → ответ
+  `already`, задания нет (CLI — код выхода 4); папки нет — ставится заново;
+- **по названию и длительности** — после шага `probing` (`core/registry.py`, правила `find_existing` expert-corpus:
+  нижний регистр, `ё` → `е`, знаки схлопнуты, не короче 12 знаков; длительность ±3 % или ±20 с): строка с другим
+  ключом → задание в `paused` с `pause_reason = duplicate` и полем `duplicate`, `step` — следующий шаг, `alert`
+  `DUPLICATE`. Решение — `decide continue|cancel` (столбцы `jobs.check_registry`, `jobs.duplicate`).
+
+Без `check` (expert-corpus, `media_transcribe.lib`) поведение прежнее. Протокол — `docs/reference/protocol.md`,
+«Реестр и дубли».
 
 ## Формат результата
 
@@ -403,7 +424,9 @@ stderr) — `~/Library/Logs/media-transcribe/service.log`, папку созда
 ```
 media-transcribe add <ссылка|файл> [--frames slides|screen|interval|describe|none] [--every N]
                      [--subs manual|auto|off] [--title T] [--out DIR] [--now] [--lang xx|auto]
+                     [--again]       # с реестром: уже расшифровано — код 4 и папка; --again — заново
 media-transcribe status [--json] | pause [id] | resume [id] | cancel <id> | retry <id> | forget <id>
+media-transcribe decide <id> continue|cancel          # похоже на расшифрованное: всё равно или отменить
 media-transcribe krisp space                          # место в Krisp, всегда свежее (мост krisp.list)
 media-transcribe krisp probe [--set <id встречи> | --create]
                      # проба моста сейчас; --set — задать тестовую встречу, --create — создать её (раздел «Krisp»)

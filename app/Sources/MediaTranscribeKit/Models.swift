@@ -25,6 +25,38 @@ public nonisolated struct JobError: Codable, Sendable, Equatable {
   }
 }
 
+/// Запись, которую уже расшифровывали (реестр службы): ответ `add` с `check` и поле `duplicate` задания.
+public nonisolated struct RegistryMatch: Codable, Sendable, Equatable {
+  public var key: String
+  public var title: String
+  /// Когда расшифровали (ISO 8601).
+  public var doneAt: String
+  /// Папка с расшифровкой.
+  public var outDir: String?
+  /// `key` — та же запись по ссылке, `title` — похожее название и длительность.
+  public var match: String
+  /// Сколько похожих записей нашлось (у `title`).
+  public var count: Int?
+
+  enum CodingKeys: String, CodingKey {
+    case key, title, match, count
+    case doneAt = "done_at"
+    case outDir = "out_dir"
+  }
+
+  public init(
+    key: String, title: String, doneAt: String, outDir: String? = nil, match: String = "key",
+    count: Int? = nil
+  ) {
+    self.key = key
+    self.title = title
+    self.doneAt = doneAt
+    self.outDir = outDir
+    self.match = match
+    self.count = count
+  }
+}
+
 public nonisolated struct Job: Codable, Sendable, Equatable, Identifiable {
   public var id: Int
   public var key: String
@@ -43,9 +75,15 @@ public nonisolated struct Job: Codable, Sendable, Equatable, Identifiable {
   public var outDir: String?
   /// Длительность записи, с: служба отдаёт её у готовых заданий.
   public var duration: Double?
+  /// Почему задание на паузе: `user` — поставил человек, `duplicate` — похоже на уже расшифрованное.
+  public var pauseReason: String?
+  /// Похожая запись, из-за которой задание ждёт решения (`decide`).
+  public var duplicate: RegistryMatch?
 
   enum CodingKeys: String, CodingKey {
     case id, key, title, url, source, state, frames, attempt, error, created, updated, duration
+    case duplicate
+    case pauseReason = "pause_reason"
     case stepProgress = "step_progress"
     case stepLabel = "step_label"
     case outDir = "out_dir"
@@ -55,7 +93,8 @@ public nonisolated struct Job: Codable, Sendable, Equatable, Identifiable {
     id: Int, key: String = "", title: String = "", url: String? = nil, source: String? = nil,
     state: String = JobState.queued, stepProgress: Double? = nil, stepLabel: String = "",
     frames: String = "slides", attempt: Int = 0, error: JobError? = nil,
-    created: String = "", updated: String = "", outDir: String? = nil, duration: Double? = nil
+    created: String = "", updated: String = "", outDir: String? = nil, duration: Double? = nil,
+    pauseReason: String? = nil, duplicate: RegistryMatch? = nil
   ) {
     self.id = id
     self.key = key
@@ -72,6 +111,8 @@ public nonisolated struct Job: Codable, Sendable, Equatable, Identifiable {
     self.updated = updated
     self.outDir = outDir
     self.duration = duration
+    self.pauseReason = pauseReason
+    self.duplicate = duplicate
   }
 
   /// Задание закончилось и дальше не двигается само.
@@ -80,7 +121,11 @@ public nonisolated struct Job: Codable, Sendable, Equatable, Identifiable {
   }
   public var isWorking: Bool { JobState.working.contains(state) }
   public var canPause: Bool { isWorking || state == JobState.queued || state == JobState.failed }
-  public var canResume: Bool { state == JobState.paused }
+  /// Похоже, запись уже расшифровали: служба ждёт решения «всё равно расшифровать» или «отменить».
+  public var waitsDecision: Bool {
+    state == JobState.paused && pauseReason == "duplicate" && duplicate != nil
+  }
+  public var canResume: Bool { state == JobState.paused && !waitsDecision }
   public var canCancel: Bool { state != JobState.done && state != JobState.cancelled }
   public var canRetry: Bool { state == JobState.failed || state == JobState.dead }
   public var canOpen: Bool { state == JobState.done }
@@ -206,10 +251,28 @@ public nonisolated struct StatusResult: Codable, Sendable, Equatable {
   public var jobs: [Job]
 }
 
-/// Результат `add`.
+/// Результат `add`: задание или, с `check`, запись, которую уже расшифровывали (`already`, задания нет).
 public nonisolated struct AddResult: Codable, Sendable, Equatable {
-  public var job: Job
+  public var job: Job?
   public var existing: Bool
+  public var already: RegistryMatch?
+
+  enum CodingKeys: String, CodingKey {
+    case job, existing, already
+  }
+
+  public init(job: Job? = nil, existing: Bool = false, already: RegistryMatch? = nil) {
+    self.job = job
+    self.existing = existing
+    self.already = already
+  }
+
+  public init(from decoder: any Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    job = try c.decodeIfPresent(Job.self, forKey: .job)
+    existing = try c.decodeIfPresent(Bool.self, forKey: .existing) ?? false
+    already = try c.decodeIfPresent(RegistryMatch.self, forKey: .already)
+  }
 }
 
 /// Результат `krisp_space`.
@@ -255,6 +318,19 @@ public nonisolated struct KrispSpace: Codable, Sendable, Equatable {
 
 public nonisolated enum SpaceLevel: Sendable, Equatable {
   case normal, warning, critical
+}
+
+/// Строка «Уже расшифровано» под полем добавления: что добавляли и что нашла служба.
+public nonisolated struct AlreadyDoneNotice: Sendable, Equatable {
+  public var target: String
+  public var options: AddOptions
+  public var match: RegistryMatch
+
+  public init(target: String, options: AddOptions, match: RegistryMatch) {
+    self.target = target
+    self.options = options
+    self.match = match
+  }
 }
 
 /// Результат `open`.

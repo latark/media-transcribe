@@ -41,6 +41,8 @@ public final class AppModel {
   public var lastErrorDetail: String?
   /// Сообщение после успешного `add` (например, «Уже в очереди»).
   public var lastNotice: String?
+  /// Последняя добавленная запись уже расшифрована: строка под полем с «Открыть» и «Заново».
+  public private(set) var alreadyDone: AlreadyDoneNotice?
   /// Настройки службы для окна «Настройки»; `nil` — ещё не получены.
   public private(set) var serviceSettings: ServiceSettings?
   /// Задание, у которого открыто окно «Имена спикеров».
@@ -227,8 +229,16 @@ public final class AppModel {
       ).decoded()
       lastError = nil
       lastErrorDetail = nil
-      lastNotice = result.existing ? "Уже в списке: \(result.job.title)" : nil
-      upsert(result.job)
+      alreadyDone = nil
+      if let already = result.already {
+        // Задание не поставлено: служба нашла запись в реестре. Решение — за человеком («Заново»).
+        lastNotice = nil
+        alreadyDone = AlreadyDoneNotice(target: trimmed, options: options, match: already)
+        return true
+      }
+      guard let job = result.job else { return false }
+      lastNotice = result.existing ? "Уже в списке: \(job.title)" : nil
+      upsert(job)
       return true
     } catch {
       report(error)
@@ -243,6 +253,30 @@ public final class AppModel {
     return await add(
       target: target,
       options: AddOptions(frames: FramesMode(rawValue: job.frames) ?? .slides, again: true))
+  }
+
+  /// «Открыть» у строки «Уже расшифровано»: папка с прежней расшифровкой.
+  public func openAlreadyDone() {
+    guard let dir = alreadyDone?.match.outDir else { return }
+    opener?(dir, .folder)
+  }
+
+  /// «Заново» у строки «Уже расшифровано»: та же запись с `again`, прежняя расшифровка остаётся в папке.
+  @discardableResult
+  public func addAlreadyDoneAgain() async -> Bool {
+    guard let notice = alreadyDone else { return false }
+    var options = notice.options
+    options.again = true
+    return await add(target: notice.target, options: options)
+  }
+
+  /// Убрать строку «Уже расшифровано».
+  public func dismissAlreadyDone() { alreadyDone = nil }
+
+  /// Решение по заданию, которое ждёт из-за похожей записи: `proceed` — всё равно расшифровать, иначе отменить.
+  public func decide(job: Job, proceed: Bool) async {
+    await simple(
+      "decide", ["job": .int(job.id), "action": .string(proceed ? "continue" : "cancel")])
   }
 
   // MARK: Проба Krisp

@@ -37,7 +37,7 @@ struct ClientTests {
 
     let result = try await client.request("add", ["target": .string("https://example.com/v7")])
     let add: AddResult = try result.decoded()
-    #expect(add.job.id == 7 && !add.existing)
+    #expect(add.job?.id == 7 && !add.existing)
 
     let ops = server.receivedRequests.map(\.op)
     #expect(ops == ["hello", "add"])  // hello — первым

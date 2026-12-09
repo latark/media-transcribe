@@ -168,6 +168,9 @@ class Options:
     lang: str | None = None  # язык расшифровки; None — по сведениям площадки (`core/language.py`)
     keep_media: bool = False  # оставить исходный файл записи в папке результата (`media.<расширение>`)
     again: bool = False  # готовое задание с тем же ключом — в cancelled, ставим заново
+    # Сверять с реестром «уже расшифровывали» (docs/architecture.md, «Реестр и дубли»): по ключу до постановки,
+    # по названию и длительности после шага сведений. Ставят приложение и CLI; expert-corpus — нет.
+    check: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -196,6 +199,23 @@ class Job:
     updated: str
     lang: str | None = None  # язык расшифровки; None — ещё не выбран (до шага сведений)
     keep_media: bool = False  # оставить исходный файл записи в результате
+    check_registry: bool = False  # сверить с реестром по названию после шага сведений (`add` с `check`)
+    duplicate: JSON | None = None  # похожая запись реестра, из-за которой задание ждёт решения (pause_reason)
+
+
+@dataclass(frozen=True, slots=True)
+class RegistryEntry:
+    """Строка реестра «уже расшифровывали» (таблица `registry`): живёт дольше задания (`forget` её не трогает).
+    `key` — ключ задания или `legacy:<папка>` у результата без блока `source`."""
+
+    key: str
+    title: str
+    norm_title: str
+    duration: float | None
+    done_at: str
+    out_dir: str | None
+    source_url: str | None = None
+    lang: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -229,6 +249,10 @@ class Store(Protocol):
 
     def get(self, job_id: int) -> Job | None: ...
 
+    def live(self, key: str) -> Job | None:
+        """Неотменённое задание с этим ключом (их не больше одного) или None."""
+        ...
+
     def recent(self, limit: int) -> list[Job]: ...
 
     def active(self) -> list[Job]:
@@ -250,6 +274,21 @@ class Store(Protocol):
     def add_attempt(self, attempt: Attempt) -> None: ...
 
     def attempts(self, job_id: int) -> list[Attempt]: ...
+
+    def registry_get(self, key: str) -> RegistryEntry | None: ...
+
+    def registry_by_title(self, norm_title: str) -> list[RegistryEntry]:
+        """Записи реестра с этим нормализованным названием, новые первыми."""
+        ...
+
+    def registry_put(self, entry: RegistryEntry, *, replace: bool) -> bool:
+        """Добавляет запись; с `replace` — заменяет запись с тем же ключом, без него — прежнюю оставляет.
+        True — запись добавлена или заменена."""
+        ...
+
+    def registry_out_dirs(self) -> set[str]:
+        """Папки результатов, которые уже есть в реестре (заполнение задним числом их пропускает)."""
+        ...
 
     def queue_get(self, name: str) -> object: ...
 

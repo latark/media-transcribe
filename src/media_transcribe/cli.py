@@ -1,7 +1,8 @@
 """Команда `media-transcribe` (docs/architecture.md, «CLI»).
 
 Всё, кроме `serve`, `install` и `uninstall`, идёт в службу через сокет (ADR 0004: пишет только служба).
-Коды выхода: 0 — готово, 1 — служба ответила ошибкой, 2 — неверные аргументы, 3 — служба не запущена.
+Коды выхода: 0 — готово, 1 — служба ответила ошибкой, 2 — неверные аргументы, 3 — служба не запущена,
+4 — `add`: запись уже расшифрована (реестр), задание не поставлено; заново — `add --again`.
 """
 
 import argparse
@@ -33,7 +34,7 @@ from .core import errors as E
 from .core import jobkey
 from .core.errors import MTError
 
-EXIT_ERROR, EXIT_USAGE, EXIT_NOT_RUNNING = 1, 2, 3
+EXIT_ERROR, EXIT_USAGE, EXIT_NOT_RUNNING, EXIT_ALREADY = 1, 2, 3, 4
 
 TIMED_OUT = (
     "служба не ответила за 60 секунд. Если это место в Krisp, мост мог не открыть окно в Chrome; "
@@ -74,6 +75,11 @@ def build_parser() -> argparse.ArgumentParser:
     cancel.add_argument("--delete-files", action="store_true", help="удалить и папку задания")
     forget = sub.add_parser("forget", help="убрать готовое, отменённое или неудавшееся задание из списка")
     forget.add_argument("id", type=int)
+    dec = sub.add_parser("decide", help="задание ждёт решения: похоже, запись уже расшифрована")
+    dec.add_argument("id", type=int)
+    dec.add_argument(
+        "action", choices=["continue", "cancel"], help="continue — всё равно расшифровать, cancel — отменить"
+    )
     rt = sub.add_parser("retry", help="повторить failed/dead с того же шага")
     rt.add_argument("id", type=int)
 
@@ -163,12 +169,15 @@ def _remote(client: Client, cmd: str, args: argparse.Namespace) -> int:  # noqa:
             # Служба живёт в другой папке: путь к файлу — полный.
             target = str(Path(target).expanduser().resolve())
         req: JSON = {"target": target, "frames": args.frames, "subs": args.subs, "now": args.now, "again": args.again,
-               "keep_media": args.keep_media}  # fmt: skip
+               "keep_media": args.keep_media, "check": True}  # fmt: skip
         for name in ("every", "title", "out", "lang"):
             value = getattr(args, name)
             if value is not None:
                 req[name] = str(Path(value).expanduser().resolve()) if name == "out" else value
         res = client.request("add", req)
+        if "already" in res:
+            print(format_already(cast(JSON, res["already"])))
+            return EXIT_ALREADY
         job: JSON = res["job"]
         word = "уже в очереди" if res.get("existing") else "в очереди"
         print(f"{job['id']}\t{word}\t{job['key']}\t{job['title']}")
@@ -192,6 +201,11 @@ def _remote(client: Client, cmd: str, args: argparse.Namespace) -> int:  # noqa:
     if cmd == "forget":
         client.request("forget", {"job": args.id})
         print(f"задание {args.id} убрано из списка")
+        return 0
+    if cmd == "decide":
+        client.request("decide", {"job": args.id, "action": args.action})
+        word = "продолжает" if args.action == "continue" else "отменено"
+        print(f"задание {args.id}: {word}")
         return 0
     if cmd == "retry":
         client.request("retry", {"job": args.id})
@@ -312,8 +326,28 @@ def format_status(res: JSON) -> str:
         err = job.get("error")
         e = cast(JSON, err) if isinstance(err, dict) else None
         tail = f" — {e['code']}: {e['message']}" if e else ""
+        dup = job.get("duplicate")
+        if isinstance(dup, dict):
+            d = cast(JSON, dup)
+            tail = (f" — похоже, уже расшифровано: {d.get('title')}, {_date(d.get('done_at'))}: {d.get('out_dir')}"
+                    f"; решить: media-transcribe decide {job['id']} continue|cancel")  # fmt: skip
         lines.append(f"{job['id']}\t{job['state']}\t{job['step_label']}{pct}\t{job['title']}{tail}")
     return "\n".join(lines)
+
+
+def format_already(already: JSON) -> str:
+    """Ответ `add` «уже расшифровано»: дата, папка и как сделать заново."""
+    return f"уже расшифровано {_date(already.get('done_at'))}: {already.get('out_dir')}; заново — --again"
+
+
+def _date(iso: object) -> str:
+    """ISO-время службы → «09.12.2026» по местному времени; не дата — как есть."""
+    if not isinstance(iso, str):
+        return "?"
+    try:
+        return datetime.fromisoformat(iso).astimezone().strftime("%d.%m.%Y")
+    except ValueError:
+        return iso
 
 
 def parse_names(items: list[str]) -> dict[str, str] | None:

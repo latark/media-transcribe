@@ -32,6 +32,19 @@ struct JobRow: View {
       if job.isWorking, let progress = job.stepProgress {
         ProgressView(value: min(max(progress, 0), 1))
       }
+      if job.waitsDecision {
+        HStack {
+          Spacer()
+          Button(decideContinueTitle) { Task { await model.decide(job: job, proceed: true) } }
+            .help("Расшифровать эту запись, хотя похожая уже есть")
+          Button(decideCancelTitle, role: .destructive) {
+            Task { await model.decide(job: job, proceed: false) }
+          }
+          .help("Не расшифровывать: скачанное будет удалено")
+        }
+        .font(.caption)
+        .buttonStyle(.borderless)
+      }
       if confirmingCancel {
         HStack {
           Text("Скачанные файлы и промежуточные результаты будут удалены.").font(.caption)
