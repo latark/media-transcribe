@@ -129,7 +129,7 @@ def tree(
         "hard_delete_at": None,
         "transcripts": [
             {"id": "t", "status": "uploaded", "language": "ru", "updated_at": "2026-12-04",
-             "speech_data": [{"speakerIndex": 0, "speech": {"start": 0, "end": 2, "text": "раз два",
+             "speech_data": [{"speakerIndex": 1, "speech": {"start": 0, "end": 2, "text": "раз два",
                                                             "wordStartTime": [0, 1]}}]},
         ],
         "speakers": None,
