@@ -25,7 +25,8 @@
           "keep_media": false,
           "duration": null,
           "pause_reason": null,
-          "duplicate": null
+          "duplicate": null,
+          "side": null
         }
       }
     },

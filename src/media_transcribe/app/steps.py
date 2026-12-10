@@ -5,6 +5,8 @@
 - Запись длиннее предела Krisp режется на куски (`core/chunks.py`, план — `audio.json`); каждый кусок — своя
   встреча (`krisp.json`, список `meetings`), слова кусков склеиваются со сдвигом времени. Шаги Krisp идут по
   кускам и записывают итог каждого куска сразу: повтор после сбоя на втором куске первый не трогает.
+- Кадры при расшифровке через Krisp — `side_frames`: тот же шаг, но фоновой частью задания (служба, «Кадры рядом с
+  Krisp» в docs/architecture.md); перехода он не делает.
 - Здесь же связь потока шага со службой (`Run`, реализует `ports.StepContext`) и подписи шагов для меню.
 """
 
@@ -162,13 +164,19 @@ class Steps:
         meta = F.read_json_or_empty(d / "meta.json")
         words = d / "words.json"
         subs_found = words.is_file() and F.read_json(words).get("engine") == "subtitles"
-        frames_on = job.frames != "none" and bool(meta.get("has_video", True))
         nxt = next_state(
-            step, subs_mode=job.subs, subs_found=subs_found, frames_on=frames_on, keep_media=job.keep_media
+            step, subs_mode=job.subs, subs_found=subs_found, frames_on=F.frames_on(job, meta), keep_media=job.keep_media
         )
         if extra is None:
             return Outcome(nxt)
         return replace(extra, next=nxt)
+
+    def side_frames(self, job: Job, run: Run) -> None:
+        """Кадры фоновой частью задания, рядом с шагами Krisp (`core.states.ALONGSIDE`): тот же шаг `frames`, но
+        без перехода — итог только папка `slides/`. Её ждёт проверка качества (`FRAMES_JOIN`)."""
+        d = self._host.paths.job_dir(job.id)
+        d.mkdir(parents=True, exist_ok=True)
+        self.frames(job, d, run)
 
     def probing(self, job: Job, d: Path, run: Run) -> Outcome:
         meta = d / "meta.json"

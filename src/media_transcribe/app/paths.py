@@ -50,6 +50,11 @@ class Paths:
         """Кэш шагов вне папок заданий (пост Telegram, скачанный на шаге сведений)."""
         return self.home / "cache"
 
+    @property
+    def procs(self) -> Path:
+        """Журнал групп запущенных программ (`adapters/proc.py`): сироты упавшей службы завершаются при старте."""
+        return self.home / "procs"
+
     def job_dir(self, job_id: int) -> Path:
         return self.jobs / str(job_id)
 
