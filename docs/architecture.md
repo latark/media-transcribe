@@ -42,8 +42,8 @@ src/media_transcribe/
   adapters/   ytdlp, ffmpeg, krisp_api (официальный), bridge (мост: krisp.tree, krisp.trash), sites (ручной
               запасной путь через сайты-скачиватели), telegram, lock (замок вкладки браузера), slide_frames,
               store (SQLite), files, socket_server и socket_client, launchagent (plist службы); порты службы —
-              fetchers (yt-dlp, Telegram, файл), subtitles, audio, frames, krisp_steps; proc (внешняя программа
-              в своей группе процессов, слышит отмену; журнал групп и уборка сирот).
+              fetchers (yt-dlp, Telegram, файл), subtitles, audio, frames, krisp_steps; proc (единая точка запуска
+              внешних программ: своя группа, предел времени, журнал групп и уборка сирот).
   lib.py      публичный API для expert-corpus (раздел «Библиотека»).
   cli.py      команда `media-transcribe`.
 app/          SwiftPM-пакет MediaTranscribeBar (строка меню).
@@ -453,8 +453,17 @@ LaunchAgent `com.latark.media-transcribe`: `ProcessType=Standard`, `LowPriorityI
 качества — отдельно. Задание с `--now` идёт первым в очереди.
 ffmpeg — в своей группе процессов; отмена: `q` → ждать 5 с → `SIGTERM` группе → `SIGKILL`.
 
-**Сироты внешних программ** (ревью 10.12, надёжность п.5). yt-dlp, ffmpeg и tg-read идут в своих группах
-(`adapters/proc.py`, `spawn`), и каждая группа пишется в журнал `<MT_HOME>/procs/<pgid>.json`: pgid, pid службы,
+**Единая точка запуска.** Ни одна внешняя программа не запускается мимо `adapters/proc.py`: `run` — шаг задания
+(слышит отмену), `call` — короткие вызовы (ffprobe, `open`, `security`, `launchctl`, osascript, yt-dlp и tg-read вне
+шага; замена `subprocess.run`: своя группа, журнал, обязательный `timeout` без значения по умолчанию, по пределу
+`SIGTERM` группе → 5 с → `SIGKILL`, затем `wait`), `spawn` — долгий процесс с трубами (кадры). Вне службы
+(CLI, `lib` для expert-corpus) журнал выключен, но группа и предел те же; Ctrl-C посреди вызова тоже убивает группу.
+Страж: ruff `TID251` запрещает `subprocess.run/Popen/call/check_*` и `os.system/popen` в `src` (исключения в
+`pyproject.toml`: сам `proc.py` и `slide_frames.py` — он идёт внутри группы вызова `make_slides`, и его ffmpeg гасится
+вместе с ней) и `tests/test_proc_call.py` (то же через AST, плюс «у каждого `proc.call` назван `timeout`»).
+
+**Сироты внешних программ** (ревью 10.12, надёжность п.5). yt-dlp, ffmpeg, tg-read и короткие вызовы идут в своих
+группах (`adapters/proc.py`, `spawn`/`call`), и каждая группа пишется в журнал `<MT_HOME>/procs/<pgid>.json`: pgid, pid службы,
 команда, время запуска, корень службы. Кончилась программа — запись уходит. Служба убита (`SIGKILL`, падение
 Python) — записи остаются, а программы живут дальше и держат сеть и процессор. При старте `serve` (сокет уже свой,
 до уборки `*.part`) `proc.reap` завершает их: `SIGTERM` → 5 с → `SIGKILL`, каждому pid отдельно, не группе. Свой

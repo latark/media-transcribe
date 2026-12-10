@@ -32,7 +32,7 @@ from ..core import errors as E
 from ..core import frames as core
 from ..core.errors import MTError
 from . import ffmpeg
-from .proc import release, spawn
+from .proc import Proc, release, spawn
 from .proc import stop as stop_group
 
 _PTS = re.compile(r"pts_time:\s*(-?[\d.]+)")
@@ -61,11 +61,11 @@ def image_hash(path: Path) -> int:
         return core.dhash(small.tobytes())
 
 
-def _popen(cmd: list[str], err: IO[bytes], stdout: int) -> subprocess.Popen[bytes]:
+def _popen(cmd: list[str], err: IO[bytes], stdout: int) -> Proc:
     return spawn(cmd, stdin=subprocess.PIPE, stdout=stdout, stderr=err)  # своя группа, запись в журнал групп
 
 
-def _close_pipes(p: subprocess.Popen[bytes]) -> None:
+def _close_pipes(p: Proc) -> None:
     """Закрыть трубы ffmpeg (stdin всегда, stdout у detect): иначе файловые объекты висят до сборки мусора.
     Кончившийся ffmpeg уходит из журнала групп (`proc.release`)."""
     for pipe in (p.stdin, p.stdout):
@@ -74,7 +74,7 @@ def _close_pipes(p: subprocess.Popen[bytes]) -> None:
     release(p)
 
 
-def _check_exit(proc: subprocess.Popen[bytes], log: Path) -> None:
+def _check_exit(proc: Proc, log: Path) -> None:
     """Код ffmpeg не 0 — последняя строка его stderr в сообщении; «No space left» — DISK_FULL."""
     if proc.returncode != 0:
         tail = log.read_text(encoding="utf-8", errors="replace").strip().splitlines()[-1:] or ["?"]
@@ -98,7 +98,7 @@ def _run_ffmpeg(cmd: list[str], log: Path, ctx: StepContext) -> None:
     _check_exit(proc, log)
 
 
-def _stop(proc: subprocess.Popen[bytes]) -> None:
+def _stop(proc: Proc) -> None:
     """`q` ffmpeg (дописать файл и выйти), через `GRACE` секунд — `proc.stop`: SIGTERM группе, затем SIGKILL."""
     try:
         if proc.stdin:

@@ -1,4 +1,12 @@
-"""Внешняя программа шага, которая слышит отмену (docs/architecture.md, «Нагрузка»).
+"""Единственная точка запуска внешних программ (docs/architecture.md, «Нагрузка»): `run`, `call`, `spawn`.
+
+Прямой `subprocess.run/Popen` в `src/media_transcribe` запрещён (ruff TID251 и `tests/test_proc_call.py`); исключение
+одно — `slide_frames.py`: он сам идёт внутри группы вызова `call` и запускает ffmpeg в ней же, с пределом времени.
+Коротко: `run` — шаг задания, слышит отмену и паузу; `call` — всё остальное (ffprobe, `open`, `security`, `launchctl`,
+yt-dlp и tg-read вне шага): без отмены, но тоже в своей группе, с журналом и с обязательным пределом времени;
+`spawn` — долгий процесс с трубами (кадры), его кончает вызывающий.
+
+Шаг задания: программа, которая слышит отмену.
 
 Программа идёт в своей группе процессов (`start_new_session`): yt-dlp и ffmpeg запускают дочерние процессы, и
 остановить надо всех. Отмена или пауза задания (`ctx.cancelled()`) и предел времени проверяются раз в 0,2 с;
@@ -13,6 +21,12 @@
 задания). Остальное не трогается никогда: сигнал идёт каждому проверенному pid, а не группе. Хозяин записи — живая
 служба (другая копия) — её группы тоже не трогаем. Штатная остановка (`reap(mine=True)`) так же завершает
 оставшихся детей самой службы.
+
+`call(cmd, timeout=…)`: предел обязателен и без значения по умолчанию — каждый вызов называет свой (pyright без него
+не пропустит). Предел или `KeyboardInterrupt` — `SIGTERM` группе → `GRACE` → `SIGKILL`, затем `wait`: ни сирот, ни
+зомби; запись журнала уходит в `finally`. Ошибки — как у `subprocess.run`: `TimeoutExpired`, `CalledProcessError`
+(`check=True`), `OSError` (нет программы). Служба убита во время `call` — запись остаётся, и `reap` при старте
+завершит процесс. Вне службы (CLI, `lib`) журнал выключен (`LEDGER.root is None`): группа и предел те же.
 """
 
 import contextlib
@@ -59,6 +73,7 @@ class Row:
     zombie: bool = False
 
 
+type Proc = subprocess.Popen[bytes]  # процесс из `spawn`
 type Table = Callable[[], list[Row]]
 type Kill = Callable[[int, int], None]
 
@@ -68,7 +83,7 @@ def track(root: Path | None, marker: str | None = None) -> None:
     LEDGER.root, LEDGER.marker = root, marker
 
 
-def spawn(cmd: list[str], *, stdin: Any, stdout: Any, stderr: Any) -> subprocess.Popen[bytes]:
+def spawn(cmd: list[str], *, stdin: Any, stdout: Any, stderr: Any) -> Proc:
     """Программа в своей группе процессов и запись о ней в журнал групп."""
     started = time.time()
     p = subprocess.Popen(cmd, stdin=stdin, stdout=stdout, stderr=stderr, start_new_session=True)
@@ -85,10 +100,39 @@ def spawn(cmd: list[str], *, stdin: Any, stdout: Any, stderr: Any) -> subprocess
     return p
 
 
-def release(p: subprocess.Popen[bytes]) -> None:
+def release(p: Proc) -> None:
     """Программа кончилась: запись о её группе больше не нужна. Ещё жива — запись остаётся до `reap`."""
     if LEDGER.root is not None and p.poll() is not None:
         (LEDGER.root / f"{p.pid}.json").unlink(missing_ok=True)
+
+
+def call(
+    cmd: list[str], *, timeout: float, capture: bool = True, text: bool = True, check: bool = False
+) -> subprocess.CompletedProcess[Any]:
+    """Короткая программа до конца или до предела; замена `subprocess.run`. Своя группа и запись в журнал; `stdin` —
+    пустой (интерактивного ввода у службы нет). `capture` False — вывод выбрасывается; `text` — str вместо bytes
+    (замена нечитаемых байт, а не ошибка). Предел — `TimeoutExpired`, как у `subprocess.run`, но убита вся группа."""
+    out = subprocess.PIPE if capture else subprocess.DEVNULL
+    p = spawn(cmd, stdin=subprocess.DEVNULL, stdout=out, stderr=out)
+    so: Any  # bytes, а при `capture=False` — None
+    se: Any
+    try:
+        try:
+            so, se = p.communicate(timeout=timeout)
+        except BaseException as exc:  # предел, Ctrl-C, отмена потока: группу — под корень, и ждём конца
+            stop(p)
+            with contextlib.suppress(Exception):  # хвост вывода; внук, ушедший из группы, не должен повесить нас
+                p.communicate(timeout=1)
+            if isinstance(exc, subprocess.TimeoutExpired):
+                raise subprocess.TimeoutExpired(cmd, timeout) from None
+            raise
+    finally:
+        release(p)
+    if text:
+        so, se = (None if x is None else x.decode("utf-8", errors="replace") for x in (so, se))
+    if check and p.returncode != 0:
+        raise subprocess.CalledProcessError(p.returncode, cmd, so, se)
+    return subprocess.CompletedProcess(cmd, p.returncode, so, se)
 
 
 def run(cmd: list[str], ctx: StepContext, *, timeout: float) -> subprocess.CompletedProcess[str]:
@@ -116,7 +160,7 @@ def _text(f: IO[bytes]) -> str:
     return f.read().decode("utf-8", errors="replace")
 
 
-def stop(proc: subprocess.Popen[bytes]) -> None:
+def stop(proc: Proc) -> None:
     """`SIGTERM` группе процесса, через `GRACE` секунд — `SIGKILL` тем, кто в группе остался (и детям, если
     главный процесс уже вышел)."""
     for sig in (signal.SIGTERM, signal.SIGKILL):
@@ -141,10 +185,7 @@ def _seconds(etime: str) -> int:
 
 def ps_table() -> list[Row]:
     """Все процессы пользователя и системы: pid, группа, время запуска, команда (`ps -A -ww`)."""
-    r = subprocess.run(
-        ["/bin/ps", "-A", "-ww", "-o", "pid=,pgid=,etime=,stat=,command="],
-        capture_output=True, text=True, check=False, timeout=PS_TIMEOUT,
-    )  # fmt: skip
+    r = call(["/bin/ps", "-A", "-ww", "-o", "pid=,pgid=,etime=,stat=,command="], timeout=PS_TIMEOUT)
     now = time.time()
     rows: list[Row] = []
     for line in r.stdout.splitlines():

@@ -52,21 +52,37 @@ line-length = 120
 target-version = "py314"
 
 [tool.ruff.lint]
-select = ["E", "F", "B", "I", "UP", "SIM", "PL", "RUF", "S", "DTZ", "PTH", "ASYNC", "PERF", "C4", "PIE", "FURB", "LOG", "G", "TRY301", "C90"]
+select = ["E", "F", "B", "I", "UP", "SIM", "PL", "RUF", "S", "DTZ", "PTH", "ASYNC", "PERF", "C4", "PIE", "FURB", "LOG", "G", "TRY301", "C90", "TID251"]
 ignore = ["RUF001", "RUF002", "RUF003", "PLR2004", "TRY003", "EM"]
 
 [tool.ruff.lint.mccabe]
 max-complexity = 15
 
+# Внешние программы запускает только `adapters/proc.py` (`call`, `run`, `spawn`): своя группа процессов, журнал групп
+# для `reap` и предел времени. Прямой запуск оставлен только там, где он не ломает это (см. per-file-ignores).
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"subprocess.run".msg = "Запуск программ — через media_transcribe.adapters.proc (call/run/spawn): группа процессов, журнал, предел времени."
+"subprocess.Popen".msg = "Запуск программ — через media_transcribe.adapters.proc.spawn (группа процессов и журнал)."
+"subprocess.call".msg = "Запуск программ — через media_transcribe.adapters.proc.call."
+"subprocess.check_call".msg = "Запуск программ — через media_transcribe.adapters.proc.call(check=True)."
+"subprocess.check_output".msg = "Запуск программ — через media_transcribe.adapters.proc.call(check=True)."
+"os.system".msg = "Запуск программ — через media_transcribe.adapters.proc.call."
+"os.popen".msg = "Запуск программ — через media_transcribe.adapters.proc.call."
+
 [tool.ruff.lint.per-file-ignores]
-"tests/**" = ["S101", "PLR2004", "S603", "S607"]
+"tests/**" = ["S101", "PLR2004", "S603", "S607", "TID251"]
+# сама точка запуска
+"src/media_transcribe/adapters/proc.py" = ["TID251"]
+# скрипт идёт внутри группы вызова `ffmpeg.make_slides` (`proc.call`): его ffmpeg в той же группе и гасится вместе с ней;
+# своя группа у ffmpeg здесь вредна — группа вызова его не достала бы. Предел времени задан.
+"src/media_transcribe/adapters/slide_frames.py" = ["TID251"]
 # Адаптеры и инструменты по замыслу запускают внешние программы по имени (ffmpeg, ffprobe, yt-dlp, tg-read,
 # tesseract, security) списком аргументов, без оболочки; urlopen — только на адреса, собранные в коде (https
 # API и демон CDP на 127.0.0.1), не на адреса из ввода
 "src/media_transcribe/adapters/**" = ["S603", "S607", "S310"]
 # tools — перенесены из expert-corpus как есть: ленивые импорты после sys.path (запуск `python3 -I`), строки JS
 # для демона CDP и ветки отказа в trash() не переписываем ради линтера
-"tools/**" = ["S603", "S607", "S310", "E501", "PLC0415", "PLR0911"]
+"tools/**" = ["S603", "S607", "S310", "E501", "PLC0415", "PLR0911", "TID251"]
 
 [tool.importlinter]
 root_package = "media_transcribe"

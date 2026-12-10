@@ -7,21 +7,26 @@ from pathlib import Path
 from typing import Any
 
 from ..core.errors import MediaError
+from . import proc
 
 TG_READ = Path("~/projects/other/tg-read/tg_read.py").expanduser()
+DOWNLOAD_TIMEOUT = 4 * 3600.0  # видео поста до 4 ГБ (`--files-mb 4000`): на 10 Мбит/с около часа, с запасом — 4 ч
 MEDIA_SUFFIXES = (".mp4", ".mov", ".m4a", ".mp3", ".ogg", ".mkv")
 
 
 def download_telegram(url: str, work: Path, tg_read: Path = TG_READ) -> tuple[Path, dict[str, Any]]:
     """Telegram — tg-read: вложение поста по ссылке t.me/<канал>/<id>, видео до 4 ГБ."""
     work.mkdir(parents=True, exist_ok=True)
-    r = subprocess.run(command(url, work, tg_read), capture_output=True, text=True, check=False)
+    try:
+        r = proc.call(command(url, work, tg_read), timeout=DOWNLOAD_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        raise MediaError(f"tg-read: не закончил за {DOWNLOAD_TIMEOUT / 3600:g} ч") from None
     return collect(url, work, r)
 
 
 def command(url: str, work: Path, tg_read: Path = TG_READ) -> list[str]:
     """Команда tg-read: вложения поста в `work`, текст поста — в `work/post.md`. Служба запускает её через
-    `proc.run` (слышит отмену задания), `download_telegram` — через `subprocess.run`."""
+    `proc.run` (слышит отмену задания), `download_telegram` — через `proc.call` (с пределом времени)."""
     return [str(tg_read), "download", url, "--files-dir", str(work), "--files-mb", "4000", "-o", str(work / "post.md")]
 
 

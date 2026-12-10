@@ -26,7 +26,7 @@ from typing import Any, Final, Protocol, cast
 from ..app.ports import JSON, StepContext
 from ..core import errors as E
 from ..core.errors import MTError
-from . import ffmpeg
+from . import ffmpeg, proc
 from .errors import translated
 from .krisp_steps import ImportJournal
 
@@ -57,7 +57,7 @@ class Uploader(Protocol):
 
 
 def _run_default(cmd: list[str]) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=300)
+    return proc.call(cmd, timeout=300)
 
 
 def synthesize(dest_dir: Path, run: Run = _run_default, check: Check = ffmpeg.probe) -> Path:

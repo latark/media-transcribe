@@ -27,6 +27,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from ..app.paths import Paths
+from . import proc
 
 LABEL = "com.latark.media-transcribe"
 # ffmpeg и yt-dlp из Homebrew: у launchd свой короткий PATH.
@@ -135,4 +136,4 @@ def _target() -> str:
 
 
 def _launchctl(args: list[str]) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(["/bin/launchctl", *args], check=False, capture_output=True, text=True, timeout=60)
+    return proc.call(["/bin/launchctl", *args], timeout=60)
