@@ -1,0 +1,497 @@
+"""`media-transcribe doctor` — проверка установки (docs/install.md, «Если что-то не так»).
+
+Независимые проверки; у каждой итог `ok`, `warn` или `fail`, причина и точная команда исправления. Одна проверка
+упала исключением или не дождалась программы — её итог `fail` «проверка упала», остальные идут дальше. Doctor —
+команда CLI, служба ей не нужна: проверки, которым нужна служба (сокет, вход в YouTube, тестовая встреча Krisp), при
+выключенной службе дают `fail` «служба не запущена».
+
+Что проверяется:
+- программы Homebrew — по тому же `PATH`, что у службы в plist (нет plist — `launchagent.SERVICE_PATH`): `ffmpeg`,
+  `ffprobe`, `tesseract` с языком `rus`, `deno`;
+- LaunchAgent: plist есть, `plutil -lint` чистый, python из `ProgramArguments` существует; служба в launchd в
+  состоянии `running`; сокет отвечает на `hello`, версия службы и `caps` — как у этого кода;
+- ключ Krisp в Связке — только наличие записи: `security find-generic-password` без `-w` и без `-g`, значение не
+  читается и на экран не выходит;
+- мост — через адаптер `bridge.Bridge` (тот же путь, что у службы): `krisp.list` на одну строку отвечает — модуль
+  krisp готов и вход в Krisp есть; вход в YouTube — поле `queue.youtube` ответа `status`;
+- тестовая встреча Krisp задана и последняя проба прошла (`queue.krisp`);
+- голос `Milena` для `krisp probe --create` (`say -v ?`) — `warn`, не `fail`;
+- сертификат «media-transcribe dev» в связке login;
+- `~/Applications/MediaTranscribeBar.app`: подпись валидна (`codesign --verify`), требование к подписи
+  (`codesign -d -r-`, строка `designated`) — не ad-hoc и совпадает с эталоном `<MT_HOME>/app-requirement.txt`,
+  который пишет `app/scripts/bundle.sh` при первой подписанной сборке; `CFBundleVersion` против
+  `git rev-list --count HEAD`, если папка проекта — git-репозиторий (иначе сверка пропущена);
+- команда `media-transcribe` в `PATH` (`uv tool install -e`) и ссылка навыка `~/.claude/skills/media-transcribe` —
+  `warn`.
+
+Каждая внешняя программа идёт через `proc.call` со своим пределом времени. Подмены для тестов — поля `Env`.
+"""
+
+import os
+import plistlib
+import re
+import shutil
+import subprocess
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Final, Protocol, cast
+
+from .. import __version__
+from ..app.paths import Paths
+from ..app.ports import JSON
+from ..core import errors as E
+from ..core import protocol
+from ..core.errors import MTError
+from . import launchagent, proc
+from .bridge import Bridge
+from .krisp_api import KEYCHAIN_SERVICE
+from .socket_client import Client, NotRunning
+
+OK: Final = "ok"
+WARN: Final = "warn"
+FAIL: Final = "fail"
+
+PROGRAM_TIMEOUT = 15.0  # с: `-version`, `--list-langs`, `say -v ?`, `security`, `codesign`, `git`
+SOCKET_TIMEOUT = 10.0  # с: hello и status службы
+BRIDGE_TIMEOUT = 20.0  # с: `krisp.list` через мост (мост сам отвечает до ~10 с)
+CERT_NAME = "media-transcribe dev"
+APP_NAME = "MediaTranscribeBar.app"
+REQUIREMENT_FILE = "app-requirement.txt"  # эталон требования к подписи в корне службы (пишет bundle.sh)
+SECURITY = "/usr/bin/security"
+CODESIGN = "/usr/bin/codesign"
+BRIDGE_CLI = "~/projects/other/browser-bridge/bin/bridge"
+NOT_RUNNING = "служба не запущена"
+ITEM_NOT_FOUND = 44  # код `security find-generic-password`, когда записи нет
+
+type Run = Callable[[list[str], float], subprocess.CompletedProcess[str]]
+type BridgeCall = Callable[[str, JSON], object]
+type Outcome = tuple[str, str, str | None]  # итог, причина, команда исправления
+
+
+class Link(Protocol):
+    """Соединение со службой: ответ `hello` и запрос-ответ (`socket_client.Client`)."""
+
+    hello: JSON
+
+    def request(self, op: str, args: JSON | None = None) -> JSON: ...
+
+    def close(self) -> None: ...
+
+
+type Connect = Callable[[Path], Link]
+
+
+@dataclass(frozen=True, slots=True)
+class Check:
+    name: str
+    title: str
+    status: str
+    detail: str
+    fix: str | None = None
+
+    def view(self) -> JSON:
+        return {"name": self.name, "title": self.title, "status": self.status, "detail": self.detail, "fix": self.fix}
+
+
+def _run(cmd: list[str], timeout: float) -> subprocess.CompletedProcess[str]:
+    return proc.call(cmd, timeout=timeout)
+
+
+def _connect(path: Path) -> Link:
+    return Client(path, timeout=SOCKET_TIMEOUT)
+
+
+def _project() -> Path | None:
+    """Папка проекта, из которой загружен пакет (`uv run` или `uv tool install -e`); копия пакета — None."""
+    root = Path(__file__).resolve().parents[3]
+    return root if (root / "pyproject.toml").is_file() else None
+
+
+def _bridge_call() -> BridgeCall:
+    return Bridge(timeout=BRIDGE_TIMEOUT).call
+
+
+def _path_env() -> str:
+    return os.environ.get("PATH", "")
+
+
+@dataclass(slots=True)
+class Env:
+    """Всё, что doctor берёт снаружи; тесты подменяют поля."""
+
+    paths: Paths
+    user: Path = field(default_factory=Path.home)
+    run: Run = _run
+    connect: Connect = _connect
+    bridge_call: BridgeCall = field(default_factory=_bridge_call)
+    project: Path | None = field(default_factory=_project)
+    uid: int = field(default_factory=os.getuid)
+    path_env: str = field(default_factory=_path_env)
+
+    @property
+    def app(self) -> Path:
+        return self.user / "Applications" / APP_NAME
+
+    @property
+    def requirement_file(self) -> Path:
+        return self.paths.home / REQUIREMENT_FILE
+
+    def in_project(self, command: str) -> str:
+        """Команда, которую запускают из папки проекта."""
+        return f"cd {self.project or '<папка проекта>'} && {command}"
+
+
+def run_checks(env: Env) -> list[Check]:
+    """Все проверки по порядку; каждая — независимо от остальных."""
+    path = _service_path(env)
+    checks = [
+        _guard("ffmpeg", "ffmpeg", lambda: _program(env, path, "ffmpeg", ["-version"], "brew install ffmpeg")),
+        _guard("ffprobe", "ffprobe", lambda: _program(env, path, "ffprobe", ["-version"], "brew install ffmpeg")),
+        _guard("tesseract", "tesseract с языком rus", lambda: _tesseract(env, path)),
+        _guard("deno", "deno", lambda: _program(env, path, "deno", ["--version"], "brew install deno")),
+        _guard("plist", "LaunchAgent службы", lambda: _plist(env)),
+        _guard("launchd", "служба в launchd", lambda: _launchd(env)),
+    ]
+    link, link_error = _open_link(env)
+    try:
+        status, status_error = _status(link, link_error)
+        checks += [
+            _guard("socket", "сокет службы", lambda: _socket(env, link, link_error)),
+            _guard("krisp_key", "ключ Krisp в Связке", lambda: _krisp_key(env)),
+            _guard("bridge_krisp", "мост: модуль krisp", lambda: _bridge_krisp(env)),
+            _guard("youtube", "мост: вход в YouTube", lambda: _youtube(env, status, status_error)),
+            _guard("krisp_probe", "тестовая встреча Krisp", lambda: _krisp_probe(env, status, status_error)),
+        ]
+    finally:
+        if link is not None:
+            link.close()
+    checks += [
+        _guard("milena", "голос Milena для пробы", lambda: _milena(env)),
+        _guard("certificate", f"сертификат «{CERT_NAME}»", lambda: _certificate(env)),
+        _guard("app_signature", "подпись приложения", lambda: _app_signature(env)),
+        _guard("app_build", "сборка приложения", lambda: _app_build(env)),
+        _guard("command", "команда в PATH", lambda: _command(env)),
+        _guard("skill", "навык для Claude Code", lambda: _skill(env)),
+    ]
+    return checks
+
+
+def _guard(name: str, title: str, fn: Callable[[], Outcome]) -> Check:
+    """Проверка не роняет остальные: исключение — `fail` «проверка упала» с причиной."""
+    try:
+        status, detail, fix = fn()
+    except Exception as exc:
+        return Check(name, title, FAIL, f"проверка упала: {_why(exc)}")
+    return Check(name, title, status, detail, fix)
+
+
+def _why(exc: BaseException) -> str:
+    if isinstance(exc, subprocess.TimeoutExpired):
+        raw: object = exc.cmd
+        items: list[object] = cast(list[object], raw) if isinstance(raw, list) else [raw]
+        return f"{Path(str(items[0] if items else '?')).name} не ответил за {exc.timeout:g} с"
+    if isinstance(exc, TimeoutError):
+        return f"нет ответа за {SOCKET_TIMEOUT:g} с"
+    return f"{type(exc).__name__}: {exc}" if str(exc) else type(exc).__name__
+
+
+def _output(done: subprocess.CompletedProcess[str]) -> str:
+    return f"{done.stdout or ''}\n{done.stderr or ''}".strip()
+
+
+def _first_line(text: str) -> str:
+    return text.strip().splitlines()[0] if text.strip() else ""
+
+
+# --- программы Homebrew ---
+
+
+def _service_path(env: Env) -> str:
+    """`PATH` службы из её plist; plist нет или он не читается — тот, что `install` записал бы."""
+    try:
+        data = plistlib.loads(launchagent.plist_path(env.user).read_bytes())
+        value = cast(JSON, cast(JSON, data)["EnvironmentVariables"])["PATH"]
+    except OSError, plistlib.InvalidFileException, KeyError, TypeError, ValueError:
+        return launchagent.SERVICE_PATH
+    return value if isinstance(value, str) and value else launchagent.SERVICE_PATH
+
+
+def _program(env: Env, path: str, name: str, version_args: list[str], fix: str) -> Outcome:
+    found = shutil.which(name, path=path)
+    if found is None:
+        return FAIL, f"{name} не найден в PATH службы ({path})", fix
+    done = env.run([found, *version_args], PROGRAM_TIMEOUT)
+    if done.returncode != 0:
+        return FAIL, f"{found} не запускается: код {done.returncode}: {_first_line(_output(done))[:200]}", fix
+    return OK, f"{found}: {_first_line(_output(done))[:120]}", None
+
+
+def _tesseract(env: Env, path: str) -> Outcome:
+    fix = "brew install tesseract tesseract-lang"
+    found = shutil.which("tesseract", path=path)
+    if found is None:
+        return FAIL, f"tesseract не найден в PATH службы ({path})", fix
+    done = env.run([found, "--list-langs"], PROGRAM_TIMEOUT)
+    if done.returncode != 0:
+        return FAIL, f"{found} --list-langs: код {done.returncode}", fix
+    if "rus" not in {line.strip() for line in _output(done).splitlines()}:
+        return FAIL, f"{found}: языка rus нет (текст с кадров в --frames describe не распознается)", fix
+    return OK, f"{found}: язык rus есть", None
+
+
+# --- служба ---
+
+
+def _install(env: Env) -> str:
+    return env.in_project("uv run media-transcribe install")
+
+
+def _plist(env: Env) -> Outcome:
+    plist = launchagent.plist_path(env.user)
+    if not plist.is_file():
+        return FAIL, f"нет {plist}: служба не поставлена", _install(env)
+    lint = env.run(["/usr/bin/plutil", "-lint", str(plist)], PROGRAM_TIMEOUT)
+    if lint.returncode != 0:
+        return FAIL, f"plutil -lint: {_first_line(_output(lint))[:200]}", _install(env)
+    data = plistlib.loads(plist.read_bytes())
+    args = cast(JSON, data).get("ProgramArguments") if isinstance(data, dict) else None
+    python = cast(list[object], args)[0] if isinstance(args, list) and args else None
+    if not isinstance(python, str):
+        return FAIL, "в plist нет ProgramArguments", _install(env)
+    if not os.access(python, os.X_OK):
+        why = f"python службы не найден: {python} (проект перенесли или .venv удалён)"
+        return FAIL, why, env.in_project("uv sync && uv run media-transcribe install")
+    return OK, f"{plist.name}: python {python}", None
+
+
+def _launchd(env: Env) -> Outcome:
+    target = f"gui/{env.uid}/{launchagent.LABEL}"
+    done = env.run(["/bin/launchctl", "print", target], PROGRAM_TIMEOUT)
+    if done.returncode != 0:
+        return FAIL, f"launchd не знает службу {target}", _install(env)
+    m = re.search(r"^\s*state = (\S+)", done.stdout or "", re.MULTILINE)
+    state = m.group(1) if m else "?"
+    if state != "running":
+        return FAIL, f"state = {state}; журнал: {env.paths.log}", f"tail -n 30 {env.paths.log}; затем {_install(env)}"
+    return OK, "state = running", None
+
+
+def _open_link(env: Env) -> tuple[Link | None, str]:
+    """Соединение со службой или причина, почему его нет."""
+    try:
+        return env.connect(env.paths.socket), ""
+    except NotRunning:
+        return None, f"{NOT_RUNNING} (сокет {env.paths.socket} не отвечает)"
+    except Exception as exc:  # служба зависла, сокет оборвался, ответ не JSON
+        return None, f"служба не ответила на hello: {_why(exc)}"
+
+
+def _socket(env: Env, link: Link | None, link_error: str) -> Outcome:
+    if link is None:
+        return FAIL, link_error, _install(env)
+    hello = link.hello
+    server, v = hello.get("server"), hello.get("v")
+    caps = {str(c) for c in cast(list[object], hello.get("caps") or [])}
+    missing = sorted(set(protocol.CAPS) - caps)
+    if server != __version__ or v != protocol.VERSION or missing:
+        why = f"служба {server}, протокол {v}; у этого кода {__version__}, протокол {protocol.VERSION}"
+        tail = f"; нет возможностей: {', '.join(missing)}" if missing else ""
+        return WARN, f"служба на другом коде: {why}{tail}", f"{_install(env)}   # перезапуск службы на этом коде"
+    return OK, f"служба {server}, протокол {v}, caps: {', '.join(sorted(caps))}", None
+
+
+def _status(link: Link | None, link_error: str) -> tuple[JSON | None, str]:
+    """Ответ `status` для проверок, которым нужна служба; не вышло — причина."""
+    if link is None:
+        return None, link_error
+    try:
+        return link.request("status"), ""
+    except Exception as exc:
+        return None, f"служба не ответила на status: {_why(exc)}"
+
+
+# --- Krisp, мост, YouTube ---
+
+
+def key_command() -> list[str]:
+    """Проверка ключа Krisp: только наличие записи. Без `-w` и `-g` security значение не читает и не печатает."""
+    return [SECURITY, "find-generic-password", "-s", KEYCHAIN_SERVICE, "-a", "token"]
+
+
+def _krisp_key(env: Env) -> Outcome:
+    done = env.run(key_command(), PROGRAM_TIMEOUT)  # вывод (атрибуты записи) не показываем
+    if done.returncode == 0:
+        return OK, f"запись {KEYCHAIN_SERVICE}/token есть (значение не читалось)", None
+    if done.returncode == ITEM_NOT_FOUND:
+        add = f"security add-generic-password -U -s {KEYCHAIN_SERVICE} -a token -w   # ключ спросит скрыто"
+        return FAIL, f"в Связке нет записи {KEYCHAIN_SERVICE}/token", add
+    return FAIL, f"security: код {done.returncode} (Связка заперта?)", "откройте «Связку ключей» и разблокируйте login"
+
+
+_BRIDGE_FIX: Final[dict[str, str]] = {
+    E.NO_BRIDGE: f"откройте Chrome с расширением «Мост»; проверка: {BRIDGE_CLI} status",
+    E.NOT_LOGGED_IN: "войдите в app.krisp.ai в профиле Chrome, где стоит мост",
+    E.PROFILE_NOT_RUNNING: f"откройте Chrome в профиле с Krisp; проверка: {BRIDGE_CLI} status",
+    E.AMBIGUOUS_PROFILE: f"{BRIDGE_CLI} default <почта профиля с Krisp>",
+    E.WRONG_PROFILE: f"{BRIDGE_CLI} bind krisp <почта профиля с Krisp>",
+    E.SHAPE: f"обновите мост (git pull, «Обновить» в chrome://extensions); {BRIDGE_CLI} status",
+}
+
+
+def _bridge_krisp(env: Env) -> Outcome:
+    try:
+        res = env.bridge_call("krisp.list", {"page": 1, "limit": 1})
+    except MTError as err:
+        return FAIL, f"{err.code}: {err.message}", _BRIDGE_FIX.get(err.code, f"{BRIDGE_CLI} status")
+    if not isinstance(res, dict) or "rows" not in res:
+        return FAIL, "мост krisp.list: ответ не той формы", _BRIDGE_FIX[E.SHAPE]
+    return OK, "мост отвечает, вход в Krisp есть", None
+
+
+def _queue(env: Env, status: JSON | None, status_error: str, key: str) -> JSON | Outcome:
+    """`queue.<key>` из ответа `status`; службы нет — готовый итог `fail` «служба не запущена»."""
+    if status is None:
+        return FAIL, status_error, _install(env)
+    raw_queue = status.get("queue")
+    queue = cast(JSON, raw_queue) if isinstance(raw_queue, dict) else {}
+    raw = queue.get(key)
+    return cast(JSON, raw) if isinstance(raw, dict) else {}
+
+
+def _youtube(env: Env, status: JSON | None, status_error: str) -> Outcome:
+    yt = _queue(env, status, status_error, "youtube")
+    if isinstance(yt, tuple):
+        return yt
+    logged = yt.get("logged_in")
+    if logged is True:
+        return OK, f"вход есть (проверено {yt.get('checked') or '?'})", None
+    fix = f"{BRIDGE_CLI} bind youtube <почта профиля>; войти в YouTube в этом профиле Chrome"
+    if logged is False:
+        return WARN, f"нет входа: {yt.get('reason') or 'причина не указана'}", fix
+    return WARN, "служба ещё не проверяла вход (раз в 2 часа и при отказе гостю)", fix
+
+
+def _krisp_probe(env: Env, status: JSON | None, status_error: str) -> Outcome:
+    krisp = _queue(env, status, status_error, "krisp")
+    if isinstance(krisp, tuple):
+        return krisp
+    if krisp.get("last_probe") is None:
+        return WARN, "тестовая встреча не задана: ежедневной пробы нет", "media-transcribe krisp probe --create"
+    if krisp.get("ok"):
+        return OK, f"проба в порядке ({krisp['last_probe']})", None
+    raw_err = krisp.get("error")
+    e = cast(JSON, raw_err) if isinstance(raw_err, dict) else {}
+    why = f"последняя проба не прошла ({krisp['last_probe']}): {e.get('code')}: {e.get('message')}"
+    return FAIL, why, "media-transcribe krisp probe"
+
+
+# --- приложение и прочее ---
+
+
+def _milena(env: Env) -> Outcome:
+    done = env.run(["/usr/bin/say", "-v", "?"], PROGRAM_TIMEOUT)
+    if any(line.split(" ", 1)[0] == "Milena" for line in (done.stdout or "").splitlines()):
+        return OK, "голос Milena установлен", None
+    fix = "Системные настройки → Универсальный доступ → Устный контент → Системный голос → Управление голосами → Milena"
+    return WARN, "голоса Milena нет: krisp probe --create не синтезирует речь", fix
+
+
+def _certificate(env: Env) -> Outcome:
+    keychain = env.user / "Library/Keychains/login.keychain-db"
+    done = env.run([SECURITY, "find-identity", "-p", "codesigning", str(keychain)], PROGRAM_TIMEOUT)
+    if f'"{CERT_NAME}"' in (done.stdout or ""):
+        return OK, "есть в связке login", None
+    why = "нет в связке login: приложение подпишется ad-hoc, разрешения сбросятся при пересборке"
+    return WARN, why, env.in_project("tools/make-signing-identity.sh")
+
+
+def designated(text: str) -> str | None:
+    """Строка `designated => …` из вывода `codesign -d -r-`."""
+    return next((line.strip() for line in text.splitlines() if line.strip().startswith("designated =>")), None)
+
+
+def _rebuild(env: Env) -> str:
+    return env.in_project(f"app/scripts/bundle.sh && ditto app/build/{APP_NAME} {env.app}")
+
+
+def _app_signature(env: Env) -> Outcome:  # noqa: PLR0911 — по выходу на ступень проверки подписи
+    app = env.app
+    if not app.is_dir():
+        return WARN, f"нет {app}: приложения в строке меню нет (всё работает из консоли)", _rebuild(env)
+    verify = env.run([CODESIGN, "--verify", "--deep", "--strict", str(app)], PROGRAM_TIMEOUT)
+    if verify.returncode != 0:
+        return FAIL, f"подпись не валидна: {_first_line(_output(verify))[:200]}", _rebuild(env)
+    req = designated(_output(env.run([CODESIGN, "-d", "-r-", str(app)], PROGRAM_TIMEOUT)))
+    if req is None:
+        return FAIL, "codesign -d -r- не показал требование к подписи", _rebuild(env)
+    if "cdhash" in req:
+        why = "подпись ad-hoc: разрешение на уведомления и автозапуск сбросится при каждой пересборке"
+        return FAIL, why, f"{env.in_project('tools/make-signing-identity.sh')}; затем {_rebuild(env)}"
+    ref_file = env.requirement_file
+    if not ref_file.is_file():
+        return WARN, f"эталона нет ({ref_file}); сейчас: {req}", f"{_rebuild(env)}   # bundle.sh запишет эталон"
+    ref = ref_file.read_text(encoding="utf-8").strip()
+    if req != ref:
+        why = f"требование к подписи изменилось — разрешения могли сброситься. Эталон: {ref}; приложение: {req}"
+        return FAIL, why, f"проверьте сертификат «{CERT_NAME}» и пересоберите: {_rebuild(env)}"
+    return OK, f"валидна, совпадает с эталоном: {req}", None
+
+
+def _app_build(env: Env) -> Outcome:
+    info = env.app / "Contents" / "Info.plist"
+    if not info.is_file():
+        return WARN, f"нет {info}", _rebuild(env)
+    data = plistlib.loads(info.read_bytes())
+    build = str(cast(JSON, data).get("CFBundleVersion")) if isinstance(data, dict) else "?"
+    if env.project is None or not (env.project / ".git").exists():
+        return OK, f"сборка {build}; сверка с git пропущена: папка проекта — не git-репозиторий", None
+    done = env.run(["git", "-C", str(env.project), "rev-list", "--count", "HEAD"], PROGRAM_TIMEOUT)
+    head = (done.stdout or "").strip() if done.returncode == 0 else ""
+    if not head:
+        return OK, f"сборка {build}; сверка с git пропущена: git ответил кодом {done.returncode}", None
+    if build != head:
+        return WARN, f"приложение собрано из другой версии кода: сборка {build}, коммитов {head}", _rebuild(env)
+    return OK, f"сборка {build} = число коммитов в репозитории", None
+
+
+def _command(env: Env) -> Outcome:
+    found = shutil.which("media-transcribe", path=env.path_env)
+    fix = f"uv tool install -e {env.project or '<папка проекта>'} && uv tool update-shell"
+    # `uv run` кладёт .venv проекта в PATH: агенту в другой папке эта команда не видна
+    if found and "/.venv/" in str(Path(found).resolve()):
+        return WARN, f"найдена только {found} (venv проекта под uv run), а не копия uv tool", fix
+    if found:
+        return OK, found, None
+    return WARN, "команды media-transcribe нет в PATH: агенты её не найдут", fix
+
+
+def _skill(env: Env) -> Outcome:
+    link = env.user / ".claude/skills/media-transcribe"
+    if (link / "SKILL.md").is_file():
+        target = f" → {link.readlink()}" if link.is_symlink() else ""
+        return OK, f"{link}{target}", None
+    fix = f'mkdir -p ~/.claude/skills && ln -sfn "{env.project or "<папка проекта>"}/skills/media-transcribe" {link}'
+    return WARN, f"нет {link}/SKILL.md: агенты Claude Code не знают о команде", fix
+
+
+# --- итог ---
+
+
+def summary(checks: list[Check]) -> dict[str, int]:
+    return {s: sum(1 for c in checks if c.status == s) for s in (OK, WARN, FAIL)}
+
+
+_MARK: Final = {OK: "ok  ", WARN: "warn", FAIL: "FAIL"}
+
+
+def format_checks(checks: list[Check]) -> str:
+    """Для человека: строка на проверку, под ней — что сделать; в конце — итог."""
+    lines: list[str] = []
+    for c in checks:
+        lines.append(f"{_MARK[c.status]}  {c.title}: {c.detail}")
+        if c.fix and c.status != OK:
+            lines.append(f"      исправить: {c.fix}")
+    n = summary(checks)
+    lines.append(f"итог: ok {n[OK]}, warn {n[WARN]}, fail {n[FAIL]}")
+    return "\n".join(lines)

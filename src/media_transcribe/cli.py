@@ -1,10 +1,11 @@
 """Команда `media-transcribe` (docs/architecture.md, «CLI»).
 
-Всё, кроме `serve`, `install` и `uninstall`, идёт в службу через сокет (ADR 0004: пишет только служба).
+Всё, кроме `serve`, `install`, `uninstall` и `doctor`, идёт в службу через сокет (ADR 0004: пишет только служба).
 Коды выхода: 0 — готово, 1 — служба ответила ошибкой, 2 — неверные аргументы, 3 — служба не запущена,
 4 — `add`: запись уже расшифрована (реестр), задание не поставлено; заново — `add --again`,
 5 — `add --wait`: задание не дошло до готовности (failed, dead, cancelled или ждёт решения `decide`),
-6 — `add --wait --timeout`: срок ожидания вышел, задание продолжает идти.
+6 — `add --wait --timeout`: срок ожидания вышел, задание продолжает идти,
+7 — `doctor`: хотя бы одна проверка установки с итогом `fail` (adapters/doctor.py; службы `doctor` не нужна).
 
 `--json` (у всех команд, что печатают): в stdout один JSON-объект с ключом `ok`; сбой — `{"ok": false, "error":
 {"code", "message"}}`, код выхода тот же, что без `--json`. Ход `add --wait` — в stderr и при `--json`.
@@ -23,7 +24,7 @@ from pathlib import Path
 from typing import NoReturn, cast
 
 from . import __version__
-from .adapters import fetchers, krisp_probe, krisp_steps, launchagent
+from .adapters import doctor, fetchers, krisp_probe, krisp_steps, launchagent
 from .adapters.audio import FfmpegAudio
 from .adapters.bridge import Bridge
 from .adapters.chrome_profile import ChromeProfileLauncher
@@ -41,6 +42,7 @@ from .core import jobkey
 from .core.errors import MTError
 
 EXIT_ERROR, EXIT_USAGE, EXIT_NOT_RUNNING, EXIT_ALREADY, EXIT_JOB_FAILED, EXIT_WAIT_TIMEOUT = 1, 2, 3, 4, 5, 6
+EXIT_DOCTOR_FAIL = 7  # `doctor`: есть проверка с итогом fail
 # Состояния, в которых `add --wait` перестаёт ждать с кодом 5 (`failed` — временная ошибка: служба повторит сама).
 _STOPPED = frozenset({"failed", "dead", "cancelled"})
 PROGRESS_STEP = 0.1  # `add --wait` пишет ход шага в stderr, когда доля ушла вперёд хотя бы на столько
@@ -51,6 +53,7 @@ TIMED_OUT = (
 )
 NOT_RUNNING = (
     "служба media-transcribe не запущена.\n"
+    "Что не так с установкой и как исправить: media-transcribe doctor\n"
     "Поставить её в автозапуск: media-transcribe install; запустить разово в этом окне: media-transcribe serve"
 )
 
@@ -166,6 +169,14 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 — по стр�
     st_cmd.add_argument("value", nargs="?", help="новое значение; пустая строка — вернуть умолчание")
     _json_flag(st_cmd)
 
+    doc = sub.add_parser(
+        "doctor",
+        help="проверить установку: программы, службу, Krisp, мост, приложение; у каждой проверки — как исправить",
+        description="Независимые проверки с итогом ok, warn или fail; служба не нужна. Код выхода 0 — fail нет, "
+        f"{EXIT_DOCTOR_FAIL} — есть. Ничего не меняет; ключ Krisp — только наличие записи в Связке.",
+    )
+    _json_flag(doc)
+
     sub.add_parser("serve", help="служба (её запускает launchd)")
     sub.add_parser("install", help="поставить LaunchAgent")
     sub.add_parser("uninstall", help="убрать LaunchAgent")
@@ -185,6 +196,8 @@ def main(argv: list[str] | None = None) -> int:  # noqa: PLR0911 — по вых
         return run_serve(paths, real_ports(paths))
     if cmd in ("install", "uninstall"):
         return _launch(cmd, paths)
+    if cmd == "doctor":
+        return run_doctor(args, doctor.Env(paths))
     if cmd == "add" and args.timeout is not None and not args.wait:
         return _fail(args, "USAGE", "--timeout нужен вместе с --wait", EXIT_USAGE)
     try:
@@ -215,6 +228,17 @@ def _fail(args: argparse.Namespace, code: str, message: str, exit_code: int, tex
 def _emit(args: argparse.Namespace, data: JSON, text: str, *, ok: bool = True) -> None:
     """Результат команды: с `--json` — объект с `ok` и данными, иначе — `text`."""
     print(_dump({"ok": ok, **data}) if args.json else text)
+
+
+def run_doctor(args: argparse.Namespace, env: doctor.Env) -> int:
+    """`doctor`: все проверки, итог для человека или JSON; есть `fail` — код `EXIT_DOCTOR_FAIL`."""
+    checks = doctor.run_checks(env)
+    failed = [c.name for c in checks if c.status == doctor.FAIL]
+    data: JSON = {"checks": [c.view() for c in checks], "summary": doctor.summary(checks)}
+    if failed:
+        data["error"] = {"code": "DOCTOR_FAIL", "message": f"проверки с итогом fail: {', '.join(failed)}"}
+    _emit(args, data, doctor.format_checks(checks), ok=not failed)
+    return EXIT_DOCTOR_FAIL if failed else 0
 
 
 def _launch(cmd: str, paths: Paths) -> int:

@@ -166,7 +166,12 @@ open ~/Applications/MediaTranscribeBar.app
 
 Проверка: в строке меню значок «звуковая волна»; открыв его, вы видите «Krisp работает …» и поле «Добавить». Надпись
 «Служба не запущена» — вернитесь к шагу 3.
-Подпись — запомните эталон, он понадобится при сбоях:
+Подпись: после подписи `bundle.sh` печатает `codesign -d -r-` и сверяет требование к подписи (строка `designated`)
+с эталоном `~/Library/Application Support/media-transcribe/app-requirement.txt`. Первая сборка, подписанная
+сертификатом, записывает эталон («Эталон требования записан: …»). Дальше требование изменилось или подпись ad-hoc —
+громкое «ВНИМАНИЕ» в выводе: разрешение на уведомления и вход могут сброситься. Смена нарочная (новый сертификат) —
+удалите файл эталона, следующая сборка запишет новый. Установленное приложение с эталоном сверяет
+`media-transcribe doctor`. Вручную:
 
 ```bash
 codesign -d -r- ~/Applications/MediaTranscribeBar.app 2>&1 | grep designated
@@ -213,6 +218,16 @@ ls -l ~/.claude/skills/media-transcribe/SKILL.md       # файл виден п�
 
 После этого агент сам зовёт `media-transcribe`, когда просят расшифровать видео. Правила — [usage.md](usage.md#для-агентов).
 
+## Проверка установки
+
+```bash
+media-transcribe doctor            # в конце «итог: ok N, warn M, fail 0»; код выхода 0
+```
+
+`fail` — что-то из шагов 1–9 не сделано или сломано: под строкой — команда исправления. `warn` — необязательное
+(голос Milena, приложение, вход в YouTube, тестовая встреча, команда или навык); подробности —
+[usage.md](usage.md#проверка-установки-doctor).
+
 ## Обновление
 
 ```bash
@@ -227,8 +242,9 @@ uv run media-transcribe status
 - **Приложение** — когда менялась папка `app/` или протокол ([reference/protocol.md](reference/protocol.md)); признак —
   экран «Версии не совпадают». Выйдите из приложения, затем `app/scripts/bundle.sh`,
   `ditto app/build/MediaTranscribeBar.app ~/Applications/MediaTranscribeBar.app`, `open ~/Applications/MediaTranscribeBar.app`.
-  С тем же сертификатом разрешения должны сохраниться (не проверено на повторной пересборке: сверьте
-  `codesign -d -r-` до и после — строка `designated` должна совпасть).
+  С тем же сертификатом разрешения должны сохраниться (не проверено на повторной пересборке). Строку `designated`
+  с эталоном сверяет сам `bundle.sh` — нет «ВНИМАНИЕ» в его выводе, значит совпала; после установки —
+  `media-transcribe doctor`, строка «подпись приложения».
 - **Команда для агентов** — копия `-e` обновляется сама (это ссылка на исходники); копия `--from` —
   `uv tool upgrade media-transcribe`.
 - **Мост** — своим `git pull` и кнопкой «Обновить» у расширения в `chrome://extensions`.
@@ -264,7 +280,15 @@ ls ~/Library/LaunchAgents | grep media-transcribe                           # п
 
 ## Если что-то не так
 
-Сначала — журнал и состояние:
+Сначала — `doctor`: он проверяет всё из шагов 1–11 и у каждой проблемы печатает команду исправления.
+
+```bash
+uv run media-transcribe doctor            # строки ok / warn / FAIL; под каждой проблемой — «исправить: …»
+uv run media-transcribe doctor --json     # то же для агента; код выхода 7, если есть fail
+```
+
+Службе он не нужен. Описание проверок и итогов — [usage.md](usage.md#проверка-установки-doctor). Дальше — журнал
+и состояние:
 
 ```bash
 tail -n 30 ~/Library/Logs/media-transcribe/service.log
@@ -275,7 +299,7 @@ uv run media-transcribe status
 
 | Симптом | Проверка | Что делать |
 |---|---|---|
-| `media-transcribe` отвечает «служба media-transcribe не запущена», код 3 | `launchctl print gui/$(id -u)/com.latark.media-transcribe` — «Could not find service» | `uv run media-transcribe install` из папки проекта |
+| `media-transcribe` отвечает «служба media-transcribe не запущена», код 3; `doctor` — FAIL у «LaunchAgent службы» или «служба в launchd» | `launchctl print gui/$(id -u)/com.latark.media-transcribe` — «Could not find service» | `uv run media-transcribe install` из папки проекта |
 | Служба есть, но `state` не `running` | `tail -n 30` журнала; `plutil -lint ~/Library/LaunchAgents/com.latark.media-transcribe.plist` — «OK» | исправить причину из журнала; повторить `install` |
 | В plist путь к python, которого нет (проект перенесли, `.venv` удалён) | `plutil -p ~/Library/LaunchAgents/com.latark.media-transcribe.plist \| grep python` и `ls` этого пути | `uv sync`, затем `uv run media-transcribe install` из папки проекта |
 | Служба отключена | `launchctl print-disabled gui/$(id -u) \| grep media-transcribe` — `disabled` (не проверено: по launchd.info) | `launchctl enable gui/$(id -u)/com.latark.media-transcribe`, затем `install` |
@@ -293,9 +317,10 @@ uv run media-transcribe status
 ### Подпись, разрешения, уведомления
 
 - Приложение просит разрешения заново или пропало из «Объектов входа» — подпись изменилась после пересборки.
-  Сравните `codesign -d -r- ~/Applications/MediaTranscribeBar.app 2>&1 | grep designated` с записанным после
-  установки: хеш после `certificate leaf =` должен совпасть. Не совпал — сертификат пересоздавали или собрали без
-  него (в выводе `bundle.sh` будет «Подпись: ad-hoc»): сделайте `tools/make-signing-identity.sh`, пересоберите.
+  `media-transcribe doctor`, строка «подпись приложения», сравнивает требование к подписи установленного приложения
+  с эталоном (`app-requirement.txt`, его пишет `bundle.sh`): хеш после `certificate leaf =` должен совпасть. Не
+  совпал — сертификат пересоздавали или собрали без него (в выводе `bundle.sh` будет «Подпись: ad-hoc» и
+  «ВНИМАНИЕ»): сделайте `tools/make-signing-identity.sh`, пересоберите.
 - Нет уведомлений: «Системные настройки → Уведомления → Media Transcribe» — разрешить. Отказ после первого
   запроса меняется только там (по общему поведению macOS — не проверено на этом приложении).
 - Уведомления работают только из `.app`: голый бинарник из `.build` их показать не может.

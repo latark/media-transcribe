@@ -4,6 +4,8 @@
 # разрешения и автозапуск не сбрасывались при каждой пересборке. CFBundleVersion — число коммитов в ветке.
 # Кладёт значок (scripts/make-icon.swift → AppIcon.icns) и агент автозапуска
 # Contents/Library/LaunchAgents/<id>.plist (регистрирует само приложение через SMAppService).
+# После подписи печатает `codesign -d -r-` и сверяет требование к подписи с эталоном вне репозитория
+# (scripts/requirement.sh; первая подписанная сборка его записывает): изменилось или ad-hoc — громкое предупреждение.
 # Результат: app/build/MediaTranscribeBar.app. Без песочницы; LSUIElement — приложения нет в Dock.
 # Запуск: app/scripts/bundle.sh   (откуда угодно)
 set -euo pipefail
@@ -86,4 +88,6 @@ else
 fi
 codesign --force --sign "$SIGN_WITH" --identifier "$BUNDLE_ID" "$OUT"
 codesign --verify --strict "$OUT"
+# Требование к подписи против эталона вне репозитория: изменилось или ad-hoc — громкое предупреждение (разрешения).
+"$APP_DIR/scripts/requirement.sh" "$OUT"
 echo "Собрано: $OUT (версия $VERSION, сборка $BUILD)"

@@ -26,7 +26,8 @@ class Client:
             raise NotRunning(str(path)) from exc
         self._file = self._sock.makefile("rb")
         self._next = 0
-        self.server_version = str(self.request("hello", {"v": PROTOCOL_VERSION, "client": client}).get("server"))
+        self.hello = self.request("hello", {"v": PROTOCOL_VERSION, "client": client})  # v, min_v, caps, server
+        self.server_version = str(self.hello.get("server"))
 
     def request(self, op: str, args: JSON | None = None) -> JSON:
         self._next += 1

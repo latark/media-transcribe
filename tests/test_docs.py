@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DOCS = [ROOT / "README.md", ROOT / "AGENTS.md", *sorted((ROOT / "docs").rglob("*.md"))]
 SKILL = ROOT / "skills" / "media-transcribe" / "SKILL.md"
 # Команды проверяются во всех документах и в навыке. Исключение — improvements.md: это предложения, в них нарочно
-# названы команды и ключи, которых ещё нет (`doctor`, `uninstall --purge`). Справка cli.md сама создана из парсера.
+# названы команды и ключи, которых ещё нет (`uninstall --purge`, `install --agent`). Справка cli.md — из парсера.
 SKIPPED = {ROOT / "docs" / "improvements.md", ROOT / "docs" / "reference" / "cli.md"}
 TEXTS = [*(p for p in DOCS if p not in SKIPPED), SKILL]
 SKILL_DESCRIPTION_MAX = 1024
@@ -120,7 +120,7 @@ def test_command_finder_sees_commands_and_ignores_paths() -> None:
 
 def test_command_checker_catches_unknown_command_subcommand_and_flag() -> None:
     assert command_problems("`media-transcribe add x --wait --json` `media-transcribe krisp space`") == []
-    assert command_problems("`media-transcribe doctor`") == ["media-transcribe doctor: такой команды нет"]
+    assert command_problems("`media-transcribe bootstrap`") == ["media-transcribe bootstrap: такой команды нет"]
     assert command_problems("`media-transcribe krisp nope`") == ["media-transcribe krisp nope: такой подкоманды нет"]
     assert command_problems("`media-transcribe add x --nope`") == ["media-transcribe add: флага --nope нет"]
 
@@ -160,6 +160,7 @@ def test_exit_code_table_matches_cli() -> None:
         cli.EXIT_ALREADY,
         cli.EXIT_JOB_FAILED,
         cli.EXIT_WAIT_TIMEOUT,
+        cli.EXIT_DOCTOR_FAIL,
     }
     assert codes == in_code
 

@@ -9,12 +9,12 @@
 
 ```
 usage: media-transcribe [-h]
-                        {add,status,show,pause,resume,cancel,forget,decide,retry,speakers,krisp,settings,serve,install,uninstall} ...
+                        {add,status,show,pause,resume,cancel,forget,decide,retry,speakers,krisp,settings,doctor,serve,install,uninstall} ...
 
 Ссылка или файл → расшифровка и кадры
 
 positional arguments:
-  {add,status,show,pause,resume,cancel,forget,decide,retry,speakers,krisp,settings,serve,install,uninstall}
+  {add,status,show,pause,resume,cancel,forget,decide,retry,speakers,krisp,settings,doctor,serve,install,uninstall}
     add                 поставить ссылку или файл в очередь
     status              очередь и последние задания
     show                задание или готовая запись: состояние, папка результата, файлы,
@@ -28,6 +28,8 @@ positional arguments:
     speakers            имена спикеров задания: ключ=имя; без имён — список
     krisp               Krisp вне заданий: место, проба
     settings            настройки службы: без аргументов — показать; ключ значение — изменить
+    doctor              проверить установку: программы, службу, Krisp, мост, приложение; у каждой
+                        проверки — как исправить
     serve               служба (её запускает launchd)
     install             поставить LaunchAgent
     uninstall           убрать LaunchAgent
@@ -237,6 +239,19 @@ krisp_limit_bytes (байт; 0 или пусто — вернуть умолча
 positional arguments:
   key         extra_hosts | krisp_limit_bytes
   value       новое значение; пустая строка — вернуть умолчание
+
+options:
+  -h, --help  show this help message and exit
+  --json      машиночитаемый ответ: один JSON-объект в stdout
+```
+
+## media-transcribe doctor
+
+```
+usage: media-transcribe doctor [-h] [--json]
+
+Независимые проверки с итогом ok, warn или fail; служба не нужна. Код выхода 0 — fail нет, 7 —
+есть. Ничего не меняет; ключ Krisp — только наличие записи в Связке.
 
 options:
   -h, --help  show this help message and exit
