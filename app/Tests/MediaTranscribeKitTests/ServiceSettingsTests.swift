@@ -14,6 +14,55 @@ struct ServiceSettingsLogicTests {
     #expect(hostsText(["a.org", "b.org"]) == "a.org, b.org")
   }
 
+  @Test func hostsCleaning() {
+    #expect(
+      parseHosts("https://Example.org/путь?q=1, http://a.b:8080/x#y") == ["example.org", "a.b"])
+    #expect(parseHosts("Example.ORG. https://") == ["example.org"])
+    #expect(cleanHost("user@site.ru/") == "site.ru")
+    #expect(cleanHost("///") == nil)
+  }
+
+  private static let known = [
+    KnownSite(site: "youtube", title: "YouTube", domains: ["youtube.com", "youtu.be"]),
+    KnownSite(site: "rutube", title: "Rutube", domains: ["rutube.ru"]),
+  ]
+
+  @Test func addHostLogic() {
+    let k = Self.known
+    #expect(addHost("  ", known: k, mine: []) == .empty)
+    #expect(addHost("https://Example.org/a", known: k, mine: []) == .add(["example.org"]))
+    #expect(addHost("b.org", known: k, mine: ["a.org"]) == .add(["a.org", "b.org"]))
+    #expect(addHost("a.org", known: k, mine: ["a.org"]) == .alreadyListed)
+    #expect(addHost("rutube.ru", known: k, mine: []) == .alreadyListed)
+    #expect(addHost("m.youtube.com", known: k, mine: []) == .alreadyListed)
+    #expect(addHost("notyoutube.com", known: k, mine: []) == .add(["notyoutube.com"]))
+    #expect(
+      addHost("a.org, rutube.ru, c.org", known: k, mine: ["a.org"]) == .add(["a.org", "c.org"]))
+    #expect(addHost("a.org", known: [], mine: []) == .add(["a.org"]))
+  }
+
+  @Test func removeHostLogic() {
+    #expect(removeHost("a.org", from: ["a.org", "b.org"]) == ["b.org"])
+    #expect(removeHost("x.org", from: ["a.org"]) == ["a.org"])
+    #expect(removeHost("a.org", from: []).isEmpty)
+  }
+
+  @Test func decodeKnownSites() throws {
+    let with = Data(
+      #"{"extra_hosts":[],"krisp_limit_bytes":1,"krisp_limit_default_bytes":2,"known_sites":[{"site":"vk","title":"VK Видео","domains":["vk.com","vk.ru"]}]}"#
+        .utf8)
+    let decoded = try JSONDecoder().decode(ServiceSettings.self, from: with)
+    #expect(
+      decoded.knownSites == [
+        KnownSite(site: "vk", title: "VK Видео", domains: ["vk.com", "vk.ru"])
+      ])
+    // Старая служба без поля.
+    let without = Data(
+      #"{"extra_hosts":["a.org"],"krisp_limit_bytes":1,"krisp_limit_default_bytes":2}"#.utf8)
+    let old = try JSONDecoder().decode(ServiceSettings.self, from: without)
+    #expect(old.knownSites.isEmpty && old.extraHosts == ["a.org"])
+  }
+
   @Test func limitConversion() {
     #expect(limitBytes(fromGB: "10") == 10_000_000_000)
     #expect(limitBytes(fromGB: " 7,5 ") == 7_500_000_000)

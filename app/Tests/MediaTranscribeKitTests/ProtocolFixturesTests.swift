@@ -94,6 +94,8 @@ struct ProtocolFixturesTests {
     #expect(youtube.loggedIn == true && youtube.reason == nil)
     let settings: ServiceSettings = try Contract.result("settings_get").decoded()
     #expect(settings.extraHosts == ["example.org"] && settings.krispLimitBytes == 10_000_000_000)
+    #expect(
+      settings.knownSites.first?.site == "youtube" && settings.knownSites.first?.title == "YouTube")
     for name in [
       "pause", "resume", "cancel", "retry", "decide", "forget", "settings_set", "subscribe",
     ] {

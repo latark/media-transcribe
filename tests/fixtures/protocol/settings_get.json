@@ -11,7 +11,18 @@
         "example.org"
       ],
       "krisp_limit_bytes": 10000000000,
-      "krisp_limit_default_bytes": 10000000000
+      "krisp_limit_default_bytes": 10000000000,
+      "known_sites": [
+        {
+          "site": "youtube",
+          "title": "YouTube",
+          "domains": [
+            "youtube.com",
+            "youtu.be",
+            "youtube-nocookie.com"
+          ]
+        }
+      ]
     }
   }
 }

@@ -533,7 +533,10 @@ def format_settings(res: JSON) -> str:
     hosts = cast(list[str], res.get("extra_hosts") or [])
     limit = cast(int, res["krisp_limit_bytes"])
     default = limit == res.get("krisp_limit_default_bytes")
-    return "\n".join([
+    known = "; ".join(
+        f"{s['title']} ({', '.join(s['domains'])})" for s in cast(list[dict[str, Any]], res.get("known_sites") or [])
+    )
+    return "\n".join(([f"известные площадки\t{known}"] if known else []) + [
         f"extra_hosts\t{', '.join(hosts) if hosts else '— (только известные площадки)'}",
         f"krisp_limit_bytes\t{limit}{' (по умолчанию)' if default else ''}",
     ])  # fmt: skip

@@ -19,6 +19,9 @@ SITES: dict[str, tuple[str, ...]] = {
     "getcourse": ("getcourse.ru",),
 }
 
+# Человеческие названия площадок для списка «известные площадки» (настройки приложения и CLI); ключи — как у `SITES`.
+SITE_TITLES: dict[str, str] = {"youtube": "YouTube", "rutube": "Rutube", "vk": "VK Видео", "getcourse": "GetCourse"}
+
 # Виды ключа, которые строит `parse`/`file_key`. Ключ другого вида — у задания, поставленного прежней версией
 # (площадку убрали из белого списка): оно живёт в базе и читается, но источник заново не обрабатывается.
 KEY_KINDS = frozenset({"youtube", "rutube", "vk", "url", "file"})
