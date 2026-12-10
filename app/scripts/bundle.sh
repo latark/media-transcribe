@@ -79,10 +79,10 @@ PLIST
 # подписываем им, иначе ad-hoc (`-`): работает, но хеш подписи каждый раз новый.
 if security find-identity -p codesigning 2>/dev/null | grep -q "\"$SIGN_IDENTITY\""; then
   SIGN_WITH="$SIGN_IDENTITY"
-  echo "Подпись: сертификат «$SIGN_IDENTITY»"
+  echo "Подпись: сертификат «${SIGN_IDENTITY}»"
 else
   SIGN_WITH="-"
-  echo "Подпись: ad-hoc (сертификата «$SIGN_IDENTITY» нет; создать: tools/make-signing-identity.sh)"
+  echo "Подпись: ad-hoc (сертификата «${SIGN_IDENTITY}» нет; создать: tools/make-signing-identity.sh)"
 fi
 codesign --force --sign "$SIGN_WITH" --identifier "$BUNDLE_ID" "$OUT"
 codesign --verify --strict "$OUT"
