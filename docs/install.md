@@ -4,6 +4,25 @@
 [«Если что-то не так»](#если-что-то-не-так). Пометка «не проверено» значит, что утверждение не прогонялось на живой
 системе. Как пользоваться после установки — [usage.md](usage.md).
 
+## Быстрая установка
+
+Из папки проекта, после `git clone`:
+
+```bash
+make bootstrap                 # или: tools/bootstrap.sh
+make bootstrap ARGS=--no-app   # без приложения в строке меню (нет Xcode Command Line Tools)
+```
+
+Скрипт [`tools/bootstrap.sh`](../tools/bootstrap.sh) проходит шаги 1–3, 8 (сертификат, сборка и запуск приложения)
+и 10–11 ниже и в конце запускает проверку `media-transcribe doctor`. Каждый
+шаг можно повторять: что уже сделано, он пропускает. Строка шага — `ок`, `пропущено` или `не ок` (причина рядом;
+остальные шаги идут дальше, код выхода 1). Программы берутся из [Brewfile](../Brewfile). Приложение пересобирается,
+только если номер сборки (число коммитов) изменился; всегда — `MT_BOOTSTRAP_REBUILD=1 make bootstrap`. Папку вместо
+ссылки навыка скрипт не трогает, а предупреждает.
+
+Руками остаются ключ Krisp (шаг 4) и мост с входом в Krisp (шаги 5–6): их нельзя сделать без вас, скрипт в конце
+печатает, что именно. Шаги ниже — те же действия по одному, с проверкой каждого: нужны, если `bootstrap` написал «не ок».
+
 Что нужно сразу, а что позже:
 
 | Шаг | Нужен для | Без него |
@@ -245,23 +264,37 @@ uv run media-transcribe status
 
 ## Удаление
 
-`media-transcribe uninstall` убирает только службу. Остальное — руками, в таком порядке:
+Одной командой:
 
-| Что | Где | Как убрать |
-|---|---|---|
-| Приложение и его автозапуск | `~/Applications/MediaTranscribeBar.app` | «Выйти» в меню приложения; выключить «Открывать при входе» в его настройках; `rm -r ~/Applications/MediaTranscribeBar.app`; запись в «Основные → Объекты входа» исчезнет после удаления или уберите её там |
-| Служба | `~/Library/LaunchAgents/com.latark.media-transcribe.plist` | `uv run media-transcribe uninstall` |
-| База очереди, рабочие папки заданий, журнал загрузок Krisp, сокет | `~/Library/Application Support/media-transcribe/` | `rm -r "$HOME/Library/Application Support/media-transcribe"` |
-| Журнал службы | `~/Library/Logs/media-transcribe/` | `rm -r ~/Library/Logs/media-transcribe` |
-| Сертификат подписи | связка login, «media-transcribe dev» | `security delete-identity -c "media-transcribe dev"` (не проверено) или «Связка ключей» → найти → удалить |
-| Команда для агентов | `~/.local/bin/media-transcribe` | `uv tool uninstall media-transcribe` |
-| Навык | `~/.claude/skills/media-transcribe` | `rm ~/.claude/skills/media-transcribe` (только ссылка) |
-| Среда проекта | `<папка проекта>/.venv` | удалить папку проекта или `.venv` |
-| Ключ Krisp | Связка, служба `expert-corpus-krisp` | **не удаляйте**, если пользуетесь expert-corpus: ключ общий. Иначе `security delete-generic-password -s expert-corpus-krisp -a token` |
+```bash
+uv run media-transcribe uninstall --dry-run      # печатает, что убрал бы --purge и что из этого есть; ничего не трогает
+uv run media-transcribe uninstall --purge        # убирает то, что в таблице помечено «да», после вопроса y/N
+uv run media-transcribe uninstall --purge --yes  # без вопроса (без терминала `--yes` обязателен)
+```
+
+Без флагов `uninstall` убирает только службу. `--purge` убирает строки таблицы с пометкой «да» в таком порядке:
+служба, приложение (перед этим завершается), корень службы, журнал, `uv tool`, ссылка навыка. Пути берутся из
+`MT_HOME`, `MT_OUT`, `MT_LOGS`, как их видит служба. Защита: удаляется только внутри домашней папки пользователя, никогда
+не папка результатов `MT_OUT` и не то, что её содержит или лежит в ней. Корень службы вне домашней папки (например,
+`MT_HOME=/tmp/…`) `--purge` не трогает: уберите его сами. Ссылка удаляется как ссылка; навык-папка не удаляется.
+Код выхода: 0 — готово, 1 — часть не убрана («не ок» в выводе), 2 — нет подтверждения.
+
+| Что | Где | `--purge` | Как убрать руками |
+|---|---|---|---|
+| Приложение и его автозапуск | `~/Applications/MediaTranscribeBar.app` | да | «Выйти» в меню приложения; `rm -r ~/Applications/MediaTranscribeBar.app`; запись в «Основные → Объекты входа» исчезнет после удаления или уберите её там |
+| Служба | `~/Library/LaunchAgents/com.latark.media-transcribe.plist` | да | `uv run media-transcribe uninstall` |
+| База очереди, рабочие папки заданий, журнал загрузок Krisp, сокет | `~/Library/Application Support/media-transcribe/` (`MT_HOME`) | да | `rm -r "$HOME/Library/Application Support/media-transcribe"` |
+| Журнал службы | `~/Library/Logs/media-transcribe/` (при `MT_LOGS` — только `service.log` в ней) | да | `rm -r ~/Library/Logs/media-transcribe` |
+| Команда для агентов | `~/.local/bin/media-transcribe` | да | `uv tool uninstall media-transcribe` |
+| Навык | `~/.claude/skills/media-transcribe` | да, только ссылка | `rm ~/.claude/skills/media-transcribe` (только ссылка) |
+| Сертификат подписи | связка login, «media-transcribe dev» | **нет** | `security delete-identity -c "media-transcribe dev"` (не проверено) или «Связка ключей» → найти → удалить |
+| Среда проекта | `<папка проекта>/.venv` | нет | удалить папку проекта или `.venv` |
+| Ключ Krisp | Связка, служба `expert-corpus-krisp` | **нет** | **не удаляйте**, если пользуетесь expert-corpus: ключ общий. Иначе `security delete-generic-password -s expert-corpus-krisp -a token` |
 
 Не удаляется само и не должно удаляться без вашего решения:
 
-- **`~/Documents/media-transcribe/` — ваши результаты** (расшифровки и кадры). `uninstall` и пункты выше их не трогают.
+- **`~/Documents/media-transcribe/` (`MT_OUT`) — ваши результаты** (расшифровки и кадры). `uninstall`, в том числе
+  `--purge`, и пункты выше их не трогают.
 - Тестовая встреча «mt: probe (не удалять)» в Krisp и записи о других встречах — в вашем аккаунте Krisp.
 - Мост и профиль Chrome для YouTube — отдельные проекты со своим удалением.
 

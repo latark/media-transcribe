@@ -32,7 +32,8 @@ positional arguments:
                         проверки — как исправить
     serve               служба (её запускает launchd)
     install             поставить LaunchAgent
-    uninstall           убрать LaunchAgent
+    uninstall           убрать LaunchAgent; с --purge — и всё остальное, с --dry-run — показать,
+                        что уберёт
 
 options:
   -h, --help            show this help message and exit
@@ -279,8 +280,16 @@ options:
 ## media-transcribe uninstall
 
 ```
-usage: media-transcribe uninstall [-h]
+usage: media-transcribe uninstall [-h] [--dry-run] [--purge] [--yes]
+
+Без флагов убирает только службу (LaunchAgent). --purge убирает ещё приложение в ~/Applications,
+корень службы (MT_HOME), журнал, команду uv tool и ссылку навыка. Никогда не трогает папку
+результатов (MT_OUT), сертификат подписи и ключ Krisp: как убрать их вручную, команда печатает.
 
 options:
   -h, --help  show this help message and exit
+  --dry-run   напечатать, что убрал бы --purge, и что из этого есть; ничего не трогать
+  --purge     убрать службу, приложение, корень службы, журнал, uv tool и ссылку навыка; без
+              терминала нужен --yes
+  --yes       с --purge: не спрашивать подтверждения (обязателен без терминала)
 ```

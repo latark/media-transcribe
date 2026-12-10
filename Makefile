@@ -1,4 +1,4 @@
-.PHONY: check py swift swift-bundle docs
+.PHONY: check py swift swift-bundle docs bootstrap
 check: py swift
 py:
 	uv run ruff format --check .
@@ -16,3 +16,6 @@ swift-bundle:
 # Справка по командам docs/reference/cli.md — из argparse; tests/test_docs.py падает, если файл разошёлся с парсером.
 docs:
 	uv run python tools/gen-cli-ref.py
+# Установка на этот Mac одной командой (шаги и «не ок» — в шапке tools/bootstrap.sh). Без приложения: make bootstrap ARGS=--no-app
+bootstrap:
+	tools/bootstrap.sh $(ARGS)
