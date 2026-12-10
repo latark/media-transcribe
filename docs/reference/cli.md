@@ -37,6 +37,18 @@ positional arguments:
 
 options:
   -h, --help            show this help message and exit
+
+примеры:
+# поставить и дождаться; в JSON — путь к результату
+media-transcribe add https://youtu.be/<id> --wait --json
+# уже расшифровано? где текст
+media-transcribe show https://youtu.be/<id> --json
+# очередь; что не так с установкой и как исправить
+media-transcribe status
+media-transcribe doctor
+
+коды выхода: 0 ок, 1 ошибка, 2 аргументы, 3 служба не запущена, 4 уже расшифровано, 5 задание не
+вышло, 6 срок --wait, 7 doctor нашёл fail
 ```
 
 ## media-transcribe add
@@ -67,6 +79,16 @@ options:
                         результата в stdout; код 0 готово, 4 уже было, 5 не вышло, 6 срок ожидания
   --timeout СЕК         с --wait: сколько секунд ждать; по сроку код 6, задание НЕ отменяется
   --json                машиночитаемый ответ: один JSON-объект в stdout
+
+примеры:
+# в очередь, номер задания сразу
+media-transcribe add https://youtu.be/<id>
+# ждать конца, итог одним JSON
+media-transcribe add https://youtu.be/<id> --wait --json
+# файл без кадров, речь на английском
+media-transcribe add ~/Movies/zoom.mp4 --frames none --lang en
+# расшифровать заново (без --again — код 4)
+media-transcribe add https://youtu.be/<id> --again
 ```
 
 ## media-transcribe status
@@ -92,6 +114,11 @@ positional arguments:
 options:
   -h, --help  show this help message and exit
   --json      машиночитаемый ответ: один JSON-объект в stdout
+
+примеры:
+media-transcribe show 42
+# job и result.dir — папка с transcript.md
+media-transcribe show https://youtu.be/<id> --json
 ```
 
 ## media-transcribe pause

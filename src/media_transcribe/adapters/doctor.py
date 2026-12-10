@@ -289,6 +289,14 @@ def _open_link(env: Env) -> tuple[Link | None, str]:
 
 def _socket(env: Env, link: Link | None, link_error: str) -> Outcome:
     if link is None:
+        if _launchd(env)[0] == OK:  # launchd держит процесс, а сокет молчит: служба зависла или слушает другой MT_HOME
+            target = f"gui/{env.uid}/{launchagent.LABEL}"
+            fix = f"tail -n 30 {env.paths.log}; затем launchctl kickstart -k {target}"
+            return (
+                FAIL,
+                f"{link_error}; при этом launchd: state = running — служба зависла или слушает другой сокет",
+                fix,
+            )
         return FAIL, link_error, _install(env)
     hello = link.hello
     server, v = hello.get("server"), hello.get("v")
@@ -352,7 +360,7 @@ def _bridge_krisp(env: Env) -> Outcome:
 def _queue(env: Env, status: JSON | None, status_error: str, key: str) -> JSON | Outcome:
     """`queue.<key>` из ответа `status`; службы нет — готовый итог `fail` «служба не запущена»."""
     if status is None:
-        return FAIL, status_error, _install(env)
+        return FAIL, status_error, "сначала исправьте проверку «сокет службы»: без неё эта не пройдёт"
     raw_queue = status.get("queue")
     queue = cast(JSON, raw_queue) if isinstance(raw_queue, dict) else {}
     raw = queue.get(key)
