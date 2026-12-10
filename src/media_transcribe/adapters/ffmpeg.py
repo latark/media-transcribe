@@ -76,13 +76,21 @@ def probe(path: Path) -> dict[str, Any]:
     return {"size": size, "duration": length, "video": "video" in streams, "format": sorted(fmt & FORMATS)[0]}
 
 
+PROBE_TIMEOUT = 60  # ffprobe на битом или сетевом файле может висеть без конца
+
+
 def duration(path: Path) -> float | None:
-    r = subprocess.run(
-        ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(path)],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    """Длительность в секундах по ffprobe; не прочиталась или ffprobe не ответил за `PROBE_TIMEOUT` — None."""
+    try:
+        r = subprocess.run(
+            ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(path)],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=PROBE_TIMEOUT,
+        )
+    except subprocess.TimeoutExpired:
+        return None
     try:
         return round(float(r.stdout.strip()), 2)
     except ValueError:
@@ -90,23 +98,18 @@ def duration(path: Path) -> float | None:
 
 
 def has_video(path: Path) -> bool:
-    r = subprocess.run(
-        [
-            "ffprobe",
-            "-v",
-            "error",
-            "-select_streams",
-            "v",
-            "-show_entries",
-            "stream=codec_type",
-            "-of",
-            "csv=p=0",
-            str(path),
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    """Есть ли в файле видеодорожка; ffprobe не ответил за `PROBE_TIMEOUT` — False."""
+    try:
+        r = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "v", "-show_entries", "stream=codec_type", "-of", "csv=p=0",
+             str(path)],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=PROBE_TIMEOUT,
+        )  # fmt: skip
+    except subprocess.TimeoutExpired:
+        return False
     return "video" in r.stdout
 
 

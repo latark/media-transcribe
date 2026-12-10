@@ -472,7 +472,7 @@ def test_socket_youtube_login_and_removed_ops(short_root: Path) -> None:
             status = (await c.request("status"))["result"]["queue"]["youtube"]
             assert status["logged_in"] is False
             gone = await c.request("chrome_profiles")  # операция убрана
-            assert gone["error"]["code"] == E.BAD_REQUEST
+            assert gone["error"]["code"] == E.UNSUPPORTED  # неизвестная операция — UNSUPPORTED (протокол, п. 1)
             got = (await c.request("settings_get"))["result"]
             assert "youtube_chrome_profile" not in got
             rejected = await c.request("settings_set", {"key": "youtube_chrome_profile", "value": "Default"})

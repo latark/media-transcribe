@@ -29,7 +29,7 @@ def test_forget_done_keeps_result_folder_and_removes_from_list_and_base(tmp_path
     job_id = _done(env)
     result = Path(env.job(job_id).result_dir or "")
     assert (result / "transcript.md").is_file() and env.store.attempts(job_id)
-    env.service.forget(job_id)
+    asyncio.run(env.service.forget(job_id))
     assert env.store.get(job_id) is None
     assert env.store.attempts(job_id) == []  # попытки уходят каскадом
     assert job_id not in [j["id"] for j in env.service.status()["jobs"]]  # type: ignore[union-attr]
@@ -43,7 +43,7 @@ def test_forget_done_after_trash_is_allowed_with_krisp_json_trashed(tmp_path: Pa
     job_id = _done(env)
     flags = json.loads((env.paths.job_dir(job_id) / "krisp.json").read_text(encoding="utf-8"))["meetings"]
     assert [m["trashed"] for m in flags] == [True]
-    env.service.forget(job_id)
+    asyncio.run(env.service.forget(job_id))
     assert env.store.get(job_id) is None
 
 
@@ -56,7 +56,7 @@ def test_forget_dead_and_cancelled_without_meetings(tmp_path: Path, state: State
         json.dumps({"pieces": 1, "meetings": [{"n": 1, "start": 0.0, "meeting_id": "m1", "trashed": True}]}),
         encoding="utf-8",
     )
-    env.service.forget(job.id)
+    asyncio.run(env.service.forget(job.id))
     assert env.store.get(job.id) is None and not d.exists()
 
 
@@ -65,7 +65,7 @@ def test_forget_refuses_when_meetings_not_trashed_yet(tmp_path: Path, state: Sta
     env = Env(tmp_path)
     job = _dead(env, ("m1", "m2"), state=state)
     with pytest.raises(MTError) as e:
-        env.service.forget(job.id)
+        asyncio.run(env.service.forget(job.id))
     assert e.value.code == E.BAD_REQUEST and "сначала уборка" in e.value.message
     assert env.job(job.id).state is state  # задание и папка на месте
     assert (env.paths.job_dir(job.id) / "krisp.json").is_file()
@@ -78,7 +78,7 @@ def test_forget_refuses_partly_trashed(tmp_path: Path) -> None:
     env.store.update(job.id, S.QUEUED, "2026-12-01T00:00:00+00:00", state=S.DEAD)
     _krisp(env, job, ("m1", "m2"), trashed=(True, False))
     with pytest.raises(MTError) as e:
-        env.service.forget(job.id)
+        asyncio.run(env.service.forget(job.id))
     assert e.value.code == E.BAD_REQUEST
 
 
@@ -89,7 +89,7 @@ def test_forget_refuses_queued_running_paused_failed(tmp_path: Path) -> None:
         if state is not S.QUEUED:
             env.store.update(job.id, S.QUEUED, "2026-12-01T00:00:00+00:00", state=state)
         with pytest.raises(MTError) as e:
-            env.service.forget(job.id)
+            asyncio.run(env.service.forget(job.id))
         assert e.value.code == E.BAD_REQUEST, state
         assert env.job(job.id).state is state
 
@@ -101,21 +101,21 @@ def test_forget_refuses_job_still_running(tmp_path: Path) -> None:
     env.store.update(job.id, S.QUEUED, "2026-12-01T00:00:00+00:00", state=S.CANCELLED)
     env.service._running[job.id] = object()  # pyright: ignore[reportPrivateUsage, reportArgumentType]
     with pytest.raises(MTError) as e:
-        env.service.forget(job.id)
+        asyncio.run(env.service.forget(job.id))
     assert e.value.code == E.BAD_REQUEST
     assert env.store.get(job.id) is not None
 
 
 def test_forget_unknown_job_is_not_found(tmp_path: Path) -> None:
     with pytest.raises(MTError) as e:
-        Env(tmp_path).service.forget(999)
+        asyncio.run(Env(tmp_path).service.forget(999))
     assert e.value.code == E.NOT_FOUND
 
 
 def test_forgotten_key_can_be_added_again_with_new_number(tmp_path: Path) -> None:
     env = Env(tmp_path)
     job_id = _done(env)
-    env.service.forget(job_id)
+    asyncio.run(env.service.forget(job_id))
     again, existing = asyncio.run(env.service.add("https://youtu.be/AbCdEfGhI_-", Options()))
     # Ключ (тот же URL) свободен, а номер удалённого задания заново не выдаётся.
     assert not existing and again.state is S.QUEUED

@@ -29,7 +29,7 @@ from .adapters.youtube_cookies import YoutubeCookies
 from .app.paths import Paths
 from .app.ports import JSON, Ports
 from .app.profile_wake import ProfileWake
-from .app.service import Service
+from .app.service import Service, ServiceBroken
 from .core import errors as E
 from .core import jobkey
 from .core.errors import MTError
@@ -431,7 +431,8 @@ def journal_listener() -> Callable[[str, JSON], None]:
 
 
 def run_serve(paths: Paths, ports: Ports) -> int:
-    """Служба на переднем плане: SIGTERM и SIGINT — мягкая остановка, код 0."""
+    """Служба на переднем плане: SIGTERM и SIGINT — мягкая остановка, код 0. Исполнитель сдался после
+    `CRASH_LIMIT` сбоев подряд (`ServiceBroken`) — код 1: launchd перезапустит службу."""
 
     async def go() -> None:
         stop = asyncio.Event()
@@ -453,5 +454,8 @@ def run_serve(paths: Paths, ports: Ports) -> int:
         asyncio.run(go())
     except AlreadyRunning as exc:
         print(f"serve: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+    except ServiceBroken as exc:
+        print(f"serve: служба остановлена после сбоев, launchd перезапустит её — {exc}", file=sys.stderr)
         return EXIT_ERROR
     return 0

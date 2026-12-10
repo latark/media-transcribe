@@ -1,6 +1,8 @@
 """Unix-сокет службы: NDJSON по docs/reference/protocol.md (v1).
 
-Соединение: клиент первым шлёт `hello`; старшая версия не та — ответ `VERSION` и закрытие. Дальше запросы с `id`;
+Соединение: клиент первым шлёт `hello`; версия клиента вне `[min_v, v]` службы (`core/protocol.py`) — ответ
+`VERSION` и закрытие; иначе ответ с `caps` — необязательными возможностями службы. Неизвестная операция —
+`UNSUPPORTED`, сбой обработчика — `INTERNAL` с коротким текстом (след — в журнал). Дальше запросы с `id`;
 после `subscribe` в то же соединение идут события. Ответы и события пишет одна очередь соединения, поэтому
 порядок сохраняется. Папка службы 0700, сокет 0600; путь сокета не длиннее 103 байт (macOS).
 """
@@ -10,7 +12,9 @@ import contextlib
 import json
 import os
 import socket
+import traceback
 from collections.abc import Awaitable, Callable
+from datetime import datetime
 from pathlib import Path
 from typing import Any, cast
 
@@ -19,9 +23,9 @@ from ..app.paths import Paths
 from ..app.ports import JSON, Options
 from ..app.service import AlreadyDone, Service
 from ..core import errors as E
+from ..core import protocol
 from ..core.errors import MTError
 
-PROTOCOL_VERSION = 1
 LINE_LIMIT = 1 << 20
 QUEUE_LIMIT = 1000
 
@@ -151,27 +155,46 @@ class Server:
             return self._hello(conn, rid, a)
         handler = _HANDLERS.get(op)
         if handler is None:
-            code = E.UNSUPPORTED if op in _LATER else E.BAD_REQUEST
-            conn.send(_error(rid, code, f"операция {op} не поддерживается"))
+            # Операции нет в этой службе (клиент новее или опечатка): UNSUPPORTED, соединение живо.
+            conn.send(_error(rid, E.UNSUPPORTED, f"операция {op[:80]} не поддерживается этой версией службы"))
             return True
         try:
             result = await handler(conn, a)
         except MTError as err:
             conn.send(_error(rid, err.code, err.message))
-        except Exception as exc:
-            conn.send(_error(rid, E.INTERNAL, repr(exc)))
+        except Exception:
+            # Подробности — в журнал службы; клиенту — без repr исключения (пути, внутренние данные).
+            _log_internal(op)
+            conn.send(_error(rid, E.INTERNAL, f"внутренняя ошибка службы при {op}; подробности — в service.log"))
         else:
             conn.send({"id": rid, "ok": True, "result": result})
         return True
 
     def _hello(self, conn: _Conn, rid: int, a: JSON) -> bool:
         v = a.get("v")
-        if not isinstance(v, int | float) or isinstance(v, bool) or int(v) != PROTOCOL_VERSION:
-            conn.send(_error(rid, E.VERSION, f"служба говорит на v{PROTOCOL_VERSION}, клиент — {v!r}"))
+        if not protocol.accepts(v):
+            want = (
+                f"v{protocol.VERSION}"
+                if protocol.MIN_VERSION == protocol.VERSION
+                else f"v{protocol.MIN_VERSION}…v{protocol.VERSION}"
+            )
+            hint = "обновите службу" if isinstance(v, int) and v > protocol.VERSION else "обновите клиент"
+            shown = repr(v)[:40]
+            conn.send(_error(rid, E.VERSION, f"служба говорит на {want}, клиент — {shown}: {hint}"))
             return False
         conn.greeted = True
-        conn.send({"id": rid, "ok": True, "result": {"v": PROTOCOL_VERSION, "server": __version__}})
+        conn.send({"id": rid, "ok": True, "result": hello_result()})
         return True
+
+
+def hello_result() -> JSON:
+    """Ответ на `hello`: версия протокола, самая старая принимаемая, необязательные возможности, версия пакета."""
+    return {"v": protocol.VERSION, "min_v": protocol.MIN_VERSION, "caps": list(protocol.CAPS), "server": __version__}
+
+
+def _log_internal(op: str) -> None:
+    print(f"[{datetime.now():%H:%M:%S}] сбой операции {op}:", flush=True)
+    traceback.print_exc()
 
 
 async def serve(service: Service, paths: Paths, stop: asyncio.Event) -> None:
@@ -298,7 +321,7 @@ async def _retry(c: _Conn, a: JSON) -> JSON:
 
 
 async def _forget(c: _Conn, a: JSON) -> JSON:
-    c.service.forget(_need_int(a, "job"))
+    await c.service.forget(_need_int(a, "job"))
     return {}
 
 
@@ -363,6 +386,3 @@ _HANDLERS: dict[str, Handler] = {
     "settings_set": _settings_set,
     "settings_get": _settings_get,
 }
-
-# Есть в протоколе, но службе пока нечем ответить: UNSUPPORTED, а не BAD_REQUEST. Сейчас таких нет.
-_LATER: frozenset[str] = frozenset()

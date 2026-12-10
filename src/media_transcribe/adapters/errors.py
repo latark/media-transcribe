@@ -12,6 +12,7 @@ from contextlib import contextmanager
 from ..core import errors as E
 from ..core import retry
 from ..core.errors import MediaError, MTError
+from .common import NO_SPACE
 from .ffmpeg import ProbeError
 from .krisp_api import KrispError
 
@@ -36,6 +37,8 @@ def to_mt(exc: BaseException, *, import_call: bool = False) -> MTError:  # noqa:
         return MTError(E.DISK_FULL, str(exc))
     if isinstance(exc, MediaError):
         text = str(exc)
+        if NO_SPACE.search(text):  # yt-dlp и ffmpeg сообщают «нет места» текстом, а не ENOSPC
+            return MTError(E.DISK_FULL, text)
         if any(m in text for m in _YTDLP_LOGIN):
             return MTError(E.NOT_LOGGED_IN, text)
         if any(m in text for m in _YTDLP_GONE):

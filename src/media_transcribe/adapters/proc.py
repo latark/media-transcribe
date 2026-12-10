@@ -11,19 +11,19 @@ import signal
 import subprocess
 import tempfile
 import time
+from pathlib import Path
 from typing import IO
 
 from ..app.ports import StepContext
-from ..core import errors as E
-from ..core.errors import MTError
+from ..core.errors import StepInterrupted
 
 GRACE = 5.0
 POLL = 0.2
-CANCELLED = "шаг прерван: задание на паузе или отменено"
+CANCELLED = "шаг прерван: задание на паузе или отменено"  # текст `StepInterrupted`
 
 
 def run(cmd: list[str], ctx: StepContext, *, timeout: float) -> subprocess.CompletedProcess[str]:
-    """Запуск до конца, отмены или предела. Отмена — `MTError(INTERNAL)` (служба её не засчитывает: задание уже
+    """Запуск до конца, отмены или предела. Отмена — `StepInterrupted` (служба не пишет попытку: задание уже
     не в этом шаге); предел — `subprocess.TimeoutExpired`, как у `subprocess.run`."""
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
         proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=out, stderr=err, start_new_session=True)
@@ -31,7 +31,7 @@ def run(cmd: list[str], ctx: StepContext, *, timeout: float) -> subprocess.Compl
         while proc.poll() is None:
             if ctx.cancelled():
                 stop(proc)
-                raise MTError(E.INTERNAL, f"{cmd[0]}: {CANCELLED}")
+                raise StepInterrupted(f"{Path(cmd[0]).name}: {CANCELLED}")
             if time.monotonic() > deadline:
                 stop(proc)
                 raise subprocess.TimeoutExpired(cmd, timeout)

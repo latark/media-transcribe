@@ -14,7 +14,7 @@ from fakes import QuietCtx
 
 from media_transcribe.adapters import proc
 from media_transcribe.adapters import subtitles as ad
-from media_transcribe.core.errors import NETWORK, NOT_LOGGED_IN, SHAPE, UNAVAILABLE, MTError
+from media_transcribe.core.errors import NETWORK, NOT_LOGGED_IN, SHAPE, UNAVAILABLE, MTError, StepInterrupted
 
 VTT = "WEBVTT\n\n00:00:00.000 --> 00:00:02.000\nручной текст\n"
 AUTO = "WEBVTT\n\n00:00:00.000 --> 00:00:02.000\nавто текст\n"
@@ -254,10 +254,12 @@ def test_timeout_is_network() -> None:
 
 # --- отмена: настоящий процесс в своей группе (adapters/proc.py) ---
 
-SLOW_YTDLP = """#!/bin/sh
-sleep 60 &
-echo $! > "$FAKE_CHILD"
-sleep 60
+# Поддельный модуль `yt_dlp` (служба зовёт `python -m yt_dlp`): ребёнок `sleep`, как ffmpeg слияния у yt-dlp.
+SLOW_YTDLP = """import os, subprocess, time
+child = subprocess.Popen(["sleep", "60"])
+with open(os.environ["FAKE_CHILD"], "w") as f:
+    f.write(str(child.pid))
+time.sleep(60)
 """
 
 
@@ -286,20 +288,20 @@ def _gone(pid: int, wait: float = 5.0) -> bool:
 
 
 def test_cancel_stops_ytdlp_group(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    (bin_dir / "yt-dlp").write_text(SLOW_YTDLP, encoding="utf-8")
-    (bin_dir / "yt-dlp").chmod(0o755)
+    pkg = tmp_path / "pylib" / "yt_dlp"
+    pkg.mkdir(parents=True)
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "__main__.py").write_text(SLOW_YTDLP, encoding="utf-8")
     marker = tmp_path / "child.pid"
-    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path / "pylib"))
     monkeypatch.setenv("FAKE_CHILD", str(marker))
     monkeypatch.setattr(proc, "GRACE", 0.5)
     ctx = CancelWhenStarted(marker)
     started = time.monotonic()
-    with pytest.raises(MTError) as e:
+    with pytest.raises(StepInterrupted) as e:  # не `MTError`: служба не пишет попытку за прерванный шаг
         ad.YtDlpSubtitles().subtitles("https://example.com/v", False, ctx)
     assert time.monotonic() - started < 10  # не ждал 60 с и не ждал предела 600 с
-    assert e.value.code == "INTERNAL" and "отменено" in e.value.message
+    assert "отменено" in str(e.value)
     assert _gone(int(marker.read_text()))  # ребёнок yt-dlp (как ffmpeg слияния) убит вместе с группой
 
 

@@ -8,8 +8,7 @@ from typing import Self, cast
 
 from ..app.ports import JSON
 from ..core.errors import MTError
-
-PROTOCOL_VERSION = 1
+from ..core.protocol import VERSION as PROTOCOL_VERSION
 
 
 class NotRunning(ConnectionError):

@@ -18,7 +18,7 @@ from urllib.parse import quote
 import yaml
 
 from ..core.errors import MediaError
-from .common import ssl_context
+from .common import YTDLP, ssl_context
 
 # mp4 до 720p (кадры всё равно 1280 px); его же берёт служба
 VIDEO_FORMAT = "bv*[height<=720][ext=mp4]+ba[ext=m4a]/b[height<=720][ext=mp4]/b[ext=mp4]/b"
@@ -60,7 +60,7 @@ def youtube_meta(url: str) -> dict[str, Any]:
     try:
         r = subprocess.run(
             [
-                "yt-dlp",
+                *YTDLP,
                 "--ignore-config",
                 "--no-cache-dir",
                 "--no-playlist",
@@ -133,7 +133,7 @@ def download_video(url: str, work: Path, cookies: Path | None = None) -> tuple[P
     """YouTube, Rutube — yt-dlp: mp4 до 720p и описание ролика."""
     work.mkdir(parents=True, exist_ok=True)
     cmd = [
-        "yt-dlp",
+        *YTDLP,
         "--ignore-config",
         "--no-cache-dir",
         "--no-playlist",
@@ -148,7 +148,7 @@ def download_video(url: str, work: Path, cookies: Path | None = None) -> tuple[P
         url,
     ]
     if cookies:
-        cmd[1:1] = ["--cookies", str(cookies)]
+        cmd[len(YTDLP) : len(YTDLP)] = ["--cookies", str(cookies)]
     r = subprocess.run(cmd, capture_output=True, text=True, check=False)
     if r.returncode != 0:
         tail = (r.stderr or r.stdout).strip().splitlines()[-1:] or ["?"]

@@ -6,6 +6,7 @@
 результата): строки не уходят ни с `forget`, ни с самоуборкой.
 """
 
+import contextlib
 import json
 import sqlite3
 from pathlib import Path
@@ -352,7 +353,9 @@ class SQLiteStore:
 
 
 class _Tx:
-    """Короткая транзакция записи: BEGIN IMMEDIATE … COMMIT, при исключении ROLLBACK."""
+    """Короткая транзакция записи: BEGIN IMMEDIATE … COMMIT, при исключении ROLLBACK. COMMIT не прошёл (диск
+    полон, база занята) — ROLLBACK и исходная ошибка COMMIT наружу: иначе соединение осталось бы в открытой
+    транзакции, и следующий BEGIN упал бы «cannot start a transaction within a transaction»."""
 
     def __init__(self, db: sqlite3.Connection) -> None:
         self._db = db
@@ -361,7 +364,16 @@ class _Tx:
         self._db.execute("BEGIN IMMEDIATE")
 
     def __exit__(self, exc_type: type[BaseException] | None, exc: BaseException | None, tb: object) -> None:
-        self._db.execute("ROLLBACK" if exc_type else "COMMIT")
+        if exc_type is not None:
+            with contextlib.suppress(sqlite3.Error):  # исходное исключение важнее сбоя отката
+                self._db.execute("ROLLBACK")
+            return
+        try:
+            self._db.execute("COMMIT")
+        except sqlite3.Error:
+            with contextlib.suppress(sqlite3.Error):
+                self._db.execute("ROLLBACK")
+            raise
 
 
 def _sql_value(v: object) -> object:

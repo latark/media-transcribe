@@ -94,7 +94,9 @@ def test_hello_add_duplicate_subscribe(short_root: Path) -> None:
 
             watcher = await connect(paths)
             hello = await watcher.request("hello", {"v": 1, "client": "bar"})
-            assert hello == {"id": 1, "ok": True, "result": {"v": 1, "server": __version__}}
+            caps = ["check", "decide", "again", "keep_media", "lang", "space_cached"]
+            want = {"v": 1, "min_v": 1, "caps": caps, "server": __version__}
+            assert hello == {"id": 1, "ok": True, "result": want}
             assert (await watcher.request("subscribe"))["ok"]
 
             cli = await connect(paths)
@@ -155,7 +157,8 @@ def test_protocol_errors(short_root: Path) -> None:
             await c.request("hello", {"v": 1})
             await c.send(b"{not json\n")
             assert (await c.read())["error"]["code"] == "BAD_REQUEST"
-            assert (await c.request("nope"))["error"]["code"] == "BAD_REQUEST"
+            assert (await c.request("nope"))["error"]["code"] == "UNSUPPORTED"  # операции нет — не «плохой запрос»
+            assert (await c.request("status"))["ok"]  # соединение живо после неизвестной операции
             assert (await c.request("krisp_space"))["error"]["code"] == "UNSUPPORTED"
             assert (await c.request("add", {"target": "https://example.org/x"}))["error"]["code"] == "NOT_ALLOWED"
             bad_lang = await c.request("add", {"target": "https://youtu.be/AbCdEfGhI_-", "lang": "english"})
@@ -178,6 +181,55 @@ def test_protocol_errors(short_root: Path) -> None:
             assert (await c.request("resume", {}))["ok"]
 
     asyncio.run(go())
+
+
+@pytest.mark.parametrize(
+    ("v", "hint"),
+    [
+        (2, "обновите службу"),  # клиент новее службы
+        (0, "обновите клиент"),  # клиент старее `min_v`
+        (1.9, "обновите клиент"),  # не целое: раньше `int(1.9)` проходило как 1
+        (1.0, "обновите клиент"),
+        (True, "обновите клиент"),  # bool — не версия
+        ("1", "обновите клиент"),
+        (None, "обновите клиент"),
+    ],
+)
+def test_hello_version_window(short_root: Path, v: object, hint: str) -> None:
+    async def go() -> None:
+        async with running(short_root) as (paths, _):
+            c = await connect(paths)
+            bad = await c.request("hello", {"v": v})
+            assert (bad["ok"], bad["error"]["code"]) == (False, "VERSION")
+            assert hint in bad["error"]["message"]
+            assert await c.reader.readline() == b""
+
+    asyncio.run(go())
+
+
+def test_internal_error_hides_exception_details(
+    short_root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Сбой обработчика: клиенту — короткое INTERNAL без repr исключения (пути, данные), подробности — в журнал."""
+
+    async def go() -> None:
+        async with running(short_root) as (paths, service):
+
+            def boom() -> object:
+                raise RuntimeError("/Users/someone/secret/path.db")
+
+            monkeypatch.setattr(service, "status", boom)
+            c = await connect(paths)
+            await c.request("hello", {"v": 1})
+            err = (await c.request("status"))["error"]
+            assert err["code"] == "INTERNAL"
+            assert "secret" not in err["message"] and "RuntimeError" not in err["message"]
+            assert "status" in err["message"]
+
+    asyncio.run(go())
+    logged = capsys.readouterr()
+    assert "сбой операции status" in logged.out
+    assert "secret/path.db" in logged.err  # след исключения — в журнал службы (stderr под launchd — тот же файл)
 
 
 class _Space:

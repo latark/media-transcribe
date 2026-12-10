@@ -619,7 +619,8 @@ def test_krisp_space_fresh_error_keeps_old_cache(tmp_path: Path) -> None:
     assert asyncio.run(env.service.krisp_space())["used_bytes"] == 100
 
 
-def test_prober_refreshes_space_only_after_half_hour(tmp_path: Path) -> None:
+def test_prober_refreshes_space_only_after_two_hours(tmp_path: Path) -> None:
+    """Решение владельца 10.12: Krisp перезапрашивается раз в 2 часа, как вход YouTube."""
     ops = FakeKrispOps()
     env = Env(tmp_path, Fakes(krisp=ops))
     now = [1_800_000_000.0]
@@ -634,14 +635,18 @@ def test_prober_refreshes_space_only_after_half_hour(tmp_path: Path) -> None:
 
     asyncio.run(run_prober())
     assert ops.space_calls == 1  # кэшу минута — в Krisp не ходим
-    now[0] += 29 * 60
+    now[0] += 119 * 60
     asyncio.run(run_prober())
     assert ops.space_calls == 1
-    now[0] += 2 * 60  # прошло 31 минута
+    asyncio.run(env.service.krisp_space())
+    assert ops.space_calls == 1  # запрос клиента без `fresh` — кэш даже за минуту до срока
+    now[0] += 2 * 60  # прошло 2 ч 1 мин
+    assert asyncio.run(env.service.krisp_space())["used_bytes"] == 100  # и после срока клиент без `fresh` — кэш
+    assert ops.space_calls == 1
     asyncio.run(run_prober())
     assert ops.space_calls == 2
     asyncio.run(run_prober())
-    assert ops.space_calls == 2  # попытка записана — снова не раньше чем через полчаса
+    assert ops.space_calls == 2  # попытка записана — снова не раньше чем через 2 часа
 
 
 def test_prober_failed_space_refresh_is_not_retried_in_a_loop(tmp_path: Path) -> None:

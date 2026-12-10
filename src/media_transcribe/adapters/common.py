@@ -1,4 +1,5 @@
-"""Общее для адаптеров: строка журнала со временем, TLS-контекст, причина сетевой ошибки.
+"""Общее для адаптеров: строка журнала со временем, TLS-контекст, причина сетевой ошибки, запуск yt-dlp,
+признак «нет места» в выводе программы.
 
 Только стандартная библиотека: модуль загружают и `tools/krisp_*.py`, которые запускают `python3 -I`
 без окружения проекта.
@@ -7,6 +8,7 @@
 import os
 import re
 import ssl
+import sys
 import urllib.error
 from collections.abc import Callable
 from datetime import datetime
@@ -16,6 +18,13 @@ type Log = Callable[[str], object]
 CAFILE = "/etc/ssl/cert.pem"
 REASON_MAX = 200
 _LINK = re.compile(r"[a-z][a-z0-9+.-]*://\S+", re.I)
+
+# yt-dlp — модулем из окружения службы, а не первым `yt-dlp` в PATH: под launchd PATH другой, а версия из
+# `uv.lock` (её обновляет `uv lock --upgrade-package yt-dlp`) — та, с которой служба проверена. Без `-P` Python:
+# у yt-dlp свой `-P <папка>`, и один флаг дважды в команде путал бы её разбор (подделки в тестах ищут `-P`).
+YTDLP: tuple[str, ...] = (sys.executable, "-m", "yt_dlp")
+# Диск полон: «No space left on device», «[Errno 28]» в выводе программы (yt-dlp, ffmpeg) — `DISK_FULL`, пауза очереди.
+NO_SPACE = re.compile(r"no space left|errno 28", re.I)
 
 
 def log(msg: str) -> None:

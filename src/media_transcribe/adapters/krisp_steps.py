@@ -44,7 +44,7 @@ from typing import IO, Any, Final, cast
 from ..app.ports import JSON, StepContext
 from ..core import errors as E
 from ..core import krisp_space, krisp_tree, retry
-from ..core.errors import MTError
+from ..core.errors import MTError, StepInterrupted
 from . import krisp_api
 from .bridge import Bridge
 from .common import net_reason
@@ -58,7 +58,7 @@ STATUSES: Final = frozenset({"uploading", "processing", "ready", "failed"})
 LIST_PAGE: Final = 100
 
 type Api = Callable[[str, str, JSON | None], JSON]
-type Put = Callable[[str, Path, int, Callable[[int], None]], None]
+type Put = Callable[[str, Path, int, Callable[[int], None], Callable[[], bool]], None]
 type Sleep = Callable[[float], None]
 type Clock = Callable[[], float]
 
@@ -162,28 +162,38 @@ def _api_default(method: str, path: str, body: JSON | None) -> JSON:
 
 
 class _Reader:
-    """Файл для PUT кусками с ходом загрузки."""
+    """Файл для PUT кусками с ходом загрузки. Задание поставили на паузу или отменили (`cancelled()`) —
+    следующий кусок не читается: `StepInterrupted` обрывает загрузку, а не ждёт конца гигабайта."""
 
-    def __init__(self, f: IO[bytes], report: Callable[[int], None]) -> None:
+    def __init__(self, f: IO[bytes], report: Callable[[int], None], cancelled: Callable[[], bool]) -> None:
         self._f = f
         self._report = report
+        self._cancelled = cancelled
         self._done = 0
 
     def read(self, n: int = -1) -> bytes:
+        if self._cancelled():
+            raise StepInterrupted("PUT файла в Krisp: задание на паузе или отменено")
         chunk = self._f.read(1 << 20 if n < 0 else n)
         self._done += len(chunk)
         self._report(self._done)
         return chunk
 
 
-def put_file(url: str, path: Path, size: int, report: Callable[[int], None]) -> None:
-    """PUT файла по выданной Krisp ссылке S3."""
+def _never() -> bool:
+    return False
+
+
+def put_file(
+    url: str, path: Path, size: int, report: Callable[[int], None], cancelled: Callable[[], bool] = _never
+) -> None:
+    """PUT файла по выданной Krisp ссылке S3; `cancelled()` проверяется перед каждым куском."""
     if not url.startswith("https://"):
         raise MTError(E.SHAPE, "POST /import: ссылка загрузки не https")
     with path.open("rb") as f:
         req = urllib.request.Request(
             url,
-            data=cast(Any, _Reader(f, report)),
+            data=cast(Any, _Reader(f, report, cancelled)),
             method="PUT",
             headers={"Content-Length": str(size), "User-Agent": krisp_api.USER_AGENT},
         )
@@ -221,7 +231,7 @@ class _Waiter:
         end = self.clock() + seconds
         while (left := end - self.clock()) > 0:
             if ctx.cancelled():
-                raise MTError(E.INTERNAL, "шаг прерван: задание на паузе или отменено")
+                raise StepInterrupted("ожидание Krisp: задание на паузе или отменено")
             self.sleep(min(left, 1.0))
 
 
@@ -300,7 +310,7 @@ class KrispTranscriber:
             raise _shape("POST /import: нет import_id или url")
         self.journal.append({"event": "import", "name": name, "import_id": import_id})
         ctx.progress(0.0, "Загружаю в Krisp")
-        self.put(url, audio, size, lambda done: ctx.progress(done / size))
+        self.put(url, audio, size, lambda done: ctx.progress(done / size), ctx.cancelled)
         ctx.progress(None, "Krisp принимает файл")
         return self._until_ready(import_id, name, ctx)
 
