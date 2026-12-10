@@ -1,0 +1,319 @@
+"""Шаги конвейера задания — в потоке шага, без базы и событий (docs/architecture.md, «Задание», «Krisp: куски»).
+
+- Шаг идемпотентен: результат — файл в папке задания; есть файл — шаг пропускается. Порт пишет во временный путь
+  (`*.part`), шаг переименовывает. Переход состояния в базе делает служба (`service.py`) после шага.
+- Запись длиннее предела Krisp режется на куски (`core/chunks.py`, план — `audio.json`); каждый кусок — своя
+  встреча (`krisp.json`, список `meetings`), слова кусков склеиваются со сдвигом времени. Шаги Krisp идут по
+  кускам и записывают итог каждого куска сразу: повтор после сбоя на втором куске первый не трогает.
+- Здесь же связь потока шага со службой (`Run`, реализует `ports.StepContext`) и подписи шагов для меню.
+"""
+
+import asyncio
+import shutil
+import threading
+from collections.abc import Callable
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+from typing import Protocol, cast
+
+from ..core import chunks, language, quality, transcript
+from ..core import errors as E
+from ..core.errors import MTError
+from ..core.jobs import JSON, Job
+from ..core.states import State, next_state
+from . import jobfiles as F
+from . import result
+from .paths import Paths
+from .ports import Ports
+
+S = State
+
+NET, FFMPEG, KRISP, LOCAL = "net", "ffmpeg", "krisp", "local"
+RESOURCES: tuple[str, ...] = (NET, FFMPEG, KRISP, LOCAL)
+RESOURCE: dict[State, str] = {
+    S.PROBING: NET,
+    S.SUBTITLES: NET,
+    S.FETCHING: NET,
+    S.AUDIO: FFMPEG,
+    S.FRAMES: FFMPEG,
+    S.UPLOADING: KRISP,
+    S.TRANSCRIBING: KRISP,
+    S.WORDS: KRISP,
+    S.VERIFYING: LOCAL,
+    S.CLEANING: KRISP,
+}
+
+LABELS: dict[State, str] = {
+    S.QUEUED: "В очереди",
+    S.PROBING: "Сведения о записи",
+    S.SUBTITLES: "Ищу субтитры",
+    S.FETCHING: "Скачиваю",
+    S.AUDIO: "Готовлю звук",
+    S.FRAMES: "Кадры",
+    S.UPLOADING: "Загружаю в Krisp",
+    S.TRANSCRIBING: "Krisp расшифровывает",
+    S.WORDS: "Слова со временем",
+    S.VERIFYING: "Проверка качества",
+    S.CLEANING: "Уборка",
+    S.DONE: "Готово",
+    S.PAUSED: "Пауза",
+    S.FAILED: "Ждёт повтора",
+    S.DEAD: "Не получилось",
+    S.CANCELLED: "Отменено",
+}
+
+
+@dataclass(slots=True)
+class Run:
+    """Выполняемый шаг: связь потока шага с циклом службы (реализует ports.StepContext)."""
+
+    job_id: int
+    step: State
+    loop: asyncio.AbstractEventLoop
+    on_progress: Callable[[int, float | None, str | None], None]
+    fraction: float | None = None
+    label: str | None = None
+    emitted: float = float("-inf")  # когда доля шага ушла подписчикам в последний раз (time.monotonic)
+    stop: threading.Event = field(default_factory=threading.Event)
+
+    def progress(self, fraction: float | None, label: str | None = None) -> None:
+        f = None if fraction is None else min(max(fraction, 0.0), 1.0)
+        self.loop.call_soon_threadsafe(self.on_progress, self.job_id, f, label)
+
+    def cancelled(self) -> bool:
+        return self.stop.is_set()
+
+
+class NoRun:
+    """Ход вне шага (отмена, самоуборка): прогресса нет, остановки нет."""
+
+    def progress(self, fraction: float | None, label: str | None = None) -> None:
+        pass
+
+    def cancelled(self) -> bool:
+        return False
+
+
+@dataclass(slots=True)
+class PieceCtx:
+    """Ход шага по кускам: доля шага = (готовые куски + доля текущего) / всего; в подписи — номер куска."""
+
+    run: Run | NoRun
+    index: int
+    total: int
+    step: State
+
+    def progress(self, fraction: float | None, label: str | None = None) -> None:
+        if self.total <= 1:
+            self.run.progress(fraction, label)
+            return
+        share = (self.index + (fraction or 0.0)) / self.total
+        self.run.progress(share, f"{label or LABELS[self.step]}: кусок {self.index + 1} из {self.total}")
+
+    def cancelled(self) -> bool:
+        return self.run.cancelled()
+
+
+@dataclass(frozen=True, slots=True)
+class Outcome:
+    """Итог шага для службы: следующее состояние и то, что шаг узнал для базы (название, язык, папка результата)."""
+
+    next: State
+    title: str | None = None
+    result_dir: str | None = None
+    lang: str | None = None
+
+
+class StepHost(Protocol):
+    """Что шагам нужно от службы. Порты и пути читаются при каждом шаге: тесты подменяют `service.ports`."""
+
+    ports: Ports
+    paths: Paths
+
+
+class Steps:
+    """Шаги задания. Каждый: есть файл-результат — ничего не делает; иначе порт пишет во временный путь, шаг
+    переименовывает. Возвращает `Outcome` только ради названия, языка или папки результата."""
+
+    def __init__(self, host: StepHost, krisp_chunk: float) -> None:
+        self._host = host
+        self.krisp_chunk = krisp_chunk  # предел куска для Krisp, с; тесты ставят секунды
+
+    @property
+    def _ports(self) -> Ports:
+        return self._host.ports
+
+    def run(self, job: Job, step: State, run: Run) -> Outcome:
+        d = self._host.paths.job_dir(job.id)
+        d.mkdir(parents=True, exist_ok=True)
+        steps: dict[State, Callable[[Job, Path, Run], Outcome | None]] = {
+            S.PROBING: self.probing,
+            S.SUBTITLES: self.subtitles,
+            S.FETCHING: self.fetching,
+            S.AUDIO: self.audio,
+            S.FRAMES: self.frames,
+            S.UPLOADING: self.uploading,
+            S.TRANSCRIBING: self.transcribing,
+            S.WORDS: self.words,
+            S.VERIFYING: self.verifying,
+            S.CLEANING: self.cleaning,
+        }
+        extra = steps[step](job, d, run)
+        meta = F.read_json_or_empty(d / "meta.json")
+        words = d / "words.json"
+        subs_found = words.is_file() and F.read_json(words).get("engine") == "subtitles"
+        frames_on = job.frames != "none" and bool(meta.get("has_video", True))
+        nxt = next_state(
+            step, subs_mode=job.subs, subs_found=subs_found, frames_on=frames_on, keep_media=job.keep_media
+        )
+        if extra is None:
+            return Outcome(nxt)
+        return replace(extra, next=nxt)
+
+    def probing(self, job: Job, d: Path, run: Run) -> Outcome:
+        meta = d / "meta.json"
+        if not meta.is_file():
+            info = self._ports.fetcher.probe(job.source, run)
+            # Язык расшифровки — здесь, один на задание (core/language.py): `language` — как сказала площадка,
+            # `lang` — что уйдёт в Krisp. База узнаёт его из итога шага (пишет цикл службы, а не поток шага).
+            lang = language.choose(job.lang, info.language)
+            F.write_json(meta, {"title": info.title, "duration": info.duration, "has_video": info.has_video,
+                                "language": info.language, "lang": lang,
+                                "upload_date": info.upload_date, "channel": info.channel})  # fmt: skip
+        data = F.read_json(meta)
+        lang = F.job_lang(job, data)
+        if job.title != job.source:
+            return Outcome(S.PROBING, lang=lang)  # название дал владелец или это имя файла
+        title = str(data.get("title") or "")
+        return Outcome(S.PROBING, title=title or None, lang=lang)
+
+    def subtitles(self, job: Job, d: Path, run: Run) -> None:
+        # Итог шага — subs.json и при «нет субтитров»: иначе после падения поиск пошёл бы заново.
+        if not (d / "subs.json").is_file():
+            found = self._ports.fetcher.subtitles(job.source, job.subs == "auto", run)
+            if found is not None:
+                F.write_json(d / "words.json", {**found, "engine": "subtitles"})
+            F.write_json(d / "subs.json", {"found": found is not None, "auto": job.subs == "auto"})
+
+    def fetching(self, job: Job, d: Path, run: Run) -> None:
+        if F.media(d) is not None:
+            return
+        tmp = F.fresh_dir(d / "media.part")
+        got = self._ports.fetcher.fetch(job.source, tmp, run, job.frames, job.keep_media)
+        if got.parent != tmp or not got.is_file():
+            raise MTError(E.INTERNAL, f"скачивание вернуло не файл в {tmp}: {got}")
+        got.replace(d / f"media{got.suffix}")
+        shutil.rmtree(tmp, ignore_errors=True)
+
+    def audio(self, job: Job, d: Path, run: Run) -> None:
+        if not (d / "audio.mp3").is_file():
+            part = d / "audio.mp3.part"
+            self._ports.audio.extract(F.need_media(d), part, run)
+            part.replace(d / "audio.mp3")
+        if (d / "audio.json").is_file():
+            return
+        # План кусков и конец речи — из тишины в звуке (core/chunks.py); короткая запись — один кусок, сам audio.mp3.
+        found = self._ports.audio.silences(d / "audio.mp3", run)
+        plan = chunks.pieces(found.duration, found.spans, self.krisp_chunk)
+        if len(plan) == 1:
+            plan[0]["file"] = "audio.mp3"
+        for i, p in enumerate(plan if len(plan) > 1 else []):
+            if p["silent"]:
+                continue  # кусок без речи в Krisp не уходит: расшифровка пустой записи не появится
+            name = f"audio_{p['n']}.mp3"
+            if not (d / name).is_file():
+                run.progress(i / len(plan), f"Режу звук: кусок {p['n']} из {len(plan)}")
+                part = d / f"{name}.part"
+                self._ports.audio.cut(d / "audio.mp3", p["start"], p["end"], part, run)
+                part.replace(d / name)
+            p["file"] = name
+        speech = chunks.speech_end(found.spans, 0.0, found.duration)
+        F.write_json(d / "audio.json", {"duration": found.duration, "speech_end": speech,
+                                        "limit": self.krisp_chunk, "pieces": plan})  # fmt: skip
+
+    def frames(self, job: Job, d: Path, run: Run) -> None:
+        if not (d / "slides").is_dir():
+            tmp = F.fresh_dir(d / "slides.part")
+            self._ports.frames.extract(F.need_media(d), tmp, job.frames, job.every, run)
+            tmp.replace(d / "slides")
+
+    def uploading(self, job: Job, d: Path, run: Run) -> None:
+        plan = F.pieces(d)
+        live = [p for p in plan if p.get("file")]
+        meetings = F.meetings(d)
+        done = {int(m["n"]) for m in meetings}
+        lang = F.job_lang(job, F.read_json_or_empty(d / "meta.json"))
+        for i, p in enumerate(live):
+            n = int(p["n"])
+            if n in done:
+                continue  # кусок уже загружен: его встреча в krisp.json
+            name = chunks.meeting_name(job.key, job.created[:10], n, len(plan), job.id)
+            ctx = PieceCtx(run, i, len(live), S.UPLOADING)
+            mid = self._ports.transcriber.upload(d / str(p["file"]), name, lang, ctx)
+            meetings.append({"n": n, "start": p["start"], "meeting_id": mid, "trashed": False})
+            F.write_meetings(d, len(plan), meetings)  # сразу: сбой на следующем куске этот не повторит
+        if not meetings:
+            raise MTError(E.INTERNAL, "в записи нет кусков с речью — загружать в Krisp нечего")
+
+    def transcribing(self, job: Job, d: Path, run: Run) -> None:
+        # Своего файла нет: ожидание идемпотентно, готовая встреча возвращается сразу.
+        meetings = F.meetings(d)
+        for i, m in enumerate(meetings):
+            self._ports.transcriber.wait(str(m["meeting_id"]), PieceCtx(run, i, len(meetings), S.TRANSCRIBING))
+
+    def words(self, job: Job, d: Path, run: Run) -> None:
+        if (d / "words.json").is_file():
+            return
+        meetings = F.meetings(d)
+        total = len(F.pieces(d))
+        parts: list[tuple[int, float, JSON]] = []
+        for i, m in enumerate(meetings):
+            n = int(m["n"])
+            cache = d / f"words_{n}.json"  # слова куска: повтор после сбоя на следующем не читает их заново
+            if cache.is_file():
+                data = F.read_json(cache)
+            else:
+                ctx = PieceCtx(run, i, len(meetings), S.WORDS)
+                data = self._ports.transcriber.words(str(m["meeting_id"]), ctx)
+                if total > 1:
+                    F.write_json(cache, data)
+            parts.append((n, float(m.get("start") or 0.0), data))
+        lang = F.job_lang(job, F.read_json_or_empty(d / "meta.json"))
+        F.write_json(d / "words.json", chunks.merge(parts, total, lang))
+
+    def verifying(self, job: Job, d: Path, run: Run) -> None:
+        # Проверка качества (core/quality.py) — до уборки: в корзину Krisp встреча уходит только после неё.
+        words = F.read_json(d / "words.json")
+        if not (d / "quality.json").is_file():
+            # Длительность и конец речи — из audio.json (ffprobe и silencedetect звука); его нет (субтитры, старое
+            # задание) — длительность из сведений о записи, конец речи — конец звука.
+            plan = F.read_json_or_empty(d / "audio.json")
+            meta = F.read_json_or_empty(d / "meta.json")
+            seconds = F.num(plan.get("duration")) or F.num(meta.get("duration"))
+            parts = [
+                quality.Piece(float(p["start"]), float(p["end"]), float(p["speech_end"]))
+                for p in cast(list[JSON], plan.get("pieces") or [])
+            ]
+            F.write_json(d / "quality.json", quality.check(words, seconds, F.num(plan.get("speech_end")), parts))
+        if not (d / "transcript.md").is_file():
+            meta = F.read_json_or_empty(d / "meta.json")
+            F.write_text(d / "transcript.md", transcript.markdown(words, F.job_lang(job, meta)))
+
+    def cleaning(self, job: Job, d: Path, run: Run) -> Outcome:
+        if (d / "krisp.json").is_file():
+            meetings = F.meetings(d)
+            plan = F.pieces(d)
+            total = len(plan)
+            for i, m in enumerate(meetings):
+                if m.get("trashed"):
+                    continue
+                F.need_quality(d)  # страж: без пройденной проверки встречи не трогаем
+                # Длина куска — для сверки длительности встречи перед корзиной (адаптер, krisp_tree.own_upload).
+                seconds = F.piece_seconds(d, plan, int(m["n"]))
+                ctx = PieceCtx(run, i, len(meetings), S.CLEANING)
+                self._ports.cleaner.trash(str(m["meeting_id"]), seconds, ctx)
+                m["trashed"] = True
+                F.write_meetings(d, total, meetings)  # каждая встреча — сразу: повтор не зовёт корзину заново
+        out = Path(job.out) if job.out else result.result_dir(self._host.paths.out_root, job)
+        result.publish(job, d, out)
+        return Outcome(S.CLEANING, result_dir=str(out))

@@ -380,12 +380,12 @@ class CrashingStore(SQLiteStore):
         self.crash_at = crash_at
         self.seen = 0
 
-    def update(self, job_id: int, expect: State, now: str, **fields: object) -> Job | None:
+    def update(self, job_id: int, expect: State, now: str, *, rev: int | None = None, **fields: object) -> Job | None:
         if expect in STEPS and fields.get("state") not in (None, S.FAILED, S.DEAD):
             self.seen += 1
             if self.seen == self.crash_at:
                 raise Crash
-        return super().update(job_id, expect, now, **fields)
+        return super().update(job_id, expect, now, rev=rev, **fields)
 
 
 @pytest.mark.parametrize("crash_at", range(1, len(STEPS) + 1))
@@ -905,5 +905,5 @@ def test_keep_media_for_file_does_not_hash_again(tmp_path: Path, monkeypatch: py
     def boom(path: Path) -> str:
         raise AssertionError(f"sha256 посчитан второй раз: {path}")
 
-    monkeypatch.setattr("media_transcribe.app.service._sha256", boom)
+    monkeypatch.setattr("media_transcribe.app.jobfiles.sha256", boom)
     assert _meta(_done_out(env, job))["sha256"] == sha

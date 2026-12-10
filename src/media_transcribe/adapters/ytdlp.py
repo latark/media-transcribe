@@ -18,7 +18,7 @@ from urllib.parse import quote
 import yaml
 
 from ..core.errors import MediaError
-from .common import YTDLP, ssl_context
+from .common import YTDLP, YTDLP_FLAGS, cookies_args, ssl_context, ytdlp_command
 
 # mp4 до 720p (кадры всё равно 1280 px); его же берёт служба
 VIDEO_FORMAT = "bv*[height<=720][ext=mp4]+ba[ext=m4a]/b[height<=720][ext=mp4]/b[ext=mp4]/b"
@@ -59,16 +59,7 @@ def youtube_meta(url: str) -> dict[str, Any]:
     """Описание ролика от yt-dlp без скачивания и без cookie; ошибка или вход — пустой словарь."""
     try:
         r = subprocess.run(
-            [
-                *YTDLP,
-                "--ignore-config",
-                "--no-cache-dir",
-                "--no-playlist",
-                "--skip-download",
-                "--no-warnings",
-                "-J",
-                url,
-            ],
+            ytdlp_command("--skip-download", "--no-warnings", "-J", url),
             capture_output=True,
             text=True,
             timeout=120,
@@ -134,9 +125,8 @@ def download_video(url: str, work: Path, cookies: Path | None = None) -> tuple[P
     work.mkdir(parents=True, exist_ok=True)
     cmd = [
         *YTDLP,
-        "--ignore-config",
-        "--no-cache-dir",
-        "--no-playlist",
+        *(cookies_args(cookies) if cookies else []),  # cookies — сразу за программой, как в expert-corpus
+        *YTDLP_FLAGS,
         "--no-progress",
         "-f",
         VIDEO_FORMAT,
@@ -147,8 +137,6 @@ def download_video(url: str, work: Path, cookies: Path | None = None) -> tuple[P
         str(work / "video.%(ext)s"),
         url,
     ]
-    if cookies:
-        cmd[len(YTDLP) : len(YTDLP)] = ["--cookies", str(cookies)]
     r = subprocess.run(cmd, capture_output=True, text=True, check=False)
     if r.returncode != 0:
         tail = (r.stderr or r.stdout).strip().splitlines()[-1:] or ["?"]

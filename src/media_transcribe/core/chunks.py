@@ -28,6 +28,7 @@ from . import transcript
 KRISP_CHUNK: Final = 7200  # предел куска, с; тот же, что у `make_audio` для expert-corpus (adapters/ffmpeg.py)
 WINDOW_SECONDS: Final = 300.0  # где искать паузу для реза: последние 5 мин перед пределом
 END_EPS: Final = 0.5  # тишина «доходит до конца», если кончается не раньше чем за полсекунды до него
+MEETING_PREFIX: Final = "mt: "  # начало имени каждой встречи службы (`meeting_name`); по нему адаптер Krisp узнаёт свои
 
 type Silence = tuple[float, float]
 
@@ -82,8 +83,8 @@ def meeting_name(key: str, date: str, n: int, total: int, job: int | None = None
     новой загрузки. Без `job` — прежнее имя (старые загрузки в журнале)."""
     tail = f"{date}, job {job}" if job is not None else date
     if total <= 1:
-        return f"mt: {key} ({tail})"
-    return f"mt: {key} #{n}/{total} ({tail})"
+        return f"{MEETING_PREFIX}{key} ({tail})"
+    return f"{MEETING_PREFIX}{key} #{n}/{total} ({tail})"
 
 
 def default_name(key: str, lang: object = "ru") -> str:

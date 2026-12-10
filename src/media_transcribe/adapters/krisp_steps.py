@@ -42,15 +42,15 @@ from pathlib import Path
 from typing import IO, Any, Final, cast
 
 from ..app.ports import JSON, StepContext
+from ..core import chunks, krisp_space, krisp_tree, retry
 from ..core import errors as E
-from ..core import krisp_space, krisp_tree, retry
 from ..core.errors import MTError, StepInterrupted
 from . import krisp_api
 from .bridge import Bridge
 from .common import net_reason
 from .errors import translated
 
-OWN_PREFIX: Final = "mt: "  # имя встречи службы: `mt: <ключ> (<дата>)` (app/service.py, шаг uploading)
+OWN_PREFIX: Final = chunks.MEETING_PREFIX  # имя встречи службы: `mt: <ключ> (<дата>)` (core/chunks.py, `meeting_name`)
 MAX_BYTES: Final = 1024**3  # POST /import принимает до 1 ГБ
 UPLOAD_WAIT: Final = 6 * 3600.0  # 13.10.2026 очередь Krisp держала расшифровку 72 мин; 6 ч — с запасом
 TRANSCRIPT_WAIT: Final = 6 * 3600.0

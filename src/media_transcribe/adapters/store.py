@@ -4,6 +4,9 @@
 `queue_state` (пауза очереди и её причины, проба Krisp), `settings` (настройки владельца). Значения
 `queue_state` и `settings` — JSON. `registry` — реестр «уже расшифровывали» (ключ, название, длительность, папка
 результата): строки не уходят ни с `forget`, ни с самоуборкой.
+
+Строка задания — `core.jobs.Job`; столбец `rev` — её версия: каждая запись `update` прибавляет единицу, и `update`
+с `rev` пишет, только если версия не менялась (CAS вместе с ожидаемым состоянием, схема 6).
 """
 
 import contextlib
@@ -12,7 +15,7 @@ import sqlite3
 from pathlib import Path
 from typing import Any, Self
 
-from ..app.ports import Attempt, Job, NewJob, RegistryEntry
+from ..core.jobs import Attempt, Job, JobFields, NewJob, RegistryEntry
 from ..core.states import STEPS, State
 
 # Миграции по номеру `user_version`: элемент i переводит схему с версии i на i + 1.
@@ -123,26 +126,16 @@ _MIGRATIONS: tuple[str, ...] = (
     ALTER TABLE jobs ADD COLUMN check_registry INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE jobs ADD COLUMN duplicate TEXT;
     """,
+    # 6: версия строки задания (10.12.2026). Каждая запись `update` прибавляет единицу; служба пишет итог шага
+    # с ожидаемой версией (CAS): пауза и снятие паузы во время шага вернут прежнее состояние, но не прежнюю версию.
+    "ALTER TABLE jobs ADD COLUMN rev INTEGER NOT NULL DEFAULT 0;",
 )
 
 SCHEMA_VERSION = len(_MIGRATIONS)
 
-_JOB_FIELDS = frozenset(
-    {
-        "title",
-        "state",
-        "step",
-        "attempt",
-        "error_code",
-        "error_message",
-        "next_try_at",
-        "pause_reason",
-        "result_dir",
-        "now",
-        "lang",
-        "duplicate",
-    }
-)
+# Какие поля меняет `update`: ровно ключи `JobFields` (core/jobs.py) — один список для pyright и для проверки
+# во время работы.
+_JOB_FIELDS = JobFields.__required_keys__ | JobFields.__optional_keys__
 _ACTIVE = tuple(str(s) for s in (State.QUEUED, State.FAILED, *STEPS))
 
 
@@ -252,18 +245,23 @@ class SQLiteStore:
         ).fetchall()
         return [_job(r) for r in rows]
 
-    def update(self, job_id: int, expect: State, now: str, **fields: object) -> Job | None:
+    def update(self, job_id: int, expect: State, now: str, *, rev: int | None = None, **fields: object) -> Job | None:
+        """Порт `Store.update`: поля из `JobFields`, CAS по состоянию и (если задан) по версии строки `rev`;
+        каждая запись прибавляет к `rev` единицу. Имена полей проверяются здесь, типы — pyright у службы."""
         unknown = set(fields) - _JOB_FIELDS
         if unknown:
             raise ValueError(f"неизвестные поля задания: {sorted(unknown)}")
         # Состояние — последним: в одной транзакции порядок не важен, но так видно намерение.
         names = sorted(fields, key=lambda n: n == "state")
         values = [_sql_value(fields[n]) for n in names]
-        sets = ", ".join(f"{n} = ?" for n in [*names, "updated"])
+        sets = ", ".join([*(f"{n} = ?" for n in [*names, "updated"]), "rev = rev + 1"])
+        where, args = "id = ? AND state = ?", [job_id, str(expect)]
+        if rev is not None:
+            where, args = f"{where} AND rev = ?", [*args, rev]
         with self._tx():
             cur = self._db.execute(
-                f"UPDATE jobs SET {sets} WHERE id = ? AND state = ?",  # noqa: S608 — имена из белого списка
-                (*values, now, job_id, str(expect)),
+                f"UPDATE jobs SET {sets} WHERE {where}",  # noqa: S608 — имена из белого списка
+                (*values, now, *args),
             )
             if cur.rowcount != 1:
                 return None
@@ -423,6 +421,7 @@ def _job(r: Any) -> Job:
         keep_media=bool(row["keep_media"]),
         check_registry=bool(row["check_registry"]),
         duplicate=json.loads(row["duplicate"]) if row["duplicate"] else None,
+        rev=row["rev"],
     )
 
 

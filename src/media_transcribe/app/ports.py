@@ -1,4 +1,4 @@
-"""Порты службы: протоколы шагов и хранилища, модель задания (docs/architecture.md, «Слои»).
+"""Порты службы: протоколы шагов и хранилища (docs/architecture.md, «Слои»); модель задания — `core/jobs.py`.
 
 Порты лежат в `app`, а не в `adapters`: служба их потребляет, а слой `app` не может импортировать `adapters`
 (контракт import-linter). Настоящие адаптеры (`adapters/*.py`) реализуют эти протоколы, подделки —
@@ -11,11 +11,13 @@
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Protocol, Unpack
 
+from ..core.jobs import JSON, Attempt, Job, JobChanges, JobFields, NewJob, Options, RegistryEntry
 from ..core.states import State
 
-type JSON = dict[str, Any]
+# Модель очереди живёт в core (`core/jobs.py`); здесь — для тех, кто берёт её вместе с портами.
+__all__ = ["JSON", "Attempt", "Job", "JobChanges", "JobFields", "NewJob", "Options", "RegistryEntry"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -160,91 +162,6 @@ class Ports:
     youtube: YoutubeOps | None = None  # нет — `youtube_login` отвечает UNSUPPORTED, вход не проверяется
 
 
-@dataclass(frozen=True, slots=True)
-class Options:
-    """Настройки задания из `add`."""
-
-    frames: str = "slides"
-    every: int | None = None
-    subs: str = "manual"
-    title: str | None = None
-    out: str | None = None
-    now: bool = False
-    lang: str | None = None  # язык расшифровки; None — по сведениям площадки (`core/language.py`)
-    keep_media: bool = False  # оставить исходный файл записи в папке результата (`media.<расширение>`)
-    again: bool = False  # готовое задание с тем же ключом — в cancelled, ставим заново
-    # Сверять с реестром «уже расшифровывали» (docs/architecture.md, «Реестр и дубли»): по ключу до постановки,
-    # по названию и длительности после шага сведений. Ставят приложение и CLI; expert-corpus — нет.
-    check: bool = False
-
-
-@dataclass(frozen=True, slots=True)
-class Job:
-    """Строка таблицы jobs. `step` — шаг, к которому задание вернётся из paused/failed/dead."""
-
-    id: int
-    key: str
-    source: str
-    url: str | None
-    title: str
-    state: State
-    step: State
-    frames: str
-    every: int | None
-    subs: str
-    out: str | None
-    now: bool
-    attempt: int
-    error_code: str | None
-    error_message: str | None
-    next_try_at: str | None
-    pause_reason: str | None
-    result_dir: str | None
-    created: str
-    updated: str
-    lang: str | None = None  # язык расшифровки; None — ещё не выбран (до шага сведений)
-    keep_media: bool = False  # оставить исходный файл записи в результате
-    check_registry: bool = False  # сверить с реестром по названию после шага сведений (`add` с `check`)
-    duplicate: JSON | None = None  # похожая запись реестра, из-за которой задание ждёт решения (pause_reason)
-
-
-@dataclass(frozen=True, slots=True)
-class RegistryEntry:
-    """Строка реестра «уже расшифровывали» (таблица `registry`): живёт дольше задания (`forget` её не трогает).
-    `key` — ключ задания или `legacy:<папка>` у результата без блока `source`."""
-
-    key: str
-    title: str
-    norm_title: str
-    duration: float | None
-    done_at: str
-    out_dir: str | None
-    source_url: str | None = None
-    lang: str | None = None
-
-
-@dataclass(frozen=True, slots=True)
-class NewJob:
-    key: str
-    source: str
-    url: str | None
-    title: str
-    options: Options
-
-
-@dataclass(frozen=True, slots=True)
-class Attempt:
-    job_id: int
-    step: State
-    attempt: int
-    started: str
-    finished: str
-    ok: bool
-    code: str | None
-    message: str | None
-    output: str | None
-
-
 class Store(Protocol):
     """Хранилище очереди. Пишет только служба (ADR 0004); каждый метод — одна короткая транзакция."""
 
@@ -268,8 +185,11 @@ class Store(Protocol):
         """Задания в этих состояниях, старые обновления первыми."""
         ...
 
-    def update(self, job_id: int, expect: State, now: str, **fields: object) -> Job | None:
-        """Меняет поля, если состояние всё ещё `expect` (иначе None). Поле `state` — последним в записи."""
+    def update(
+        self, job_id: int, expect: State, now: str, *, rev: int | None = None, **fields: Unpack[JobFields]
+    ) -> Job | None:
+        """Меняет поля, если состояние всё ещё `expect` и (когда задан) номер версии строки всё ещё `rev` — иначе
+        None, ничего не записано. Каждая запись прибавляет к `rev` единицу. Поле `state` — последним в записи."""
         ...
 
     def delete(self, job_id: int, expect: State) -> bool:
