@@ -251,13 +251,24 @@ def test_main_dispatches_doctor_without_service(
 # --- служба не запущена ---
 
 
+def test_service_not_in_launchd_socket_fix_is_install(world: World) -> None:
+    world.connect_error = NotRunning("mt.sock")
+    world.run.answers["launchctl print"] = (113, "Could not find service")
+    c = world.checks()["socket"]
+    assert c.status == doctor.FAIL and str(c.fix).endswith("uv run media-transcribe install")
+    assert "kickstart" not in str(c.fix)
+
+
 def test_service_not_running_fails_service_checks_only(world: World) -> None:
     world.connect_error = NotRunning("mt.sock")
     checks = world.checks()
     for name in ("socket", "youtube", "krisp_probe"):
         assert checks[name].status == doctor.FAIL
         assert "служба не запущена" in checks[name].detail
-        assert "media-transcribe install" in str(checks[name].fix)
+    # launchd держит процесс, а сокет молчит — не переустановка, а журнал и перезапуск
+    assert "launchctl kickstart -k gui/501/com.latark.media-transcribe" in str(checks["socket"].fix)
+    assert "state = running" in checks["socket"].detail
+    assert "сокет службы" in str(checks["youtube"].fix) and "сокет службы" in str(checks["krisp_probe"].fix)
     others = {n: c.status for n, c in checks.items() if n not in ("socket", "youtube", "krisp_probe")}
     assert set(others.values()) == {doctor.OK}
 

@@ -23,7 +23,7 @@ import time
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
-from typing import NoReturn, cast
+from typing import Any, NoReturn, cast
 
 from . import __version__
 from .adapters import doctor, fetchers, krisp_probe, krisp_steps, launchagent, purge
@@ -57,14 +57,27 @@ TIMED_OUT = (
 NOT_RUNNING = (
     "служба media-transcribe не запущена.\n"
     "Что не так с установкой и как исправить: media-transcribe doctor\n"
-    "Поставить её в автозапуск: media-transcribe install; запустить разово в этом окне: media-transcribe serve"
+    "Поставить её в автозапуск (делает владелец, в папке проекта): uv run media-transcribe install"
 )
+
+
+class _Formatter(argparse.HelpFormatter):
+    """Как обычный, но перевод строки в description и epilog сохраняется: примеры идут строкой на вызов."""
+
+    def _fill_text(self, text: str, width: int, indent: str) -> str:
+        return "\n".join(
+            super(_Formatter, self)._fill_text(line, width, indent) if line else "" for line in text.splitlines()
+        )
 
 
 class _Parser(argparse.ArgumentParser):
     """Ошибка аргументов с `--json` в командной строке — JSON в stdout (код выхода 2 тот же)."""
 
     as_json = False
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        kwargs.setdefault("formatter_class", _Formatter)
+        super().__init__(*args, **kwargs)
 
     def error(self, message: str) -> NoReturn:
         if not self.as_json:
@@ -83,10 +96,36 @@ def _json_flag(p: argparse.ArgumentParser) -> argparse.ArgumentParser:
 
 
 def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 — по строке на аргумент команды
-    p = _Parser(prog="media-transcribe", description="Ссылка или файл → расшифровка и кадры")
+    p = _Parser(
+        prog="media-transcribe",
+        description="Ссылка или файл → расшифровка и кадры",
+        epilog="примеры:\n"
+        "  # поставить и дождаться; в JSON — путь к результату\n"
+        "  media-transcribe add https://youtu.be/<id> --wait --json\n"
+        "  # уже расшифровано? где текст\n"
+        "  media-transcribe show https://youtu.be/<id> --json\n"
+        "  # очередь; что не так с установкой и как исправить\n"
+        "  media-transcribe status\n"
+        "  media-transcribe doctor\n"
+        "\n"
+        "коды выхода: 0 ок, 1 ошибка, 2 аргументы, 3 служба не запущена, 4 уже расшифровано, 5 задание не вышло, "
+        "6 срок --wait, 7 doctor нашёл fail",
+    )
     sub = p.add_subparsers(dest="cmd", required=True)
 
-    add = sub.add_parser("add", help="поставить ссылку или файл в очередь")
+    add = sub.add_parser(
+        "add",
+        help="поставить ссылку или файл в очередь",
+        epilog="примеры:\n"
+        "  # в очередь, номер задания сразу\n"
+        "  media-transcribe add https://youtu.be/<id>\n"
+        "  # ждать конца, итог одним JSON\n"
+        "  media-transcribe add https://youtu.be/<id> --wait --json\n"
+        "  # файл без кадров, речь на английском\n"
+        "  media-transcribe add ~/Movies/zoom.mp4 --frames none --lang en\n"
+        "  # расшифровать заново (без --again — код 4)\n"
+        "  media-transcribe add https://youtu.be/<id> --again",
+    )
     add.add_argument("target", help="ссылка или путь к файлу")
     add.add_argument("--frames", choices=["slides", "screen", "interval", "describe", "none"], default="slides")
     add.add_argument("--every", type=int, help="секунд между кадрами (для --frames interval)")
@@ -112,6 +151,10 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 — по стр�
         "show",
         help="задание или готовая запись: состояние, папка результата, файлы, длительность, язык, спикеры",
         description="Цель — номер задания, ссылка или путь к файлу записи. Ничего не ставит и не меняет.",
+        epilog="примеры:\n"
+        "  media-transcribe show 42\n"
+        "  # job и result.dir — папка с transcript.md\n"
+        "  media-transcribe show https://youtu.be/<id> --json",
     )
     show.add_argument("target", help="номер задания, ссылка или путь к файлу")
     _json_flag(show)

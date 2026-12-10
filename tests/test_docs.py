@@ -9,6 +9,7 @@ import importlib.util
 import re
 from pathlib import Path
 from types import ModuleType
+from urllib.parse import unquote
 
 import pytest
 
@@ -128,24 +129,59 @@ def test_command_checker_catches_unknown_command_subcommand_and_flag() -> None:
 _LINK = re.compile(r"(?<!!)\[[^\]]*\]\(([^)\s]+)\)")
 
 
-@pytest.mark.parametrize("path", DOCS, ids=lambda p: str(p.relative_to(ROOT)))
-def test_relative_links_exist(path: Path) -> None:
-    missing: list[str] = []
+_HEADING = re.compile(r"^#{1,6}[ \t]+(.+?)[ \t]*#*[ \t]*$", re.MULTILINE)
+
+
+def anchors(text: str) -> set[str]:
+    """Якоря заголовков как у GitHub: строчные, без знаков препинания (кроме - и _), пробел → -, повтор → -1, -2."""
+    seen: dict[str, int] = {}
+    out: set[str] = set()
+    for title in _HEADING.findall(_FENCE.sub("", text)):
+        plain = re.sub(r"`([^`]*)`", r"\1", title)
+        plain = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", plain)
+        slug = re.sub(r"[^\w\- ]", "", plain.strip().lower()).replace(" ", "-")
+        n = seen.get(slug, 0)
+        seen[slug] = n + 1
+        out.add(slug if n == 0 else f"{slug}-{n}")
+    return out
+
+
+def link_problems(path: Path) -> list[str]:
+    """Относительные ссылки на несуществующий файл или на якорь, которого нет в заголовках файла."""
+    problems: list[str] = []
     text = _FENCE.sub("", path.read_text(encoding="utf-8"))
     for target in _LINK.findall(text):
-        if re.match(r"[a-z][a-z0-9+.-]*:", target) or target.startswith("#"):
+        if re.match(r"[a-z][a-z0-9+.-]*:", target):
             continue
-        file_part = target.split("#", 1)[0]
-        if file_part and not (path.parent / file_part).exists():
-            missing.append(target)
-    assert not missing, f"{path.relative_to(ROOT)}: ссылки на несуществующие файлы: {missing}"
+        file_part, _, anchor = target.partition("#")
+        dest = (path.parent / file_part) if file_part else path
+        if not dest.exists():
+            problems.append(f"{target}: нет файла")
+        elif anchor and dest.suffix == ".md" and unquote(anchor) not in anchors(dest.read_text(encoding="utf-8")):
+            problems.append(f"{target}: нет заголовка с таким якорем")
+    return problems
 
 
-def test_link_checker_catches_missing_file(tmp_path: Path) -> None:
-    (tmp_path / "a.md").write_text("", encoding="utf-8")
-    text = "[ok](a.md) [нет](b.md#x)"
-    targets = [t for t in _LINK.findall(text) if t.split("#", 1)[0]]
-    assert [t for t in targets if not (tmp_path / t.split("#", 1)[0]).exists()] == ["b.md#x"]
+@pytest.mark.parametrize("path", [*DOCS, SKILL], ids=lambda p: str(p.relative_to(ROOT)))
+def test_relative_links_and_anchors_exist(path: Path) -> None:
+    problems = link_problems(path)
+    assert not problems, f"{path.relative_to(ROOT)}: {problems}"
+
+
+def test_link_checker_catches_missing_file_and_anchor(tmp_path: Path) -> None:
+    (tmp_path / "a.md").write_text("# Заголовок\n\n## 4. Ключ Krisp\n\n## Удаление\n\n## Удаление\n", encoding="utf-8")
+    doc = tmp_path / "doc.md"
+    doc.write_text(
+        "[ok](a.md) [ok](a.md#4-ключ-krisp) [ok](a.md#удаление-1) [нет](b.md#x) [нет](a.md#5-ключ)\n"
+        "```\n[в блоке кода](c.md)\n```\n",
+        encoding="utf-8",
+    )
+    assert link_problems(doc) == ["b.md#x: нет файла", "a.md#5-ключ: нет заголовка с таким якорем"]
+
+
+def test_anchor_slugs_match_github() -> None:
+    text = "## 10. Команда для агентов\n## Подпись, разрешения, уведомления\n## `doctor` и `--json`\n"
+    assert anchors(text) == {"10-команда-для-агентов", "подпись-разрешения-уведомления", "doctor-и---json"}
 
 
 def test_exit_code_table_matches_cli() -> None:
