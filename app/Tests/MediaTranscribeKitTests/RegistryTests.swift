@@ -82,6 +82,9 @@ struct RegistryTextTests {
 struct RegistryModelTests {
   @Test func alreadyShowsNoticeOpenAndAgain() async {
     let server = FakeServer { r in
+      if r.op == "hello" {
+        return [FakeServer.ok(r.id, #"{"v":1,"server":"0.2.0-test","caps":["check","again"]}"#)]
+      }
       if r.op == "add" && r.args["again"] == nil {
         return [FakeServer.ok(r.id, #"{"already":\#(already)}"#)]
       }

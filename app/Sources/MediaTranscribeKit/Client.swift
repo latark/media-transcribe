@@ -1,5 +1,6 @@
 import Foundation
 import Network
+import OSLog
 
 /// Пауза перед повторным подключением: растёт вдвое до потолка.
 public nonisolated struct Backoff: Sendable, Equatable {
@@ -26,8 +27,8 @@ public nonisolated enum ClientError: Error, Equatable {
 }
 
 public nonisolated enum ClientEvent: Sendable, Equatable {
-  /// Соединение есть, `hello` принят.
-  case connected(serverVersion: String)
+  /// Соединение есть, `hello` принят; `caps` — возможности службы (у старой службы пусто).
+  case connected(serverVersion: String, caps: [String] = [])
   /// Соединения нет (служба не запущена или оборвалась); клиент сам переподключится.
   case disconnected
   /// Служба закрыла соединение с `VERSION`: версии протокола несовместимы.
@@ -149,23 +150,30 @@ public final class ServiceClient {
   private let clientName: String
   private let backoff: Backoff
   private let requestTimeout: Duration
+  private let versionRetry: Duration
+  private static let log = Logger(
+    subsystem: "com.latark.media-transcribe.bar", category: "client")
 
   private var runTask: Task<Void, Never>?
   private var connection: Connection?
   private var handshaken = false
   private var nextID = 1
   private var attempt = 0
+  /// Последнее соединение закрыто из-за несовпадения версий.
+  private var versionMismatched = false
+  private var sleepTask: Task<Void, Never>?
   private var pending: [Int: CheckedContinuation<Response, any Error>] = [:]
   private var timeouts: [Int: Task<Void, Never>] = [:]
 
   public init(
     socketPath: String, clientName: String = "bar", backoff: Backoff = Backoff(),
-    requestTimeout: Duration = .seconds(10)
+    requestTimeout: Duration = .seconds(10), versionRetry: Duration = .seconds(30)
   ) {
     self.socketPath = socketPath
     self.clientName = clientName
     self.backoff = backoff
     self.requestTimeout = requestTimeout
+    self.versionRetry = versionRetry
     (events, continuation) = AsyncStream.makeStream()
   }
 
@@ -183,14 +191,30 @@ public final class ServiceClient {
     continuation.finish()
   }
 
+  /// Прервать паузу перед следующей попыткой и начать отсчёт заново: окно открыли, Mac проснулся.
+  public func reconnectNow() {
+    attempt = 0
+    sleepTask?.cancel()
+  }
+
   private func loop() async {
     while !Task.isCancelled {
+      versionMismatched = false
       await runOnce()
       if Task.isCancelled { break }
-      continuation.yield(.disconnected)
-      let seconds = backoff.delay(attempt: attempt)
-      attempt += 1
-      try? await Task.sleep(for: .seconds(seconds))
+      let delay: Duration
+      if versionMismatched {
+        // Экран «Версии не совпадают» не затираем «службы нет»; ждём редко: пока не обновят, толку нет.
+        delay = versionRetry
+      } else {
+        continuation.yield(.disconnected)
+        delay = .seconds(backoff.delay(attempt: attempt))
+        attempt += 1
+      }
+      let sleep = Task { _ = try? await Task.sleep(for: delay) }
+      sleepTask = sleep
+      await sleep.value
+      sleepTask = nil
     }
   }
 
@@ -214,9 +238,12 @@ public final class ServiceClient {
         self.handshaken = true
         self.attempt = 0
         let server = result?["server"]?.stringValue ?? ""
-        self.continuation.yield(.connected(serverVersion: server))
+        var caps: [String] = []
+        if case .array(let items)? = result?["caps"] { caps = items.compactMap(\.stringValue) }
+        self.continuation.yield(.connected(serverVersion: server, caps: caps))
       } catch let error as ServiceError {
         if error.code == "VERSION" {
+          self.versionMismatched = true
           self.continuation.yield(.versionMismatch(error.message))
         }
         conn.close()
@@ -229,7 +256,16 @@ public final class ServiceClient {
   }
 
   private func handle(line: Data) {
-    guard let incoming = try? decodeLine(line) else { return }
+    let incoming: Incoming
+    do {
+      incoming = try decodeLine(line)
+    } catch {
+      // Строку пропускаем, но не молча: ответ на неё не придёт и запрос кончится таймаутом.
+      Self.log.error(
+        "не удалось разобрать строку службы (\(line.count) байт): \(String(describing: error), privacy: .public)"
+      )
+      return
+    }
     switch incoming {
     case .event(let event):
       continuation.yield(.server(event))

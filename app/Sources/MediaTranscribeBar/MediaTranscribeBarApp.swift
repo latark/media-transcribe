@@ -5,7 +5,8 @@ import SwiftUI
 @main
 struct MediaTranscribeBarApp: App {
   @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
-  private let env = AppEnvironment()
+  /// Одно окружение на процесс: `App` может пересоздаваться, а сокет и службы — нет.
+  private let env = AppEnvironment.shared
   @AppStorage(SettingsKey.showIcon) private var showIcon = true
 
   var body: some Scene {

@@ -1,4 +1,4 @@
-.PHONY: check py swift
+.PHONY: check py swift swift-bundle
 check: py swift
 py:
 	uv run ruff format --check .
@@ -8,3 +8,7 @@ py:
 	uv run pytest -q
 swift:
 	@if [ -f app/Package.swift ]; then cd app && swift format lint --strict -r Sources Tests && swift build && swift test; fi
+# Сборка .app в app/build и проверка подписи (в CI пока не входит: собирает release, около минуты).
+swift-bundle:
+	app/scripts/bundle.sh
+	codesign --verify --deep --strict --verbose=2 app/build/MediaTranscribeBar.app

@@ -1,4 +1,16 @@
 import Foundation
+import OSLog
+
+private nonisolated let decodeLog = Logger(
+  subsystem: "com.latark.media-transcribe.bar", category: "decode")
+
+nonisolated extension KeyedDecodingContainer {
+  /// Необязательное поле: нет, `null` или не того типа — `nil`; служба может добавить и поменять поля,
+  /// одно странное поле не должно ронять всё задание.
+  fileprivate func lenient<T: Decodable>(_ type: T.Type, _ key: Key) -> T? {
+    (try? decodeIfPresent(type, forKey: key)) ?? nil
+  }
+}
 
 /// Состояния задания (`docs/architecture.md`, «Задание»).
 public nonisolated enum JobState {
@@ -79,6 +91,28 @@ public nonisolated struct Job: Codable, Sendable, Equatable, Identifiable {
   public var pauseReason: String?
   /// Похожая запись, из-за которой задание ждёт решения (`decide`).
   public var duplicate: RegistryMatch?
+
+  /// Обязателен только `id`; остальное — с умолчаниями, чтобы лишнее или пропавшее поле не роняло список.
+  public init(from decoder: any Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    id = try c.decode(Int.self, forKey: .id)
+    key = c.lenient(String.self, .key) ?? ""
+    title = c.lenient(String.self, .title) ?? ""
+    url = c.lenient(String.self, .url)
+    source = c.lenient(String.self, .source)
+    state = c.lenient(String.self, .state) ?? JobState.queued
+    stepProgress = c.lenient(Double.self, .stepProgress)
+    stepLabel = c.lenient(String.self, .stepLabel) ?? ""
+    frames = c.lenient(String.self, .frames) ?? "slides"
+    attempt = c.lenient(Int.self, .attempt) ?? 0
+    error = c.lenient(JobError.self, .error)
+    created = c.lenient(String.self, .created) ?? ""
+    updated = c.lenient(String.self, .updated) ?? ""
+    outDir = c.lenient(String.self, .outDir)
+    duration = c.lenient(Double.self, .duration)
+    pauseReason = c.lenient(String.self, .pauseReason)
+    duplicate = c.lenient(RegistryMatch.self, .duplicate)
+  }
 
   enum CodingKeys: String, CodingKey {
     case id, key, title, url, source, state, frames, attempt, error, created, updated, duration
@@ -249,6 +283,39 @@ public nonisolated struct Alert: Codable, Sendable, Equatable {
 public nonisolated struct StatusResult: Codable, Sendable, Equatable {
   public var queue: Queue
   public var jobs: [Job]
+
+  enum CodingKeys: String, CodingKey { case queue, jobs }
+
+  public init(queue: Queue, jobs: [Job]) {
+    self.queue = queue
+    self.jobs = jobs
+  }
+
+  /// Задания разбираются по одному: битое пропускаем (с записью в журнал), остальные показываем.
+  public init(from decoder: any Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    queue = try c.decode(Queue.self, forKey: .queue)
+    let raw = try c.decodeIfPresent([LossyJob].self, forKey: .jobs) ?? []
+    jobs = raw.compactMap(\.job)
+    let skipped = raw.count - jobs.count
+    if skipped > 0 {
+      decodeLog.error("status: пропущено заданий, которые не разобрались: \(skipped)")
+    }
+  }
+}
+
+/// Элемент массива, который не бросает при разборе: так один битый элемент не мешает остальным.
+private nonisolated struct LossyJob: Decodable {
+  let job: Job?
+
+  init(from decoder: any Decoder) throws {
+    do {
+      job = try Job(from: decoder)
+    } catch {
+      decodeLog.error("задание не разобралось: \(String(describing: error), privacy: .public)")
+      job = nil
+    }
+  }
 }
 
 /// Результат `add`: задание или, с `check`, запись, которую уже расшифровывали (`already`, задания нет).

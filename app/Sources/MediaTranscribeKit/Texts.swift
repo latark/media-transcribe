@@ -269,6 +269,21 @@ public nonisolated func framesHelp(_ mode: FramesMode) -> String {
 
 public nonisolated let forgetTitle = "Убрать из списка"
 
+/// `add` не дождался ответа: запись могла встать в список, поэтому просим посмотреть, а не повторять.
+public nonisolated let addTimeoutText = "Служба не ответила — проверьте список"
+
+/// Подпись кнопки в строке задания для VoiceOver: действие и название записи («Открыть расшифровку: Лекция 1»).
+public nonisolated func jobActionLabel(_ action: String, job: Job) -> String {
+  let name = job.title.isEmpty ? (job.url ?? job.key) : job.title
+  return name.isEmpty ? action : "\(action): \(name)"
+}
+
+/// Строка «Версия службы» в настройках.
+public nonisolated func serviceVersionText(_ version: String?) -> String {
+  guard let version, !version.isEmpty else { return "Версия службы: неизвестна" }
+  return "Версия службы: \(version)"
+}
+
 /// Служба отказала убрать задание: записи в Krisp ещё лежат, их уберёт служба сама.
 public nonisolated let forgetRefusedText =
   "Это задание пока нельзя убрать: записи в Krisp ещё не убраны. Служба сделает это сама, попробуйте позже"

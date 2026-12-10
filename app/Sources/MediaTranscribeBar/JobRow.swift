@@ -22,15 +22,19 @@ struct JobRow: View {
       HStack(spacing: 6) {
         if job.needsSpinner {
           ProgressView().controlSize(.small)
+            .accessibilityLabel(jobActionLabel("Идёт работа", job: job))
         }
         Text(jobSubtitle(job))
           .font(.caption)
           .foregroundStyle(job.state == JobState.dead ? .red : .secondary)
           .lineLimit(2)
-          .help(jobErrorDetail(job) ?? jobSubtitle(job))
+          .help(jobErrorDetail(job) ?? "")
       }
       if job.isWorking, let progress = job.stepProgress {
         ProgressView(value: min(max(progress, 0), 1))
+          .accessibilityLabel(jobActionLabel("Ход расшифровки", job: job))
+          .accessibilityValue(
+            min(max(progress, 0), 1).formatted(.percent.precision(.fractionLength(0))))
       }
       if job.waitsDecision {
         HStack {
@@ -75,55 +79,86 @@ struct JobRow: View {
     }
     .contextMenu {
       if job.canOpen {
-        Button("Имена спикеров…") {
-          model.speakersJob = job
-          openWindow(id: SpeakersWindow.id)
-          NSApp.activate()
-        }
-        Button("Расшифровать заново…") { confirmingAgain = true }
+        Button("Имена спикеров…", action: showSpeakers)
+        Button("Расшифровать заново…", action: askAgain)
       }
       if job.canForget {
         if job.canOpen { Divider() }
-        Button(forgetTitle) { Task { await model.forget(job: job) } }
+        Button(forgetTitle, action: forget)
       }
     }
+    // Пункты меню по правому клику VoiceOver не видит: те же действия — в его списке действий.
+    .accessibilityElement(children: .contain)
+    .modifier(
+      RowAccessibilityActions(
+        job: job, showSpeakers: showSpeakers, askAgain: askAgain, forget: forget))
   }
 
+  private func showSpeakers() {
+    model.speakersJob = job
+    openWindow(id: SpeakersWindow.id)
+    NSApp.activate()
+  }
+
+  private func askAgain() { confirmingAgain = true }
+
+  private func forget() { Task { await model.forget(job: job) } }
+
   private var actions: some View {
-    HStack(spacing: 6) {
+    HStack(spacing: 8) {
       if job.canOpen {
         Button("Открыть расшифровку", systemImage: "doc.text") {
           Task { await model.open(job: job, .transcript) }
         }
+        .accessibilityLabel(jobActionLabel("Открыть расшифровку", job: job))
         .help("Открыть файл с расшифровкой")
         Button("Показать в Finder", systemImage: "folder") {
           Task { await model.open(job: job, .folder) }
         }
+        .accessibilityLabel(jobActionLabel("Показать в Finder", job: job))
         .help("Показать папку этого задания в Finder")
       }
       if job.canRetry {
         Button("Попробовать снова", systemImage: "arrow.clockwise") {
           Task { await model.retry(job: job) }
         }
-        .help("Попробовать снова")
+        .accessibilityLabel(jobActionLabel("Попробовать снова", job: job))
       }
       if job.canResume {
         Button("Продолжить задание", systemImage: "play.fill") {
           Task { await model.resume(job: job) }
         }
-        .help("Продолжить задание")
+        .accessibilityLabel(jobActionLabel("Продолжить задание", job: job))
       } else if job.canPause {
         Button("Поставить задание на паузу", systemImage: "pause.fill") {
           Task { await model.pause(job: job) }
         }
-        .help("Поставить задание на паузу")
+        .accessibilityLabel(jobActionLabel("Поставить задание на паузу", job: job))
       }
       if job.canCancel {
         Button("Отменить задание", systemImage: "xmark") { confirmingCancel = true }
-          .help("Отменить задание")
+          .accessibilityLabel(jobActionLabel("Отменить задание", job: job))
       }
     }
     .labelStyle(.iconOnly)
     .buttonStyle(.borderless)
+  }
+}
+
+/// Действия из контекстного меню строки — и в списке действий VoiceOver.
+private struct RowAccessibilityActions: ViewModifier {
+  let job: Job
+  let showSpeakers: () -> Void
+  let askAgain: () -> Void
+  let forget: () -> Void
+
+  func body(content: Content) -> some View {
+    content.accessibilityActions {
+      if job.canOpen {
+        Button("Имена спикеров", action: showSpeakers)
+        Button("Расшифровать заново", action: askAgain)
+      }
+      if job.canForget { Button(forgetTitle, action: forget) }
+    }
   }
 }
