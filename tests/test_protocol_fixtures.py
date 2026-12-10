@@ -189,6 +189,7 @@ def test_service_answers_in_fixture_shape(short_root: Path) -> None:  # noqa: PL
             await call(c, "resume")
 
             await call(c, "speakers", first)
+            await call(c, "show", first)
             await call(c, "open", first)
             await call(c, "forget", first)
 

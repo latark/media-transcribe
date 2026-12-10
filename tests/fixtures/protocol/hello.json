@@ -18,7 +18,8 @@
         "again",
         "keep_media",
         "lang",
-        "space_cached"
+        "space_cached",
+        "show"
       ],
       "server": "0.1.0"
     }

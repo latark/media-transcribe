@@ -312,6 +312,10 @@ async def _status(c: _Conn, a: JSON) -> JSON:
     return c.service.status()
 
 
+async def _show(c: _Conn, a: JSON) -> JSON:
+    return await c.service.show(_opt_int(a, "job"), _opt_str(a, "target"))
+
+
 async def _pause(c: _Conn, a: JSON) -> JSON:
     c.service.pause(_opt_int(a, "job"), _opt_str(a, "reason"))
     return {}
@@ -383,6 +387,7 @@ async def _subscribe(c: _Conn, a: JSON) -> JSON:
 _HANDLERS: dict[str, Handler] = {
     "add": _add,
     "status": _status,
+    "show": _show,
     "pause": _pause,
     "resume": _resume,
     "cancel": _cancel,

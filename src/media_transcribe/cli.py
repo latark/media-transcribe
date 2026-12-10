@@ -2,7 +2,12 @@
 
 Всё, кроме `serve`, `install` и `uninstall`, идёт в службу через сокет (ADR 0004: пишет только служба).
 Коды выхода: 0 — готово, 1 — служба ответила ошибкой, 2 — неверные аргументы, 3 — служба не запущена,
-4 — `add`: запись уже расшифрована (реестр), задание не поставлено; заново — `add --again`.
+4 — `add`: запись уже расшифрована (реестр), задание не поставлено; заново — `add --again`,
+5 — `add --wait`: задание не дошло до готовности (failed, dead, cancelled или ждёт решения `decide`),
+6 — `add --wait --timeout`: срок ожидания вышел, задание продолжает идти.
+
+`--json` (у всех команд, что печатают): в stdout один JSON-объект с ключом `ok`; сбой — `{"ok": false, "error":
+{"code", "message"}}`, код выхода тот же, что без `--json`. Ход `add --wait` — в stderr и при `--json`.
 """
 
 import argparse
@@ -11,10 +16,11 @@ import json
 import signal
 import sys
 import tempfile
+import time
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
-from typing import cast
+from typing import NoReturn, cast
 
 from . import __version__
 from .adapters import fetchers, krisp_probe, krisp_steps, launchagent
@@ -34,7 +40,10 @@ from .core import errors as E
 from .core import jobkey
 from .core.errors import MTError
 
-EXIT_ERROR, EXIT_USAGE, EXIT_NOT_RUNNING, EXIT_ALREADY = 1, 2, 3, 4
+EXIT_ERROR, EXIT_USAGE, EXIT_NOT_RUNNING, EXIT_ALREADY, EXIT_JOB_FAILED, EXIT_WAIT_TIMEOUT = 1, 2, 3, 4, 5, 6
+# Состояния, в которых `add --wait` перестаёт ждать с кодом 5 (`failed` — временная ошибка: служба повторит сама).
+_STOPPED = frozenset({"failed", "dead", "cancelled"})
+PROGRESS_STEP = 0.1  # `add --wait` пишет ход шага в stderr, когда доля ушла вперёд хотя бы на столько
 
 TIMED_OUT = (
     "служба не ответила за 60 секунд. Если это место в Krisp, мост мог не открыть окно в Chrome; "
@@ -46,8 +55,29 @@ NOT_RUNNING = (
 )
 
 
-def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="media-transcribe", description="Ссылка или файл → расшифровка и кадры")
+class _Parser(argparse.ArgumentParser):
+    """Ошибка аргументов с `--json` в командной строке — JSON в stdout (код выхода 2 тот же)."""
+
+    as_json = False
+
+    def error(self, message: str) -> NoReturn:
+        if not self.as_json:
+            super().error(message)
+        print(_dump({"ok": False, "error": {"code": "USAGE", "message": message}}))
+        raise SystemExit(EXIT_USAGE)
+
+
+def _dump(data: JSON) -> str:
+    return json.dumps(data, ensure_ascii=False, indent=1)
+
+
+def _json_flag(p: argparse.ArgumentParser) -> argparse.ArgumentParser:
+    p.add_argument("--json", action="store_true", help="машиночитаемый ответ: один JSON-объект в stdout")
+    return p
+
+
+def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 — по строке на аргумент команды
+    p = _Parser(prog="media-transcribe", description="Ссылка или файл → расшифровка и кадры")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     add = sub.add_parser("add", help="поставить ссылку или файл в очередь")
@@ -62,26 +92,46 @@ def build_parser() -> argparse.ArgumentParser:
                      "у файла — ru")  # fmt: skip
     add.add_argument("--keep-media", action="store_true", help="оставить исходный файл записи в папке результата")
     add.add_argument("--again", action="store_true", help="готовое задание с той же ссылкой — сделать заново")
+    add.add_argument("--wait", action="store_true",
+                     help="ждать конца задания (события службы): ход — в stderr, в конце путь к папке результата "
+                          "в stdout; код 0 готово, 4 уже было, 5 не вышло, 6 срок ожидания")  # fmt: skip
+    add.add_argument("--timeout", type=float, metavar="СЕК",
+                     help="с --wait: сколько секунд ждать; по сроку код 6, задание НЕ отменяется")  # fmt: skip
+    _json_flag(add)
 
     st = sub.add_parser("status", help="очередь и последние задания")
-    st.add_argument("--json", action="store_true", help="ответ службы как есть (JSON)")
+    _json_flag(st)
+
+    show = sub.add_parser(
+        "show",
+        help="задание или готовая запись: состояние, папка результата, файлы, длительность, язык, спикеры",
+        description="Цель — номер задания, ссылка или путь к файлу записи. Ничего не ставит и не меняет.",
+    )
+    show.add_argument("target", help="номер задания, ссылка или путь к файлу")
+    _json_flag(show)
 
     pause = sub.add_parser("pause", help="пауза задания или всей очереди")
     pause.add_argument("id", nargs="?", type=int)
+    _json_flag(pause)
     resume = sub.add_parser("resume", help="снять паузу задания или очереди")
     resume.add_argument("id", nargs="?", type=int)
+    _json_flag(resume)
     cancel = sub.add_parser("cancel", help="отменить задание")
     cancel.add_argument("id", type=int)
     cancel.add_argument("--delete-files", action="store_true", help="удалить и папку задания")
+    _json_flag(cancel)
     forget = sub.add_parser("forget", help="убрать готовое, отменённое или неудавшееся задание из списка")
     forget.add_argument("id", type=int)
+    _json_flag(forget)
     dec = sub.add_parser("decide", help="задание ждёт решения: похоже, запись уже расшифрована")
     dec.add_argument("id", type=int)
     dec.add_argument(
         "action", choices=["continue", "cancel"], help="continue — всё равно расшифровать, cancel — отменить"
     )
+    _json_flag(dec)
     rt = sub.add_parser("retry", help="повторить failed/dead с того же шага")
     rt.add_argument("id", type=int)
+    _json_flag(rt)
 
     spk = sub.add_parser(
         "speakers",
@@ -92,10 +142,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     spk.add_argument("id", type=int)
     spk.add_argument("names", nargs="*", metavar="КЛЮЧ=ИМЯ")
+    _json_flag(spk)
 
     krisp = sub.add_parser("krisp", help="Krisp вне заданий: место, проба")
     ksub = krisp.add_subparsers(dest="krisp_cmd", required=True)
-    ksub.add_parser("space", help="занятое место в хранилище Krisp")
+    _json_flag(ksub.add_parser("space", help="занятое место в хранилище Krisp"))
     probe = ksub.add_parser("probe", help="проба моста на тестовой встрече (раз в сутки служба делает её сама)")
     which = probe.add_mutually_exclusive_group()
     which.add_argument("--set", metavar="ID", dest="meeting",
@@ -103,6 +154,7 @@ def build_parser() -> argparse.ArgumentParser:
     which.add_argument("--create", action="store_true",
                        help=f"создать тестовую встречу «{krisp_probe.NAME}»: синтетическая речь (say), загрузка "
                             "в Krisp, затем --set на неё и проба")  # fmt: skip
+    _json_flag(probe)
 
     st_cmd = sub.add_parser(
         "settings",
@@ -112,6 +164,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     st_cmd.add_argument("key", nargs="?", help="extra_hosts | krisp_limit_bytes")
     st_cmd.add_argument("value", nargs="?", help="новое значение; пустая строка — вернуть умолчание")
+    _json_flag(st_cmd)
 
     sub.add_parser("serve", help="служба (её запускает launchd)")
     sub.add_parser("install", help="поставить LaunchAgent")
@@ -124,6 +177,7 @@ def main(argv: list[str] | None = None) -> int:  # noqa: PLR0911 — по вых
     if argv[:1] == ["--version"]:
         print(__version__)
         return 0
+    _Parser.as_json = "--json" in argv
     args = build_parser().parse_args(argv)
     paths = Paths.from_env()
     cmd: str = args.cmd
@@ -131,23 +185,36 @@ def main(argv: list[str] | None = None) -> int:  # noqa: PLR0911 — по вых
         return run_serve(paths, real_ports(paths))
     if cmd in ("install", "uninstall"):
         return _launch(cmd, paths)
+    if cmd == "add" and args.timeout is not None and not args.wait:
+        return _fail(args, "USAGE", "--timeout нужен вместе с --wait", EXIT_USAGE)
     try:
         if cmd == "krisp" and args.krisp_cmd == "probe" and args.create:
-            return probe_create(paths)
+            return probe_create(paths, as_json=args.json)
         with Client(paths.socket) as client:
             return _remote(client, cmd, args)
     except NotRunning:
-        print(NOT_RUNNING, file=sys.stderr)
-        return EXIT_NOT_RUNNING
+        return _fail(args, "NOT_RUNNING", NOT_RUNNING, EXIT_NOT_RUNNING)
     except MTError as err:
-        print(f"ошибка {err.code}: {err.message}", file=sys.stderr)
-        return EXIT_ERROR
+        return _fail(args, err.code, err.message, EXIT_ERROR, f"ошибка {err.code}: {err.message}")
     except TimeoutError:
-        print(TIMED_OUT, file=sys.stderr)
-        return EXIT_ERROR
+        return _fail(args, "TIMEOUT", TIMED_OUT, EXIT_ERROR)
     except (OSError, ValueError) as exc:  # сокет оборвался, служба прислала не JSON
-        print(f"связь со службой оборвалась ({exc}). Посмотрите: media-transcribe status", file=sys.stderr)
-        return EXIT_ERROR
+        text = f"связь со службой оборвалась ({exc}). Посмотрите: media-transcribe status"
+        return _fail(args, "CONNECTION", text, EXIT_ERROR)
+
+
+def _fail(args: argparse.Namespace, code: str, message: str, exit_code: int, text: str | None = None) -> int:
+    """Сбой команды: без `--json` — `text` (по умолчанию message) в stderr, с ним — JSON в stdout."""
+    if getattr(args, "json", False):
+        print(_dump({"ok": False, "error": {"code": code, "message": message}}))
+    else:
+        print(text or message, file=sys.stderr)
+    return exit_code
+
+
+def _emit(args: argparse.Namespace, data: JSON, text: str, *, ok: bool = True) -> None:
+    """Результат команды: с `--json` — объект с `ok` и данными, иначе — `text`."""
+    print(_dump({"ok": ok, **data}) if args.json else text)
 
 
 def _launch(cmd: str, paths: Paths) -> int:
@@ -162,54 +229,39 @@ def _launch(cmd: str, paths: Paths) -> int:
     return 0
 
 
-def _remote(client: Client, cmd: str, args: argparse.Namespace) -> int:  # noqa: C901, PLR0911, PLR0912 — по выходу на команду
+def _remote(client: Client, cmd: str, args: argparse.Namespace) -> int:  # noqa: PLR0911 — по выходу на команду
     if cmd == "add":
-        target: str = args.target
-        if not jobkey.is_url(target):
-            # Служба живёт в другой папке: путь к файлу — полный.
-            target = str(Path(target).expanduser().resolve())
-        req: JSON = {"target": target, "frames": args.frames, "subs": args.subs, "now": args.now, "again": args.again,
-               "keep_media": args.keep_media, "check": True}  # fmt: skip
-        for name in ("every", "title", "out", "lang"):
-            value = getattr(args, name)
-            if value is not None:
-                req[name] = str(Path(value).expanduser().resolve()) if name == "out" else value
-        res = client.request("add", req)
-        if "already" in res:
-            print(format_already(cast(JSON, res["already"])))
-            return EXIT_ALREADY
-        job: JSON = res["job"]
-        word = "уже в очереди" if res.get("existing") else "в очереди"
-        print(f"{job['id']}\t{word}\t{job['key']}\t{job['title']}")
-        return 0
+        return _add(client, args)
     if cmd == "status":
         res = client.request("status")
-        if args.json:
-            print(json.dumps(res, ensure_ascii=False, indent=1))
-        else:
-            print(format_status(res))
+        _emit(args, res, format_status(res))
+        return 0
+    if cmd == "show":
+        res = client.request("show", _show_request(args.target))
+        _emit(args, res, format_show(res))
         return 0
     if cmd in ("pause", "resume"):
         client.request(cmd, {} if args.id is None else {"job": args.id})
         what = "очередь" if args.id is None else f"задание {args.id}"
-        print(f"{what}: {'пауза' if cmd == 'pause' else 'продолжает'}")
+        word = "пауза" if cmd == "pause" else "продолжает"
+        _emit(args, {"job": args.id, "action": cmd}, f"{what}: {word}")
         return 0
     if cmd == "cancel":
         client.request("cancel", {"job": args.id, "delete_files": args.delete_files})
-        print(f"задание {args.id} отменено")
+        _emit(args, {"job": args.id, "action": "cancel"}, f"задание {args.id} отменено")
         return 0
     if cmd == "forget":
         client.request("forget", {"job": args.id})
-        print(f"задание {args.id} убрано из списка")
+        _emit(args, {"job": args.id, "action": "forget"}, f"задание {args.id} убрано из списка")
         return 0
     if cmd == "decide":
         client.request("decide", {"job": args.id, "action": args.action})
         word = "продолжает" if args.action == "continue" else "отменено"
-        print(f"задание {args.id}: {word}")
+        _emit(args, {"job": args.id, "action": "decide", "decision": args.action}, f"задание {args.id}: {word}")
         return 0
     if cmd == "retry":
         client.request("retry", {"job": args.id})
-        print(f"задание {args.id}: повтор")
+        _emit(args, {"job": args.id, "action": "retry"}, f"задание {args.id}: повтор")
         return 0
     if cmd == "speakers":
         return _speakers(client, args)
@@ -220,14 +272,155 @@ def _remote(client: Client, cmd: str, args: argparse.Namespace) -> int:  # noqa:
     raise AssertionError(cmd)
 
 
+def _show_request(raw: str) -> JSON:
+    """Цель `show`: целое — номер задания, ссылка — как есть, остальное — полный путь к файлу записи."""
+    if raw.isdigit():
+        return {"job": int(raw)}
+    if jobkey.is_url(raw):
+        return {"target": raw}
+    return {"target": str(Path(raw).expanduser().resolve())}
+
+
+def _add(client: Client, args: argparse.Namespace) -> int:
+    target: str = args.target
+    if not jobkey.is_url(target):
+        # Служба живёт в другой папке: путь к файлу — полный.
+        target = str(Path(target).expanduser().resolve())
+    req: JSON = {"target": target, "frames": args.frames, "subs": args.subs, "now": args.now, "again": args.again,
+           "keep_media": args.keep_media, "check": True}  # fmt: skip
+    for name in ("every", "title", "out", "lang"):
+        value = getattr(args, name)
+        if value is not None:
+            req[name] = str(Path(value).expanduser().resolve()) if name == "out" else value
+    if args.wait:
+        client.request("subscribe")  # до постановки: события задания не пропадут (снимок после — перекроет раннее)
+    res = client.request("add", req)
+    if "already" in res:
+        already = cast(JSON, res["already"])
+        _emit(args, {"status": "already", "already": already, "out_dir": already.get("out_dir")},
+              format_already(already))  # fmt: skip
+        return EXIT_ALREADY
+    job: JSON = res["job"]
+    word = "уже в очереди" if res.get("existing") else "в очереди"
+    line = f"{job['id']}\t{word}\t{job['key']}\t{job['title']}"
+    if args.wait:
+        print(line, file=sys.stderr, flush=True)
+        return _wait(client, args, job)
+    _emit(args, {"status": "queued", "existing": bool(res.get("existing")), "job": job}, line)
+    return 0
+
+
+class _Progress:
+    """Ход задания строками в stderr: смена шага или подписи, и дальше каждые `PROGRESS_STEP` доли шага."""
+
+    def __init__(self) -> None:
+        self._label: str | None = None
+        self._shown = -1.0
+
+    def show(self, job: JSON) -> None:
+        label = f"{job.get('state')}: {job.get('step_label')}"
+        raw = job.get("step_progress")
+        frac = float(raw) if isinstance(raw, int | float) and not isinstance(raw, bool) else None
+        if label != self._label or (frac is not None and frac - self._shown >= PROGRESS_STEP):
+            self._label = label
+            self._shown = frac if frac is not None else -1.0
+            pct = f" {round(frac * 100)}%" if frac is not None else ""
+            print(f"[{job.get('id')}] {job.get('step_label')}{pct}", file=sys.stderr, flush=True)
+
+
+def _outcome(job: JSON) -> str | None:
+    """Чем кончилось ожидание: `done`, `failed`/`dead`/`cancelled`, `needs_decision` (ждёт `decide`); идёт — None."""
+    state = str(job.get("state"))
+    if state == "done":
+        return "done"
+    if state in _STOPPED:
+        return state
+    if state == "paused" and job.get("pause_reason") == "duplicate":
+        return "needs_decision"
+    return None
+
+
+def _next_update(client: Client, job_id: int, deadline: float | None, last: JSON) -> JSON:
+    """Следующее событие про это задание; срок вышел — TimeoutError. `job.removed` — задание убрано (`cancelled`)."""
+    while True:
+        if deadline is not None:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise TimeoutError
+            client.settimeout(left)
+        else:
+            client.settimeout(None)
+        msg = client.read()
+        data = msg.get("data")
+        if not isinstance(data, dict) or cast(JSON, data).get("id") != job_id:
+            continue
+        if msg.get("event") == "job.updated":
+            return cast(JSON, data)
+        if msg.get("event") == "job.removed":
+            return {**last, "state": "cancelled", "step_label": "убрано из списка"}
+
+
+def _wait(client: Client, args: argparse.Namespace, job: JSON) -> int:
+    """`add --wait`: ждёт конца задания по событиям сокета (подписка сделана до `add`), без опроса."""
+    job_id = int(job["id"])
+    deadline = None if args.timeout is None else time.monotonic() + float(args.timeout)
+    snapshot = next(
+        (j for j in cast(list[JSON], client.request("status").get("jobs") or []) if j.get("id") == job_id), job
+    )
+    progress = _Progress()
+    current = snapshot
+    while True:
+        progress.show(current)
+        outcome = _outcome(current)
+        if outcome is not None:
+            break
+        try:
+            current = _next_update(client, job_id, deadline, current)
+        except TimeoutError:
+            text = (f"срок ожидания вышел ({args.timeout:g} с); задание {job_id} продолжает идти: "
+                    f"media-transcribe show {job_id}")  # fmt: skip
+            if args.json:
+                print(_dump({"ok": False, "status": "timeout", "job": current,
+                             "error": {"code": "WAIT_TIMEOUT", "message": text}}))  # fmt: skip
+            else:
+                print(text, file=sys.stderr)
+            return EXIT_WAIT_TIMEOUT
+    if outcome == "done":
+        _emit(args, {"status": "done", "job": current, "out_dir": current.get("out_dir")}, str(current.get("out_dir")))
+        return 0
+    return _wait_failed(args, current, outcome)
+
+
+def _wait_failed(args: argparse.Namespace, job: JSON, outcome: str) -> int:
+    err = job.get("error")
+    e = cast(JSON, err) if isinstance(err, dict) else {}
+    why = f"{e.get('code')}: {e.get('message')}" if e else str(job.get("step_label"))
+    if outcome == "needs_decision":
+        text = (f"задание {job['id']} ждёт решения (похожая запись уже есть): "
+                f"media-transcribe decide {job['id']} continue|cancel")  # fmt: skip
+    elif outcome == "failed":
+        text = (f"задание {job['id']}: временная ошибка ({why}); служба повторит сама. Ждать дальше: "
+                f"add --wait с той же ссылкой (то же задание) или media-transcribe show {job['id']}")  # fmt: skip
+    else:
+        text = f"задание {job['id']}: {outcome} — {why}"
+    if args.json:
+        print(_dump({"ok": False, "status": outcome, "job": job,
+                     "error": {"code": f"JOB_{outcome.upper()}", "message": text}}))  # fmt: skip
+    else:
+        print(text, file=sys.stderr)
+    return EXIT_JOB_FAILED
+
+
 def _settings(client: Client, args: argparse.Namespace) -> int:
     if args.key is None:
-        print(format_settings(client.request("settings_get")))
+        res = client.request("settings_get")
+        _emit(args, {"settings": res}, format_settings(res))
         return 0
     if args.value is None:
         raise MTError(E.BAD_REQUEST, f'для {args.key} нужно значение; пустое — две кавычки: ""')
     client.request("settings_set", {"key": args.key, "value": settings_value(args.key, args.value)})
-    print(format_settings(client.request("settings_get")))
+    res = client.request("settings_get")
+    _emit(args, {"settings": res}, format_settings(res))
     return 0
 
 
@@ -257,11 +450,17 @@ def format_settings(res: JSON) -> str:
 
 def _krisp(client: Client, args: argparse.Namespace) -> int:
     if args.krisp_cmd == "space":
-        print(format_space(client.request("krisp_space", {"fresh": True})))  # из консоли — всегда свежее
+        space = client.request("krisp_space", {"fresh": True})  # из консоли — всегда свежее
+        _emit(args, {"space": space}, format_space(space))
         return 0
     state = client.request("krisp_probe", {} if args.meeting is None else {"meeting": args.meeting})
-    print(format_probe(state))
-    return _probe_exit(state)
+    return _probe_done(args, state)
+
+
+def _probe_done(args: argparse.Namespace, state: JSON) -> int:
+    code = _probe_exit(state)
+    _emit(args, {"probe": state}, format_probe(state), ok=code == 0)
+    return code
 
 
 def _probe_exit(state: JSON) -> int:
@@ -271,13 +470,14 @@ def _probe_exit(state: JSON) -> int:
 class _PrintCtx:
     """Ход `probe --create` в терминал: подпись шага — строкой, когда меняется. Отмена — Ctrl-C."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, to_stderr: bool = False) -> None:
         self._last: str | None = None
+        self._to_stderr = to_stderr  # с --json stdout — только итоговый объект
 
     def progress(self, fraction: float | None, label: str | None = None) -> None:
         if label and label != self._last:
             self._last = label
-            print(label, flush=True)
+            print(label, file=sys.stderr if self._to_stderr else sys.stdout, flush=True)
 
     def cancelled(self) -> bool:
         return False
@@ -288,6 +488,8 @@ def probe_create(
     uploader: krisp_probe.Uploader | None = None,
     run: krisp_probe.Run | None = None,
     check: krisp_probe.Check | None = None,
+    *,
+    as_json: bool = False,
 ) -> int:
     """`krisp probe --create` (adapters/krisp_probe.py): загрузка — из этого процесса, настройку и пробу делает
     служба (операция `krisp_probe`, каждый раз новое соединение: ожидание Krisp идёт минуты). `uploader`, `run`,
@@ -300,18 +502,23 @@ def probe_create(
     transcriber, _, _ = krisp_steps.from_home(paths.home)
     with tempfile.TemporaryDirectory(prefix="mt-probe-") as tmp:
         state = krisp_probe.create(
-            uploader or transcriber, transcriber.journal, Path(tmp), op, _PrintCtx(), run=run, check=check
+            uploader or transcriber,
+            transcriber.journal,
+            Path(tmp),
+            op,
+            _PrintCtx(to_stderr=as_json),
+            run=run,
+            check=check,
         )
-    print(format_probe(state))
-    return _probe_exit(state)
+    return _probe_done(argparse.Namespace(json=as_json), state)
 
 
 def _speakers(client: Client, args: argparse.Namespace) -> int:
     names = parse_names(args.names)
     if names is None:
-        print("speakers: ожидаю КЛЮЧ=ИМЯ, например 1=Анна или 1:2=Анна", file=sys.stderr)
-        return EXIT_USAGE
-    print(format_speakers(client.request("speakers", {"job": args.id, "names": names})))
+        return _fail(args, "USAGE", "speakers: ожидаю КЛЮЧ=ИМЯ, например 1=Анна или 1:2=Анна", EXIT_USAGE)
+    res = client.request("speakers", {"job": args.id, "names": names})
+    _emit(args, {"job": args.id, **res}, format_speakers(res))
     return 0
 
 
@@ -333,6 +540,46 @@ def format_status(res: JSON) -> str:
                     f"; решить: media-transcribe decide {job['id']} continue|cancel")  # fmt: skip
         lines.append(f"{job['id']}\t{job['state']}\t{job['step_label']}{pct}\t{job['title']}{tail}")
     return "\n".join(lines)
+
+
+def format_show(res: JSON) -> str:
+    """`show` для человека: id, состояние, название, дата, папка, файлы, длительность, язык, спикеры."""
+    job = cast(JSON, res["job"]) if isinstance(res.get("job"), dict) else None
+    reg = cast(JSON, res["registry"]) if isinstance(res.get("registry"), dict) else None
+    out = cast(JSON, res["result"]) if isinstance(res.get("result"), dict) else None
+    lines = [f"ключ: {res.get('key')}"]
+    if job is not None:
+        progress = job.get("step_progress")
+        pct = f" {round(progress * 100)}%" if isinstance(progress, int | float) else ""
+        lines.append(f"задание: {job['id']}, {job['state']}, {job['step_label']}{pct}")
+        if isinstance(job.get("error"), dict):
+            e = cast(JSON, job["error"])
+            lines.append(f"ошибка: {e.get('code')}: {e.get('message')}")
+    title = (out or {}).get("title") or (job or {}).get("title") or (reg or {}).get("title")
+    lines.append(f"название: {title}")
+    done = (reg or {}).get("done_at") or ((job or {}).get("updated") if (job or {}).get("state") == "done" else None)
+    lines.append(f"дата: {_date(done)}" if done else "дата: —")
+    if out is None:
+        lines.append("папка результата: нет")
+        return "\n".join(lines)
+    lines.append(f"папка: {out['out_dir']}")
+    for name, label in (("transcript", "transcript.md"), ("words", "words.json"), ("meta", "meta.json")):
+        lines.append(f"{label}: {out.get(name) or '—'}")
+    slides = f"{out['slides']} ({out['slides_count']} кадров)" if out.get("slides") else "—"
+    lines.append(f"slides/: {slides}")
+    dur = out.get("duration")
+    lines.append(f"длительность: {_hms(dur)}" if isinstance(dur, int | float) else "длительность: —")
+    lines.append(f"язык: {out.get('language') or '—'}")
+    speakers = cast(JSON, out.get("speakers") or {})
+    lines.append("спикеры: " + (", ".join(f"{k}={v}" for k, v in speakers.items()) if speakers else "—"))
+    return "\n".join(lines)
+
+
+def _hms(seconds: float) -> str:
+    total = round(seconds)
+    h, rest = divmod(total, 3600)
+    m, sec = divmod(rest, 60)
+    return f"{h}:{m:02d}:{sec:02d}" if h else f"{m}:{sec:02d}"
 
 
 def format_already(already: JSON) -> str:

@@ -110,7 +110,7 @@ def test_hello_add_duplicate_subscribe(short_root: Path) -> None:
 
             watcher = await connect(paths)
             hello = await watcher.request("hello", {"v": 1, "client": "bar"})
-            caps = ["check", "decide", "again", "keep_media", "lang", "space_cached"]
+            caps = ["check", "decide", "again", "keep_media", "lang", "space_cached", "show"]
             want = {"v": 1, "min_v": 1, "caps": caps, "server": __version__}
             assert hello == {"id": 1, "ok": True, "result": want}
             assert (await watcher.request("subscribe"))["ok"]

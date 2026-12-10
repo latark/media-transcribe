@@ -52,7 +52,7 @@ struct ProtocolFixturesTests {
     // Приложение знает ровно те возможности, что называет служба: новая возможность — новая константа.
     let known: Set = [
       ServiceCap.check, ServiceCap.decide, ServiceCap.again, ServiceCap.keepMedia, ServiceCap.lang,
-      ServiceCap.spaceCached,
+      ServiceCap.spaceCached, ServiceCap.show,
     ]
     #expect(Set(hello.caps) == known)
   }

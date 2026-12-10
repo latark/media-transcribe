@@ -46,6 +46,7 @@ from ..core.errors import MTError
 from ..core.jobs import JSON, Attempt, Job, JobChanges, NewJob, Options
 from ..core.states import ALONGSIDE, FINAL, FRAMES_JOIN, WORKING, State, transition
 from . import jobfiles as F
+from . import show_ops
 from .krisp_ops import (
     DEAD_TRASH_AFTER,
     KRISP_LIMIT_SETTING,
@@ -59,7 +60,7 @@ from .krisp_ops import (
 from .options import FRAME_MODES, SUBS_MODES, check_options, hosts_value, limit_value
 from .paths import Paths
 from .ports import Ports, Store
-from .registry_ops import DUPLICATE_LABEL, DUPLICATE_REASON, AlreadyDone, Registry, day, waits_decision
+from .registry_ops import DUPLICATE_LABEL, DUPLICATE_REASON, AlreadyDone, Registry, already_view, day, waits_decision
 from .steps import FFMPEG, LABELS, RESOURCE, RESOURCES, Outcome, Steps
 from .steps import Run as _Run
 from .youtube_ops import YOUTUBE_EVERY, YOUTUBE_KEY, YoutubeOps
@@ -258,6 +259,41 @@ class Service:
 
     def status(self) -> JSON:
         return {"queue": self.queue_view(), "jobs": [self.job_view(j) for j in self.store.recent(RECENT)]}
+
+    async def show(self, job_id: int | None, target: str | None) -> JSON:
+        """Операция `show`: задание (по номеру или по ссылке/файлу) и/или запись реестра с тем же ключом, плюс то,
+        что лежит в папке результата. Ничего не меняет и в сеть не ходит. Нет ни задания, ни записи — `NOT_FOUND`."""
+        if (job_id is None) == (not target):
+            raise MTError(E.BAD_REQUEST, "нужен ровно один из job и target")
+        if job_id is not None:
+            job: Job | None = self._job(job_id)
+            key = job.key
+        else:
+            key = await self._key_of(cast(str, target).strip())
+            job = self.store.live(key)
+            if job is None:  # готовое задание, которое потом пересчитали заново, лежит в cancelled: берём последнее
+                job = next((j for j in self.store.recent(RECENT) if j.key == key), None)
+        entry = self.store.registry_get(key)
+        registry = already_view(entry, "key") if entry is not None else None
+        folder = job.result_dir if job is not None and job.result_dir else (entry.out_dir if entry else None)
+        if job is None and entry is None:
+            raise MTError(E.NOT_FOUND, f"{target}: такой записи нет ни среди заданий, ни в реестре")
+        lang = job.lang if job is not None else None
+        result = await asyncio.to_thread(show_ops.result_view, Path(folder), lang) if folder else None
+        return {"key": key, "job": self.job_view(job) if job else None, "registry": registry, "result": result}
+
+    async def _key_of(self, target: str) -> str:
+        """Ключ записи по ссылке или полному пути к файлу (как в `add`, но без постановки)."""
+        if not target:
+            raise MTError(E.BAD_REQUEST, "пустая ссылка")
+        if jobkey.is_url(target):
+            return jobkey.parse(target, self._extra_hosts()).key
+        path = await asyncio.to_thread(_expand_path, target)
+        if not path.is_absolute():
+            raise MTError(E.BAD_REQUEST, f"{target} — не ссылка и не полный путь к файлу. Начните путь с / или ~")
+        if not path.is_file():
+            raise MTError(E.NOT_FOUND, f"нет файла {path}")
+        return jobkey.file_key(await asyncio.to_thread(F.sha256, path))
 
     # --- команды клиентов (вызываются в потоке цикла) ---
 

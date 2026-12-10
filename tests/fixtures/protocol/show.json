@@ -1,0 +1,65 @@
+{
+  "name": "show: задание, запись реестра и папка результата",
+  "request": {
+    "op": "show",
+    "args": {
+      "job": 1
+    }
+  },
+  "response": {
+    "ok": true,
+    "result": {
+      "key": "youtube:AbCdEfGhI_-",
+      "job": {
+        "id": 1,
+        "key": "youtube:AbCdEfGhI_-",
+        "title": "Синтетическая лекция",
+        "url": "https://www.youtube.com/watch?v=AbCdEfGhI_-",
+        "source": "https://www.youtube.com/watch?v=AbCdEfGhI_-",
+        "state": "done",
+        "step_progress": null,
+        "step_label": "готово",
+        "frames": "none",
+        "attempt": 0,
+        "error": null,
+        "created": "2026-12-10T10:00:00+00:00",
+        "updated": "2026-12-10T10:00:01+00:00",
+        "out_dir": "/Users/u/Documents/media-transcribe/lecture",
+        "step": "cleaning",
+        "now": false,
+        "lang": null,
+        "keep_media": false,
+        "duration": 3.0,
+        "pause_reason": null,
+        "duplicate": null,
+        "side": null
+      },
+      "registry": {
+        "key": "youtube:AbCdEfGhI_-",
+        "title": "Синтетическая лекция",
+        "done_at": "2026-12-10T10:05:00+00:00",
+        "out_dir": "/Users/u/Documents/media-transcribe/lecture",
+        "source_url": "https://www.youtube.com/watch?v=AbCdEfGhI_-",
+        "duration": 3.0,
+        "match": "key"
+      },
+      "result": {
+        "out_dir": "/Users/u/Documents/media-transcribe/lecture",
+        "transcript": "/Users/u/Documents/media-transcribe/lecture/transcript.md",
+        "words": "/Users/u/Documents/media-transcribe/lecture/words.json",
+        "meta": "/Users/u/Documents/media-transcribe/lecture/meta.json",
+        "slides": null,
+        "slides_count": 0,
+        "title": "Синтетическая лекция",
+        "duration": 3.0,
+        "language": "ru",
+        "upload_date": null,
+        "channel": null,
+        "source_url": null,
+        "speakers": {
+          "1": "Спикер 1"
+        }
+      }
+    }
+  }
+}

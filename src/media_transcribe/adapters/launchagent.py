@@ -5,8 +5,9 @@
 Перезапуск только после падения или выхода с ошибкой: `KeepAlive={Crashed: true, SuccessfulExit: false}`.
 Ключи launchd чувствительны к регистру, неизвестные он молча игнорирует — поэтому ключи проверяет тест.
 
-Запуск — `<python> -m media_transcribe serve`, где python — тот, кем запущен `install` (`sys.executable`): при
-`uv run media-transcribe install` из папки проекта это `.venv/bin/python` проекта, в нём пакет и yt-dlp.
+Запуск — `<python> -m media_transcribe serve`, где python — `service_python()`: `.venv/bin/python` проекта, если
+пакет загружен из папки проекта (`uv run` или editable-копия `uv tool install -e`, которую ставят агентам в PATH),
+иначе тот, кем запущен `install` (`sys.executable`). Так служба не уезжает на python копии инструмента.
 Рабочая папка — корень службы. stdout и stderr — `~/Library/Logs/media-transcribe/service.log`: папку launchd
 сам не создаёт, её создаёт `install`. `MT_HOME` и `MT_OUT` пишутся в окружение службы явно — служба работает с
 теми же папками, что видел `install`.
@@ -72,6 +73,14 @@ def plist_data(paths: Paths, python: str | None = None) -> dict[str, object]:
     }
 
 
+def service_python(package_file: Path | None = None, fallback: str | None = None) -> str:
+    """Python службы: `.venv/bin/python` проекта, из которого загружен пакет (`<проект>/src/media_transcribe`),
+    если он есть; иначе `fallback` (`sys.executable`). Подмены — для тестов."""
+    here = package_file or Path(__file__).resolve().parents[1] / "__init__.py"
+    venv = here.resolve().parents[2] / ".venv" / "bin" / "python"
+    return str(venv) if venv.is_file() else (fallback or sys.executable)
+
+
 def plist_bytes(paths: Paths, python: str | None = None) -> bytes:
     return plistlib.dumps(plist_data(paths, python), sort_keys=False)
 
@@ -91,7 +100,7 @@ def install(
     dest = plist_path()
     dest.parent.mkdir(parents=True, exist_ok=True)
     part = dest.with_name(dest.name + ".part")
-    part.write_bytes(plist_bytes(paths))
+    part.write_bytes(plist_bytes(paths, service_python()))
     part.replace(dest)
     run(["bootout", _target()])  # прежняя версия, если была; её нет — не ошибка
     wait_gone(run, sleep, clock)
