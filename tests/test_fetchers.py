@@ -1,6 +1,6 @@
 """Составной `Fetcher` службы (adapters/fetchers.py): выбор по площадке, субтитры только у yt-dlp, коды ошибок.
 
-Внешних программ нет: yt-dlp — подмена запуска, ffprobe — подмена проверки, tg-read — подмена загрузки.
+Внешних программ нет: yt-dlp — подмена запуска, ffprobe — подмена проверки.
 """
 
 import contextlib
@@ -17,11 +17,10 @@ from media_transcribe.adapters import ytdlp
 from media_transcribe.adapters.ffmpeg import ProbeError
 from media_transcribe.app.ports import JSON, Probe, StepContext
 from media_transcribe.core import errors as E
-from media_transcribe.core.errors import MediaError, MTError, StepInterrupted
+from media_transcribe.core.errors import MediaError, MTError
 
 YT = "https://www.youtube.com/watch?v=AbCdEfGhI_-"
 RUTUBE = "https://rutube.ru/video/0123456789abcdef0123456789abcdef/"
-TG = "https://t.me/somechannel/42"
 BOT = "ERROR: [youtube] x: Sign in to confirm you’re not a bot. Use --cookies"
 
 
@@ -33,8 +32,6 @@ BOT = "ERROR: [youtube] x: Sign in to confirm you’re not a bot. Use --cookies"
         ("https://vk.com/video-1_2", fx.YTDLP),
         ("https://school.getcourse.ru/lesson/1", fx.YTDLP),
         ("https://example.org/v", fx.YTDLP),  # extra_hosts владельца — тоже yt-dlp
-        (TG, fx.TELEGRAM),
-        ("https://telegram.me/somechannel/42", fx.TELEGRAM),
         ("/Users/x/Movies/rec.mp4", fx.FILE),
     ],
 )
@@ -65,12 +62,10 @@ class Spy:
 
 
 def composite(calls: list[str]) -> fx.MediaFetcher:
-    return fx.MediaFetcher(
-        ytdlp=Spy("ytdlp", calls), telegram=Spy("tg", calls), local=Spy("file", calls), subs=Spy("subs", calls)
-    )
+    return fx.MediaFetcher(ytdlp=Spy("ytdlp", calls), local=Spy("file", calls), subs=Spy("subs", calls))
 
 
-@pytest.mark.parametrize(("source", "who"), [(YT, "ytdlp"), (TG, "tg"), ("/x/rec.mp3", "file")])
+@pytest.mark.parametrize(("source", "who"), [(YT, "ytdlp"), ("/x/rec.mp3", "file")])
 def test_composite_picks_by_route(source: str, who: str, tmp_path: Path) -> None:
     calls: list[str] = []
     f = composite(calls)
@@ -84,16 +79,14 @@ def test_subtitles_only_for_ytdlp() -> None:
     f = composite(calls)
     assert f.subtitles(YT, False, QuietCtx()) == {"words": []}
     assert f.subtitles(RUTUBE, True, QuietCtx()) == {"words": []}
-    assert f.subtitles(TG, False, QuietCtx()) is None
     assert f.subtitles("/x/rec.mp3", False, QuietCtx()) is None
     assert calls == ["subs.subtitles", "subs.subtitles"]
 
 
-def test_default_composite_has_real_sources(tmp_path: Path) -> None:
-    f = fx.MediaFetcher.default(tmp_path)
+def test_default_composite_has_real_sources() -> None:
+    f = fx.MediaFetcher.default()
     by = f._by_route  # pyright: ignore[reportPrivateUsage]
     assert isinstance(by[fx.YTDLP], fx.YtDlpMedia)
-    assert isinstance(by[fx.TELEGRAM], fx.TelegramMedia)
     assert isinstance(by[fx.FILE], fx.LocalMedia)
 
 
@@ -109,7 +102,7 @@ class Raising(Spy):
 @pytest.mark.parametrize(
     ("exc", "code"),
     [
-        (MediaError("tg-read (код 1): обрыв"), E.NETWORK),
+        (MediaError("yt-dlp (код 1): обрыв"), E.NETWORK),
         (MediaError("ERROR: Video unavailable"), E.UNAVAILABLE),
         (ProbeError("no_audio"), E.UNAVAILABLE),
         (OSError(28, "No space left on device"), E.DISK_FULL),
@@ -117,8 +110,8 @@ class Raising(Spy):
     ],
 )
 def test_composite_translates_errors(exc: BaseException, code: str) -> None:
-    f = fx.MediaFetcher(ytdlp=Raising(exc), telegram=Raising(exc), local=Raising(exc), subs=Spy("s", []))
-    for source in (YT, TG, "/x/a.mp3"):
+    f = fx.MediaFetcher(ytdlp=Raising(exc), local=Raising(exc), subs=Spy("s", []))
+    for source in (YT, "/x/a.mp3"):
         with pytest.raises(MTError) as e:
             f.probe(source, QuietCtx())
         assert e.value.code == code
@@ -328,132 +321,6 @@ def test_has_video() -> None:
     assert fx.has_video({}) is True
 
 
-# --- Telegram ---
-
-
-def test_telegram_downloads_once_in_probe(tmp_path: Path) -> None:
-    downloads: list[str] = []
-
-    def download(url: str, work: Path, ctx: StepContext) -> tuple[Path, dict[str, Any]]:
-        downloads.append(url)
-        media = work / "files" / "video.MP4"
-        media.parent.mkdir(parents=True)
-        media.write_bytes(b"tg video")
-        return media, {"title": "Пост канала"}
-
-    tg = fx.TelegramMedia(tmp_path / "cache", download, lambda p: {"duration": 7.0, "video": True})
-    assert tg.probe(TG, QuietCtx()) == Probe("Пост канала", 7.0, True)
-    dest = tmp_path / "job"
-    dest.mkdir()
-    got = tg.fetch(TG, dest, QuietCtx())
-    assert got == dest / "media.mp4" and got.read_bytes() == b"tg video"
-    assert downloads == [TG]
-    assert not any((tmp_path / "cache").iterdir())  # кэш поста убран
-    # кэша нет (служба перезапущена с уборкой) — качает заново
-    dest2 = tmp_path / "job2"
-    dest2.mkdir()
-    tg.fetch(TG, dest2, QuietCtx())
-    assert downloads == [TG, TG]
-
-
-def test_telegram_error_is_coded(tmp_path: Path) -> None:
-    def download(url: str, work: Path, ctx: StepContext) -> tuple[Path, dict[str, Any]]:
-        raise MediaError("tg-read ничего не скачал")
-
-    f = fx.MediaFetcher.default(tmp_path)
-    f._by_route[fx.TELEGRAM] = fx.TelegramMedia(tmp_path, download)  # pyright: ignore[reportPrivateUsage]
-    with pytest.raises(MTError) as e:
-        f.probe(TG, QuietCtx())
-    assert e.value.code == E.NETWORK
-
-
-def test_telegram_retry_reuses_finished_download(tmp_path: Path) -> None:
-    """Пост скачан, а шаг сведений упал после (проверка медиа, остановка службы): повтор не качает заново."""
-    downloads: list[str] = []
-    fail = [True]
-
-    def download(url: str, work: Path, ctx: StepContext) -> tuple[Path, dict[str, Any]]:
-        downloads.append(url)
-        (work / "video.mp4").write_bytes(b"tg video")
-        return work / "video.mp4", {"title": "Пост"}
-
-    def check(p: Path) -> dict[str, Any]:
-        if fail.pop():
-            raise OSError("ffprobe: обрыв")
-        return {"duration": 7.0, "video": True}
-
-    fail.insert(0, False)
-    tg = fx.TelegramMedia(tmp_path / "cache", download, check)
-    with pytest.raises(MTError):
-        tg.probe(TG, QuietCtx())
-    assert tg.probe(TG, QuietCtx()).duration == 7.0
-    assert downloads == [TG]
-
-
-def test_telegram_unfinished_download_is_redone(tmp_path: Path) -> None:
-    """Прерванная загрузка (нет probe.json) не считается готовой: папка чистится, tg-read качает заново."""
-    seen: list[list[str]] = []
-
-    def download(url: str, work: Path, ctx: StepContext) -> tuple[Path, dict[str, Any]]:
-        seen.append(sorted(x.name for x in work.iterdir()))
-        (work / "v.mp4").write_bytes(b"full")
-        return work / "v.mp4", {}
-
-    tg = fx.TelegramMedia(tmp_path / "cache", download, lambda p: {"duration": 1.0})
-    leftover = tg._dir(TG)  # pyright: ignore[reportPrivateUsage]
-    leftover.mkdir(parents=True)
-    (leftover / "half.mp4").write_bytes(b"half")
-    tg.probe(TG, QuietCtx())
-    assert seen == [[]]
-
-
-def test_tg_download_runs_through_proc(tmp_path: Path) -> None:
-    """tg-read идёт через запуск шага (proc.run: своя группа процессов, отмена) с той же командой, что у lib."""
-    calls: list[tuple[list[str], float]] = []
-
-    def run(cmd: list[str], ctx: StepContext, timeout: float) -> subprocess.CompletedProcess[str]:
-        calls.append((cmd, timeout))
-        (tmp_path / "w" / "clip.mp4").write_bytes(b"x")
-        (tmp_path / "w" / "post.md").write_text("[2026-11-02 10:00] Канал (@c): Лекция о торгах\n", encoding="utf-8")
-        return subprocess.CompletedProcess(cmd, 0, "", "")
-
-    media, meta = fx.tg_download(TG, tmp_path / "w", QuietCtx(), run)
-    assert media == tmp_path / "w" / "clip.mp4"
-    assert meta == {"title": "Лекция о торгах", "recorded": "2026-11-02", "url": TG}
-    cmd, timeout = calls[0]
-    assert cmd[1:3] == ["download", TG] and cmd[-2:] == ["-o", str(tmp_path / "w" / "post.md")]
-    assert timeout == fx.FETCH_TIMEOUT
-
-
-def test_tg_download_errors(tmp_path: Path) -> None:
-    def code1(cmd: list[str], ctx: StepContext, timeout: float) -> subprocess.CompletedProcess[str]:
-        return subprocess.CompletedProcess(cmd, 1, "", "FloodWait")
-
-    def slow(cmd: list[str], ctx: StepContext, timeout: float) -> subprocess.CompletedProcess[str]:
-        raise subprocess.TimeoutExpired(cmd, timeout)
-
-    with pytest.raises(MediaError, match="tg-read \\(код 1\\): FloodWait"):
-        fx.tg_download(TG, tmp_path / "a", QuietCtx(), code1)
-    with pytest.raises(MTError) as e:
-        fx.tg_download(TG, tmp_path / "b", QuietCtx(), slow)
-    assert e.value.code == E.NETWORK and "tg-read: нет итога" in e.value.message
-
-
-def test_tg_download_hears_cancel(tmp_path: Path) -> None:
-    """Настоящий proc.run: долгая «tg-read» (sh со sleep) останавливается отменой задания."""
-    script = tmp_path / "tg_read.sh"
-    script.write_text("#!/bin/sh\nsleep 30\n", encoding="utf-8")
-    script.chmod(0o755)
-    ctx = QuietCtx(cancelled=True)
-
-    def run(cmd: list[str], c: StepContext, timeout: float) -> subprocess.CompletedProcess[str]:
-        return fx.proc.run([str(script), *cmd[1:]], c, timeout=timeout)
-
-    with pytest.raises(StepInterrupted) as e:  # не ошибка шага: служба не пишет попытку
-        fx.tg_download(TG, tmp_path / "w", ctx, run)
-    assert "прерван" in str(e.value)
-
-
 # --- файл ---
 
 
@@ -494,17 +361,6 @@ def test_ytdlp_probe_reads_upload_date_and_channel() -> None:
     assert (p.upload_date, p.channel) == (None, "Автор")
 
 
-def test_telegram_probe_gives_post_date_from_cache(tmp_path: Path) -> None:
-    def download(url: str, work: Path, ctx: StepContext) -> tuple[Path, dict[str, Any]]:
-        media = work / "video.mp4"
-        media.write_bytes(b"tg video")
-        return media, {"title": "Пост", "recorded": "2025-01-02"}
-
-    tg = fx.TelegramMedia(tmp_path / "cache", download, lambda p: {"duration": 7.0, "video": True})
-    assert tg.probe(TG, QuietCtx()).upload_date == "2025-01-02"
-    assert tg.probe(TG, QuietCtx()).upload_date == "2025-01-02"  # из кэша probe.json
-
-
 def _format_of(cmd: list[str]) -> str:
     return cmd[cmd.index("-f") + 1]
 
@@ -540,8 +396,6 @@ def test_composite_fetch_passes_frames_and_keep_media(tmp_path: Path) -> None:
             return super().fetch(source, dest_dir, ctx, frames, keep_media)
 
     calls: list[str] = []
-    f = fx.MediaFetcher(
-        ytdlp=Rec("ytdlp", calls), telegram=Spy("tg", calls), local=Spy("file", calls), subs=Spy("s", calls)
-    )
+    f = fx.MediaFetcher(ytdlp=Rec("ytdlp", calls), local=Spy("file", calls), subs=Spy("s", calls))
     f.fetch(YT, tmp_path, QuietCtx(), "none", False)
     assert got == [("none", False)]

@@ -39,22 +39,12 @@ def test_rutube() -> None:
         assert jobkey.parse(url).key == f"rutube:{rid}"
 
 
-@pytest.mark.parametrize(
-    ("url", "key"),
-    [
-        ("https://t.me/Some_Channel/123", "telegram:some_channel/123"),
-        ("https://t.me/s/some_channel/123?single", "telegram:some_channel/123"),
-        ("https://telegram.me/some_channel/123", "telegram:some_channel/123"),
-        ("https://t.me/c/1234567/89", "telegram:c/1234567/89"),
-    ],
-)
-def test_telegram(url: str, key: str) -> None:
-    assert jobkey.parse(url).key == key
-
-
-def test_telegram_without_post() -> None:
-    with pytest.raises(MTError):
-        jobkey.parse("https://t.me/some_channel")
+@pytest.mark.parametrize("url", ["https://t.me/some_channel/123", "https://telegram.me/some_channel/123"])
+def test_other_messenger_hosts_are_not_whitelisted(url: str) -> None:
+    """Ссылка на пост мессенджера — не площадка службы: NOT_ALLOWED, как у любого домена вне списка."""
+    with pytest.raises(MTError) as e:
+        jobkey.parse(url)
+    assert e.value.code == NOT_ALLOWED
 
 
 @pytest.mark.parametrize(

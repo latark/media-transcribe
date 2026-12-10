@@ -43,7 +43,7 @@ def to_mt(exc: BaseException, *, import_call: bool = False) -> MTError:  # noqa:
             return MTError(E.NOT_LOGGED_IN, text)
         if any(m in text for m in _YTDLP_GONE):
             return MTError(E.UNAVAILABLE, text)
-        return MTError(E.NETWORK, text)  # скачивание, сайты, tg-read: обычно сеть или площадка — повтор
+        return MTError(E.NETWORK, text)  # скачивание, сайты: обычно сеть или площадка — повтор
     return MTError(E.INTERNAL, repr(exc))
 
 

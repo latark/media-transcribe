@@ -46,11 +46,6 @@ class Paths:
         return (self.logs or Path.home() / "Library/Logs/media-transcribe") / "service.log"
 
     @property
-    def cache(self) -> Path:
-        """Кэш шагов вне папок заданий (пост Telegram, скачанный на шаге сведений)."""
-        return self.home / "cache"
-
-    @property
     def procs(self) -> Path:
         """Журнал групп запущенных программ (`adapters/proc.py`): сироты упавшей службы завершаются при старте."""
         return self.home / "procs"

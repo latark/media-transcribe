@@ -12,8 +12,9 @@ media-transcribe add "https://www.youtube.com/watch?v=<id>" --wait # поста�
 media-transcribe add "/Users/<вы>/Movies/запись.mp4" --wait        # файл: путь полный, `~` служба раскрывает
 ```
 
-Принимаются ссылки YouTube, Rutube, Telegram (`t.me/<канал>/<номер>`), VK и другие площадки из белого списка; свои
-домены добавляются так: `media-transcribe settings extra_hosts example.org`. Не из списка — `NOT_ALLOWED`.
+Принимаются ссылки YouTube, Rutube, VK и другие площадки из белого списка; свои домены добавляются так:
+`media-transcribe settings extra_hosts example.org`. Не из списка — `NOT_ALLOWED`. Пост Telegram (`t.me/…`) служба не
+скачивает: возьмите вложение отдельным инструментом чтения Telegram и добавьте файл (`add <файл>`).
 Файл — аудио или видео любого распространённого формата; проверяется `ffprobe` до начала работы.
 
 Что происходит: служба смотрит сведения о записи, ищет ручные субтитры площадки (если есть — берёт их, Krisp не
@@ -38,7 +39,7 @@ media-transcribe add "/Users/<вы>/Movies/запись.mp4" --wait        # ф�
 ## Язык
 
 Krisp не определяет язык сам: ему называют его при загрузке. Без `--lang` берётся язык ролика по сведениям площадки
-(`en-US` → `en`), для файла и Telegram — `ru`. Английская запись из файла без `--lang en` расшифруется как русская —
+(`en-US` → `en`), для файла — `ru`. Английская запись из файла без `--lang en` расшифруется как русская —
 задавайте язык явно:
 
 ```bash
@@ -173,8 +174,10 @@ media-transcribe show <номер|ссылка|файл> --json          # со�
 media-transcribe status --json
 ```
 
-`--json` есть у всех команд, что печатают (кроме `serve`, `install`, `uninstall`): в stdout один объект с `ok`;
-сбой — `{"ok": false, "error": {"code", "message"}}`, код выхода тот же, что без `--json`. `add --wait` пишет ход в
+`--json` есть у всех команд, что печатают (кроме `serve`, `install`, `uninstall`): в stdout один объект с `ok` и
+`schema` (сейчас `1`); сбой —
+`{"ok": false, "error": {"code", "message", "hint", "retryable"}, "schema": 1}`, код выхода тот же, что без `--json`.
+Прежние ключи остаются на месте, новые только добавляются. `add --wait` пишет ход в
 stderr, а в stdout — путь к папке результата (с `--json` — объект с `status`, `job`, `out_dir`). Срок `--timeout`
 вышел — задание НЕ отменяется и идёт дальше: тот же `add --wait` его подхватит.
 
@@ -190,6 +193,30 @@ stderr, а в stdout — путь к папке результата (с `--json
 | 5 | `add --wait`: задание `failed`, `dead`, `cancelled` или ждёт решения (`decide`); `failed` — временная ошибка, служба повторит сама |
 | 6 | `add --wait --timeout`: срок ожидания вышел; задание продолжает идти |
 | 7 | `doctor`: хотя бы одна проверка установки с итогом `fail` (с одними `warn` — код 0) |
+
+### Подсказки в ошибках
+
+В `error` кроме `code` и `message` есть `hint` — следующий шаг одной фразой (строка или `null`) — и `retryable`:
+имеет ли смысл повторить ту же команду без изменений. Агент смотрит сначала `retryable`: `true` — подождать и
+повторить (сеть, срок ожидания, временный сбой); `false` — не повторять, а выполнить `hint` или передать его
+владельцу. Неизвестный код — `hint: null`, `retryable: false`. Таблица — `src/media_transcribe/core/error_hints.py`
+(страж `tests/test_error_hints.py` требует строку на каждый код в коде).
+
+| Код | `retryable` | `hint` |
+|---|---|---|
+| `USAGE` | нет | справка команды: `media-transcribe <команда> --help` |
+| `NOT_RUNNING` | нет | `media-transcribe doctor` — проверка установки |
+| `TIMEOUT`, `CONNECTION` | да | `status` / повторить, затем `doctor` |
+| `WAIT_TIMEOUT` | да | позже `show <номер>` или тот же `add --wait` |
+| `JOB_FAILED` | да | служба повторит сама: ждать |
+| `JOB_DEAD`, `JOB_CANCELLED`, `JOB_NEEDS_DECISION` | нет | `show` и `retry` / `add --again` / `decide` |
+| `DOCTOR_FAIL` | нет | показать владельцу проверки `fail` и их `fix`, самому не выполнять |
+| `NETWORK`, `INTERNAL` | да | служба повторит сама / повторить один раз и смотреть журнал |
+| `VERSION`, `BAD_REQUEST`, `NOT_FOUND`, `DUPLICATE`, `NOT_ALLOWED`, `UNSUPPORTED`, `UNAVAILABLE`, `QUALITY` | нет | по смыслу кода, полный текст — в таблице |
+| `SHAPE`, `NOT_LOGGED_IN`, `KRISP_NO_SPACE`, `DISK_FULL`, `NO_BRIDGE`, `AMBIGUOUS_PROFILE`, `PROFILE_NOT_RUNNING`, `WRONG_PROFILE` | нет | очередь на паузе: устранить причину и `resume` |
+
+`NOT_ALLOWED` для ссылки на пост Telegram (`t.me/…`) подсказывает скачать вложение отдельно (например, навыком
+telegram-read) и добавить файл: `media-transcribe add <файл>`.
 
 Что делать агенту при кодах 3, 5, 6 и если команды нет — в SKILL.md. Коротко: 3 — запустить
 `media-transcribe doctor --json` и сообщить владельцу итог (`fail` и команды `fix`), службу самому не ставить; 5 —

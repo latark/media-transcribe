@@ -1,6 +1,6 @@
 """Нормализация ссылки и ключ дубля (docs/architecture.md, «Задание»).
 
-Ключ — `площадка:id`: `youtube:<id>`, `rutube:<id>`, `telegram:<канал>/<пост>`, `vk:<владелец>_<id>`,
+Ключ — `площадка:id`: `youtube:<id>`, `rutube:<id>`, `vk:<владелец>_<id>`,
 `file:<sha256>`; для остальных разрешённых площадок — `url:<нормализованная ссылка>`. Площадка не из белого
 списка — MTError(NOT_ALLOWED). Ядро без ввода-вывода: urllib сюда не импортируется, ссылку разбираем сами.
 """
@@ -15,15 +15,17 @@ from .errors import BAD_REQUEST, NOT_ALLOWED, MTError
 SITES: dict[str, tuple[str, ...]] = {
     "youtube": ("youtube.com", "youtu.be", "youtube-nocookie.com"),
     "rutube": ("rutube.ru",),
-    "telegram": ("t.me", "telegram.me"),
     "vk": ("vk.com", "vk.ru", "vkvideo.ru"),
     "getcourse": ("getcourse.ru",),
 }
 
+# Виды ключа, которые строит `parse`/`file_key`. Ключ другого вида — у задания, поставленного прежней версией
+# (площадку убрали из белого списка): оно живёт в базе и читается, но источник заново не обрабатывается.
+KEY_KINDS = frozenset({"youtube", "rutube", "vk", "url", "file"})
+
 _YT_ID = re.compile(r"^[A-Za-z0-9_-]{11}$")
 _RUTUBE_ID = re.compile(r"^[0-9a-f]{32}$")
 _VK_ID = re.compile(r"(?:video|clip)(-?\d+_\d+)")
-_TG_NAME = re.compile(r"^[A-Za-z][A-Za-z0-9_]{3,31}$")
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 _URL = re.compile(
     r"^(?P<scheme>https?)://(?P<host>[^/?#]+)(?P<path>[^?#]*)(?:\?(?P<query>[^#]*))?(?:#.*)?$", re.IGNORECASE
@@ -72,9 +74,6 @@ def parse(target: str, extra_hosts: Iterable[str] = ()) -> Link:
         rid = _rutube_id(parts)
         if rid:
             return Link(site, f"rutube:{rid}", f"https://rutube.ru/video/{rid}/")
-    elif site == "telegram":
-        post = _telegram_post(parts)
-        return Link(site, f"telegram:{post}", f"https://t.me/{post}")
     elif site == "vk":
         vk = _vk_id(parts)
         if vk:
@@ -85,12 +84,17 @@ def parse(target: str, extra_hosts: Iterable[str] = ()) -> Link:
 
 def site_of(url: str) -> str:
     """Площадка ссылки — имя из `SITES` или `other`, без проверки белого списка: её делает `parse` при `add`, а
-    здесь площадка нужна, чтобы выбрать, кто скачивает (yt-dlp, Telegram)."""
+    здесь площадка нужна, чтобы выбрать, кто скачивает."""
     host = _split(url.strip()).host
     for site, domains in SITES.items():
         if _host_in(host, domains):
             return site
     return "other"
+
+
+def key_supported(key: str) -> bool:
+    """Строит ли `parse`/`file_key` ключи такого вида; `False` — запись прежней версии с убранной площадкой."""
+    return key.partition(":")[0] in KEY_KINDS
 
 
 def result_folder_name(date: str, title: str) -> str:
@@ -161,17 +165,6 @@ def _rutube_id(parts: _Parts) -> str | None:
         if _RUTUBE_ID.match(s.lower()):
             return s.lower()
     return None
-
-
-def _telegram_post(parts: _Parts) -> str:
-    seg = _segments(parts.path)
-    if seg[:1] == ["s"]:
-        seg = seg[1:]
-    if len(seg) >= 3 and seg[0] == "c" and seg[1].isdigit() and seg[2].isdigit():
-        return f"c/{seg[1]}/{seg[2]}"
-    if len(seg) >= 2 and _TG_NAME.match(seg[0]) and seg[1].isdigit():
-        return f"{seg[0].lower()}/{seg[1]}"
-    raise MTError(BAD_REQUEST, "в ссылке Telegram нет канала и номера поста")
 
 
 def _vk_id(parts: _Parts) -> str | None:

@@ -20,7 +20,6 @@ from .adapters.ffmpeg import (
 )
 from .adapters.files import sha256
 from .adapters.sites import download_via_site
-from .adapters.telegram import download_telegram
 from .adapters.ytdlp import download_video, norm_title, rutube_mirror, same_length, youtube_meta, youtube_title
 from .core.errors import MediaError
 
@@ -31,7 +30,6 @@ __all__ = [
     "MAX_SECONDS",
     "MediaError",
     "ProbeError",
-    "download_telegram",
     "download_via_site",
     "download_video",
     "duration",
