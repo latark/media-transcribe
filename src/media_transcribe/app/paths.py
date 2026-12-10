@@ -21,7 +21,7 @@ class Paths:
     logs: Path | None = None  # None — ~/Library/Logs/media-transcribe
 
     @classmethod
-    def from_env(cls, env: Mapping[str, str] | None = None) -> "Paths":
+    def from_env(cls, env: Mapping[str, str] | None = None) -> Paths:
         e = os.environ if env is None else env
         user = Path.home()
         home = Path(e["MT_HOME"]) if e.get("MT_HOME") else user / "Library/Application Support/media-transcribe"

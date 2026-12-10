@@ -340,10 +340,7 @@ class Service:
             link = jobkey.parse(target, self._extra_hosts())
             new = NewJob(key=link.key, source=link.url, url=link.url, title=opts.title or link.url, options=opts)
         else:
-            try:
-                path = Path(target).expanduser()  # «~/Movies/лекция.mp4» — домашняя папка пользователя службы
-            except RuntimeError as exc:  # «~имя» без такого пользователя
-                raise MTError(E.BAD_REQUEST, f"не получилось раскрыть путь {target}: нет такой домашней папки") from exc
+            path = await asyncio.to_thread(_expand_path, target)
             if not path.is_absolute():
                 raise MTError(E.BAD_REQUEST, f"{target} — не ссылка и не полный путь к файлу. Начните путь с / или ~")
             if not path.is_file():
@@ -432,7 +429,7 @@ class Service:
         на месте — вид первой из них (`match: "title"`, `count` — сколько всего). Иначе None."""
         try:
             meta = _read_json(self.paths.job_dir(job.id) / "meta.json")
-        except (OSError, ValueError, MTError):
+        except OSError, ValueError, MTError:
             return None
         title = meta.get("title")
         if not isinstance(title, str) or not title or title == job.source:
@@ -570,7 +567,7 @@ class Service:
             self._space_changed()
             if err is None:
                 self._trash_retry_at.pop(job.id, None)
-                if job.state is S.CANCELLED and set(os.listdir(d)) <= _KEEP_FOR_TRASH:
+                if job.state is S.CANCELLED and {p.name for p in d.iterdir()} <= _KEEP_FOR_TRASH:
                     await asyncio.to_thread(shutil.rmtree, d, True)  # остаток отмены с удалением файлов
             else:
                 self._trash_retry_at[job.id] = now + _TRASH_RETRY
@@ -1512,7 +1509,7 @@ def _folder_entry(d: Path) -> RegistryEntry | None:
     try:
         meta = _read_json(d / "meta.json")
         stamp = (d / "meta.json").stat().st_mtime
-    except (OSError, ValueError, MTError):
+    except OSError, ValueError, MTError:
         return None
     raw = meta.get("source")
     source = cast(JSON, raw) if isinstance(raw, dict) else {}
@@ -1538,7 +1535,7 @@ def _folder_key(d: Path) -> str | None:
     """Ключ записи папки результата из блока `source` её `meta.json` (`<kind>:<id>`); нет или не читается — None."""
     try:
         meta = _read_json(d / "meta.json")
-    except (OSError, ValueError, MTError):
+    except OSError, ValueError, MTError:
         return None
     raw = meta.get("source")
     source = cast(JSON, raw) if isinstance(raw, dict) else {}
@@ -1552,7 +1549,7 @@ def _own_sha(out: Path, key: str) -> str | None:
         return None
     try:
         sha = _read_json(out / "meta.json").get("sha256")
-    except (OSError, ValueError, MTError):
+    except OSError, ValueError, MTError:
         return None
     return sha if isinstance(sha, str) and sha else None
 
@@ -1609,7 +1606,7 @@ def _file_duration(d: Path) -> float | None:
         if (d / name).is_file():
             try:
                 sec = _num(_read_json(d / name).get("duration"))
-            except (OSError, ValueError):
+            except OSError, ValueError:
                 continue
             if sec:
                 return sec
@@ -1634,9 +1631,17 @@ def _space_text(space: JSON) -> str:
     return "Места почти нет: уберите старые встречи из Krisp."
 
 
+def _expand_path(target: str) -> Path:
+    """«~/Movies/лекция.mp4» — домашняя папка пользователя службы; «~имя» без такого пользователя — отказ."""
+    try:
+        return Path(target).expanduser()
+    except RuntimeError as exc:
+        raise MTError(E.BAD_REQUEST, f"не получилось раскрыть путь {target}: нет такой домашней папки") from exc
+
+
 def _log_crash(what: str) -> None:
     """Сбой цикла службы — в журнал (`service.log` под launchd): что упало и полный след текущего исключения."""
-    print(f"[{datetime.now():%H:%M:%S}] сбой: {what}", flush=True)
+    print(f"[{datetime.now().astimezone():%H:%M:%S}] сбой: {what}", flush=True)
     traceback.print_exc()
 
 

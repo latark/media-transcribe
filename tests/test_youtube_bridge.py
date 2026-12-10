@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import cast
 
 import pytest
-from fakes import Fakes, QuietCtx
+from fakes import Fakes, QuietCtx, wait_for
 from test_fetchers import BOT, YT, Run, checked, fail, ok
 from test_socket import connect, running
 
@@ -423,9 +423,9 @@ def test_prober_asks_bridge_once_per_30_minutes(tmp_path: Path) -> None:
     async def go() -> None:
         stop = asyncio.Event()
         task = asyncio.create_task(service.run(stop))
-        await asyncio.sleep(0.3)
+        await wait_for(lambda: yt.calls >= 1)
         first = yt.calls
-        await asyncio.sleep(0.3)
+        await asyncio.sleep(0.3)  # «второй проверки нет» — отрицательное условие: даём циклу несколько оборотов
         assert yt.calls == first == 1  # сразу после первой проверки второй нет
         stop.set()
         await task
@@ -445,13 +445,13 @@ def test_not_logged_in_from_cookies_resets_cache_and_success_sets_it(tmp_path: P
         t = threading.Thread(target=yt.listener, args=(False,))
         t.start()
         t.join()
-        await asyncio.sleep(0.05)
+        await wait_for(lambda: service.queue_view()["youtube"]["logged_in"] is False)
         view = service.queue_view()["youtube"]
         assert (view["logged_in"], view["reason"]) == (False, NO_LOGIN)
         t = threading.Thread(target=yt.listener, args=(True,))
         t.start()
         t.join()
-        await asyncio.sleep(0.05)
+        await wait_for(lambda: service.queue_view()["youtube"]["logged_in"] is True)
         assert service.queue_view()["youtube"]["logged_in"] is True
         assert service.queue_view()["youtube"]["reason"] is None
 

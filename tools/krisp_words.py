@@ -1,3 +1,4 @@
+# pyright: basic
 """Снять слова со временем со страницы встречи Krisp → JSON [[секунда, слово, спикер], …] для `corpus krisp fetch --words`.
 
 Официальный API отдаёт речь одного спикера одним фрагментом на всю запись, а время каждого слова есть
@@ -142,7 +143,7 @@ def _main(meeting_id: str, out: str) -> int:
             j = i if len(tokens) == len(times) else min(len(times) - 1, round(i * len(times) / len(tokens)))
             words.append([round(float(times[j]), 2), token, replica.get("speakerIndex")])
     words.sort(key=lambda w: w[0])
-    with open(out, "w", encoding="utf-8") as f:
+    with Path(out).open("w", encoding="utf-8") as f:
         json.dump(words, f, ensure_ascii=False)
     print(f"{out}: слов {len(words)}, реплик {len(speech)}, {words[0][0]}–{words[-1][0]} с")
     return 0

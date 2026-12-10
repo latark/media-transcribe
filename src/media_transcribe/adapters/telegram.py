@@ -25,7 +25,7 @@ def command(url: str, work: Path, tg_read: Path = TG_READ) -> list[str]:
     return [str(tg_read), "download", url, "--files-dir", str(work), "--files-mb", "4000", "-o", str(work / "post.md")]
 
 
-def collect(url: str, work: Path, r: "subprocess.CompletedProcess[str]") -> tuple[Path, dict[str, Any]]:
+def collect(url: str, work: Path, r: subprocess.CompletedProcess[str]) -> tuple[Path, dict[str, Any]]:
     """Итог tg-read: самый большой медиафайл в `work` и сведения поста (название, дата записи, ссылка)."""
     if r.returncode != 0:
         raise MediaError(f"tg-read (код {r.returncode}): {(r.stderr or r.stdout).strip()[-300:]}")

@@ -10,7 +10,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from fakes import Fakes, synthetic_words
+from fakes import Fakes, synthetic_words, wait_for
 
 from media_transcribe.adapters.fetchers import LocalMedia
 from media_transcribe.adapters.store import SQLiteStore
@@ -51,8 +51,8 @@ class Env:
         return [d for e, d in self.events if e == "alert"]
 
 
-ALL_CALLS = Counter(
-    {n: 1 for n in ("probe", "subtitles", "fetch", "audio", "silences", "frames", "upload", "wait", "words")}
+ALL_CALLS: Counter[str] = Counter(
+    dict.fromkeys(("probe", "subtitles", "fetch", "audio", "silences", "frames", "upload", "wait", "words"), 1)
 )
 ALL_CALLS["trash"] = 1
 
@@ -431,10 +431,7 @@ def test_workers_run_one_heavy_step_per_resource(tmp_path: Path) -> None:
     async def go() -> None:
         stop = asyncio.Event()
         task = asyncio.create_task(env.service.run(stop))
-        for _ in range(1000):
-            if all(env.job(i).state is S.DONE for i in ids):
-                break
-            await asyncio.sleep(0.01)
+        await wait_for(lambda: all(env.job(i).state is S.DONE for i in ids), 10)
         stop.set()
         await task
 
@@ -686,7 +683,7 @@ def test_space_refreshed_after_upload_and_trash(tmp_path: Path) -> None:
     async def go() -> None:
         await env.service.add(URL, Options())
         await env.service.drain()
-        await asyncio.sleep(0.2)  # замер идёт в фоне
+        await wait_for(lambda: ops.space_calls >= 1)  # замер идёт в фоне
 
     asyncio.run(go())
     assert ops.space_calls >= 1  # после выгрузки и после корзины
@@ -808,7 +805,7 @@ def test_keep_media_for_file_links_original_and_source_is_file(tmp_path: Path) -
     out = _done_out(env, job)
     media = out / "media.mp4"  # LocalMedia приводит расширение к нижнему регистру
     assert media.read_bytes() == b"local recording bytes"
-    assert os.path.samefile(media, f)  # тот же том: жёсткая ссылка, а не копия
+    assert media.samefile(f)  # тот же том: жёсткая ссылка, а не копия
     meta = _meta(out)
     assert meta["sha256"] == sha
     assert meta["source"] == {"kind": "file", "id": sha, "url": None, "upload_date": None, "channel": None}

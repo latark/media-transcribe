@@ -41,6 +41,19 @@ def browser() -> str:
     return os.environ.get("BRIDGE_BROWSER") or "chrome"
 
 
+def _read_line(s: socket.socket, op: str) -> bytearray:
+    """Читает ответ моста до перевода строки; обрыв или ответ длиннее `READ_LIMIT` — `MTError`."""
+    buf = bytearray()
+    while b"\n" not in buf:
+        chunk = s.recv(1 << 20)
+        if not chunk:
+            raise MTError(E.NETWORK, f"мост закрыл соединение без ответа на {op}")
+        buf += chunk
+        if len(buf) > READ_LIMIT:
+            raise MTError(E.SHAPE, f"ответ моста на {op} длиннее {READ_LIMIT} байт")
+    return buf
+
+
 def socket_call(op: str, args: JSON, timeout: float, *, sock_path: Path | None = None) -> object:
     """Один запрос к хосту моста по unix-сокету; ответ `result` или `MTError`."""
     path = sock_path or socket_dir() / f"{browser()}.sock"
@@ -55,14 +68,7 @@ def socket_call(op: str, args: JSON, timeout: float, *, sock_path: Path | None =
             ) from exc
         req = {"id": 1, "op": op, "args": args, "timeoutMs": int(timeout * 1000)}
         s.sendall((json.dumps(req, ensure_ascii=False) + "\n").encode())
-        buf = bytearray()
-        while b"\n" not in buf:
-            chunk = s.recv(1 << 20)
-            if not chunk:
-                raise MTError(E.NETWORK, f"мост закрыл соединение без ответа на {op}")
-            buf += chunk
-            if len(buf) > READ_LIMIT:
-                raise MTError(E.SHAPE, f"ответ моста на {op} длиннее {READ_LIMIT} байт")
+        buf = _read_line(s, op)
     except TimeoutError as exc:
         raise MTError(E.NETWORK, f"мост: нет ответа на {op} за {timeout:.0f} с") from exc
     except MTError:

@@ -11,7 +11,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from fakes import FakeFetcher, Fakes
+from fakes import FakeFetcher, Fakes, wait_for
 from test_service import URL, Crash, CrashingStore, Env
 
 from media_transcribe import cli
@@ -60,10 +60,7 @@ def test_worker_survives_exception_and_finishes_job(tmp_path: Path, monkeypatch:
     async def go() -> None:
         stop = asyncio.Event()
         task = asyncio.create_task(env.service.run(stop))
-        for _ in range(500):
-            if env.job(job.id).state is S.DONE:
-                break
-            await asyncio.sleep(0.01)
+        await wait_for(lambda: env.job(job.id).state is S.DONE)
         stop.set()
         await task
 
@@ -185,7 +182,7 @@ def test_state_changes_only_in_apply() -> None:
             continue
         for node in ast.walk(fn):
             if isinstance(node, ast.Call) and any(k.arg == "state" for k in node.keywords):
-                owners.append(fn.name)
+                owners.append(fn.name)  # noqa: PERF401 — вложенный обход, список по условию
     assert owners == ["_apply"]
 
 
@@ -241,8 +238,7 @@ def test_pause_resume_during_step_does_not_count_attempt(tmp_path: Path) -> None
     async def go() -> int:
         job, _ = await env.service.add(URL, Options(frames="none"))
         task = asyncio.create_task(env.service.drain())
-        while not fetcher.entered.is_set():
-            await asyncio.sleep(0.01)
+        await wait_for(fetcher.entered.is_set)
         env.service.pause(job.id)
         env.service.resume(job.id)
         assert env.job(job.id).state is S.FETCHING

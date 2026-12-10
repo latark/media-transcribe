@@ -59,7 +59,7 @@ def probe(path: Path) -> dict[str, Any]:
             check=False,
         )
         data = json.loads(r.stdout or "{}") if r.returncode == 0 else {}
-    except (subprocess.TimeoutExpired, json.JSONDecodeError, OSError):
+    except subprocess.TimeoutExpired, json.JSONDecodeError, OSError:
         data = {}
     fmt = set(str((data.get("format") or {}).get("format_name") or "").split(","))
     if not fmt & FORMATS:
@@ -69,11 +69,11 @@ def probe(path: Path) -> dict[str, Any]:
         raise ProbeError("no_audio")
     try:
         length = round(float(data["format"]["duration"]), 2)
-    except (KeyError, TypeError, ValueError):
+    except KeyError, TypeError, ValueError:
         raise ProbeError("duration") from None
     if not 1 <= length <= MAX_SECONDS:
         raise ProbeError("duration", f"{length} с, предел {MAX_SECONDS}")
-    return {"size": size, "duration": length, "video": "video" in streams, "format": sorted(fmt & FORMATS)[0]}
+    return {"size": size, "duration": length, "video": "video" in streams, "format": min(fmt & FORMATS)}
 
 
 PROBE_TIMEOUT = 60  # ffprobe на битом или сетевом файле может висеть без конца

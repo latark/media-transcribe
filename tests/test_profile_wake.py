@@ -10,7 +10,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from fakes import Fakes
+from fakes import Fakes, wait_for
 from test_youtube_bridge import Clock, FakeTransport
 
 from media_transcribe.adapters import chrome_profile
@@ -417,7 +417,7 @@ def test_service_shows_launch_from_download_thread(tmp_path: Path) -> None:
                 pass
 
         await asyncio.to_thread(step)
-        await asyncio.sleep(0.05)
+        await wait_for(lambda: trail == ["launching", None])  # сброс «launching» дошёл до меню из потока шага
         seen.append(service.queue_view()["youtube"].get("busy"))
 
     asyncio.run(go())

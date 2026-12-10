@@ -25,8 +25,10 @@ _RUTUBE_ID = re.compile(r"^[0-9a-f]{32}$")
 _VK_ID = re.compile(r"(?:video|clip)(-?\d+_\d+)")
 _TG_NAME = re.compile(r"^[A-Za-z][A-Za-z0-9_]{3,31}$")
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
-_URL = re.compile(r"^(?P<scheme>https?)://(?P<host>[^/?#]+)(?P<path>[^?#]*)(?:\?(?P<query>[^#]*))?(?:#.*)?$", re.I)
-_TRACKING = re.compile(r"^(utm_[a-z]+|fbclid|gclid|yclid|si|feature|ref|from)$", re.I)
+_URL = re.compile(
+    r"^(?P<scheme>https?)://(?P<host>[^/?#]+)(?P<path>[^?#]*)(?:\?(?P<query>[^#]*))?(?:#.*)?$", re.IGNORECASE
+)
+_TRACKING = re.compile(r"^(utm_[a-z]+|fbclid|gclid|yclid|si|feature|ref|from)$", re.IGNORECASE)
 
 
 @dataclass(frozen=True, slots=True)

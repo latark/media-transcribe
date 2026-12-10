@@ -221,7 +221,7 @@ class TelegramMedia:
         saved = d / "probe.json"
         try:
             data = cast(dict[str, Any], json.loads(saved.read_text(encoding="utf-8")))
-        except (OSError, ValueError, TypeError):
+        except OSError, ValueError, TypeError:
             data = {}  # кэша нет или он битый — качаем заново
         media = d / str(data.get("media"))
         if data.get("media") and media.is_file():
@@ -309,7 +309,7 @@ class MediaFetcher:
         self._subs = subs
 
     @classmethod
-    def default(cls, cache: Path, cookies: subtitles.CookieSource | None = None) -> "MediaFetcher":
+    def default(cls, cache: Path, cookies: subtitles.CookieSource | None = None) -> MediaFetcher:
         """Настоящие программы: yt-dlp, tg-read, ffprobe. Ничего не запускает, пока нет шага. `cookies` — файл
         cookies YouTube из моста (`YoutubeCookies.file`); без него yt-dlp ходит только гостем."""
         return cls(

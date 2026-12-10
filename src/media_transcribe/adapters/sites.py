@@ -43,7 +43,6 @@ YouTube с наших адресов требует вход («Sign in to confi
 
 import contextlib
 import json
-import os
 import re
 import subprocess
 import time
@@ -237,10 +236,10 @@ def _wait_file(  # noqa: PLR0913, PLR0917 — сигнатура из expert-cor
     """Ждать, пока браузер докачает mp4 в work (нет .crdownload, размер не меняется).
 
     start_sec — сколько ждать НАЧАЛА загрузки: не началась — сайт не справился, а не «ждём час»."""
-    deadline = time.time() + wait_min * 60
-    start_deadline = time.time() + start_sec if start_sec else None
+    deadline = time.monotonic() + wait_min * 60
+    start_deadline = time.monotonic() + start_sec if start_sec else None
     last, stable = -1, 0
-    while time.time() < deadline:
+    while time.monotonic() < deadline:
         time.sleep(5)
         tab.close_popups()
         files = [p for p in work.iterdir() if p.is_file() and p.stat().st_mtime >= started - 5]
@@ -250,7 +249,7 @@ def _wait_file(  # noqa: PLR0913, PLR0917 — сигнатура из expert-cor
             stray.unlink(missing_ok=True)
             print(f"{site}: удалён посторонний файл из загрузки: {stray.name}", flush=True)
         files = [p for p in files if p.exists()]
-        if start_deadline and not files and time.time() > start_deadline:
+        if start_deadline and not files and time.monotonic() > start_deadline:
             raise SiteError(f"{site}: загрузка не началась за {start_sec} с")
         partial = [p for p in files if p.suffix == ".crdownload"]
         done = [p for p in files if p.suffix.lower() == ".mp4"]
@@ -290,7 +289,7 @@ def _ask_user_captcha(site: str, log: Log, wait_min: int = 10) -> None:
     text = f"Пройдите проверку на {site} во вкладке {APP_NAME}"
     activate = ["-activate", APP_BUNDLE] if APP_BUNDLE else []
     sent = any(
-        os.path.exists(tn)
+        Path(tn).exists()
         and subprocess.run(
             [
                 tn,
@@ -310,8 +309,8 @@ def _ask_user_captcha(site: str, log: Log, wait_min: int = 10) -> None:
     )
     if not sent:
         subprocess.run(["osascript", "-e", f'display notification "{text}" with title "corpus add"'], check=False)
-    deadline = time.time() + wait_min * 60
-    while time.time() < deadline:
+    deadline = time.monotonic() + wait_min * 60
+    while time.monotonic() < deadline:
         time.sleep(5)
         if not _captcha():
             log(f"{site}: проверка пройдена, продолжаю")
@@ -326,7 +325,7 @@ def savefrom(url: str, work: Path, log: Log = print, wait_min: int = 60) -> Path
     # Домены точные: не «workers.dev» целиком (там живёт кто угодно), а замеченный прокси savefrom
     allow = ("sf-converter.com", "proxy-redirect.services-1dd.workers.dev", "googlevideo.com")
     with comet("savefrom", log=log), incognito(work, allow_popups=allow) as tab:
-        started = time.time()
+        started = time.time()  # wall-clock: сравнивается с mtime файлов
         _goto(SAVEFROM)
         if _captcha():
             _ask_user_captcha("savefrom.ru", log)
@@ -369,7 +368,7 @@ def qsaver(url: str, work: Path, log: Log = print, wait_min: int = 60) -> Path:
     if not health.get("connected"):
         raise SiteError(f"демон CDP не подключён — `node ~/.claude/tools/cdp-daemon.mjs {BROWSER}`")
     with comet("q-saver", log=log), incognito(work) as tab:
-        started = time.time()
+        started = time.time()  # wall-clock: сравнивается с mtime файлов
         _goto(QSAVER)
         if _captcha():
             _ask_user_captcha("q-saver.com", log)

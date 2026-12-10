@@ -65,6 +65,13 @@ def _popen(cmd: list[str], err: IO[bytes], stdout: int) -> subprocess.Popen[byte
     return subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=stdout, stderr=err, start_new_session=True)
 
 
+def _close_pipes(proc: subprocess.Popen[bytes]) -> None:
+    """Закрыть трубы ffmpeg (stdin всегда, stdout у detect): иначе файловые объекты висят до сборки мусора."""
+    for pipe in (proc.stdin, proc.stdout):
+        if pipe is not None:
+            pipe.close()
+
+
 def _check_exit(proc: subprocess.Popen[bytes], log: Path) -> None:
     """Код ffmpeg не 0 — последняя строка его stderr в сообщении; «No space left» — DISK_FULL."""
     if proc.returncode != 0:
@@ -77,12 +84,15 @@ def _run_ffmpeg(cmd: list[str], log: Path, ctx: StepContext) -> None:
     """ffmpeg в своей группе процессов; отмена — по схеме из «Нагрузки». Весь stderr — в `log`."""
     with log.open("wb") as err:
         proc = _popen(cmd, err, subprocess.DEVNULL)
-        deadline = time.monotonic() + TIMEOUT
-        while proc.poll() is None:
-            if ctx.cancelled() or time.monotonic() > deadline:
-                _stop(proc)
-                raise MTError(E.INTERNAL, "ffmpeg остановлен (отмена или предел времени)")
-            time.sleep(0.2)
+        try:
+            deadline = time.monotonic() + TIMEOUT
+            while proc.poll() is None:
+                if ctx.cancelled() or time.monotonic() > deadline:
+                    _stop(proc)
+                    raise MTError(E.INTERNAL, "ffmpeg остановлен (отмена или предел времени)")
+                time.sleep(0.2)
+        finally:
+            _close_pipes(proc)
     _check_exit(proc, log)
 
 
@@ -92,7 +102,7 @@ def _stop(proc: subprocess.Popen[bytes]) -> None:
             proc.stdin.write(b"q")
             proc.stdin.flush()
         proc.wait(GRACE)
-    except (subprocess.TimeoutExpired, OSError):
+    except subprocess.TimeoutExpired, OSError:
         pass
     for sig in (signal.SIGTERM, signal.SIGKILL):
         if proc.poll() is not None:
@@ -100,7 +110,7 @@ def _stop(proc: subprocess.Popen[bytes]) -> None:
         try:
             os.killpg(proc.pid, sig)
             proc.wait(GRACE)
-        except (ProcessLookupError, subprocess.TimeoutExpired, OSError):
+        except ProcessLookupError, subprocess.TimeoutExpired, OSError:
             continue
 
 
@@ -161,21 +171,24 @@ def detect(media: Path, work: Path, ctx: StepContext) -> list[tuple[float, Path]
 
     with log.open("wb") as err:
         proc = _popen(cmd, err, subprocess.PIPE)
-        stdout = proc.stdout
-        if stdout is None:  # pragma: no cover — Popen с PIPE всегда даёт поток
-            raise MTError(E.INTERNAL, "ffmpeg: нет stdout")
-        deadline = time.monotonic() + TIMEOUT
-        while len(buf := stdout.read(size)) == size:
-            if ctx.cancelled() or time.monotonic() > deadline:
-                _stop(proc)
-                raise MTError(E.INTERNAL, "ffmpeg остановлен (отмена или предел времени)")
-            frame = np.frombuffer(buf, dtype=np.uint8).reshape(core.PROBE_HEIGHT, core.PROBE_WIDTH)
-            seen += 1
-            settle(detector.push(frame), max(0, seen - core.LIVE_WINDOW))
-            if total > 0 and time.monotonic() >= next_report:
-                ctx.progress(seen / core.PROBE_FPS / total, "Кадры: нарезаю")
-                next_report = time.monotonic() + PROGRESS_EVERY
-        proc.wait()
+        try:
+            stdout = proc.stdout
+            if stdout is None:  # pragma: no cover — Popen с PIPE всегда даёт поток
+                raise MTError(E.INTERNAL, "ffmpeg: нет stdout")
+            deadline = time.monotonic() + TIMEOUT
+            while len(buf := stdout.read(size)) == size:
+                if ctx.cancelled() or time.monotonic() > deadline:
+                    _stop(proc)
+                    raise MTError(E.INTERNAL, "ffmpeg остановлен (отмена или предел времени)")
+                frame = np.frombuffer(buf, dtype=np.uint8).reshape(core.PROBE_HEIGHT, core.PROBE_WIDTH)
+                seen += 1
+                settle(detector.push(frame), max(0, seen - core.LIVE_WINDOW))
+                if total > 0 and time.monotonic() >= next_report:
+                    ctx.progress(seen / core.PROBE_FPS / total, "Кадры: нарезаю")
+                    next_report = time.monotonic() + PROGRESS_EVERY
+            proc.wait()
+        finally:
+            _close_pipes(proc)
     _check_exit(proc, log)
     settle(detector.finish(), seen)
     times = _times(log)

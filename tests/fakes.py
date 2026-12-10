@@ -1,5 +1,6 @@
 """Подделки портов службы (app/ports.py). Только синтетика: ни настоящих записей, ни ответов Krisp."""
 
+import asyncio
 import threading
 import time
 from collections import Counter, defaultdict
@@ -21,6 +22,17 @@ RESOURCE = {
     "words": "krisp",
     "trash": "krisp",
 }
+
+
+async def wait_for(pred: Callable[[], object], timeout: float = 5.0, *, step: float = 0.005) -> None:  # noqa: ASYNC109
+    """Ждёт, пока `pred()` станет истинным, но не дольше `timeout` с (иначе `AssertionError`). Вместо `sleep(0.1)`
+    «на всякий случай»: тест идёт ровно столько, сколько нужно, и не зависит от скорости машины."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    while not pred():
+        if loop.time() > deadline:
+            raise AssertionError(f"условие не выполнилось за {timeout} с")
+        await asyncio.sleep(step)
 
 
 def synthetic_words(engine: str = "krisp") -> JSON:

@@ -1,3 +1,4 @@
+# pyright: basic
 """Убрать в корзину Krisp встречи, которые создал импорт ЭТОГО задания (themis-0010).
 
 Своя встреча — только из журнала импорта задания (`--imports`): событие `ready` нашего импорта с её ID и
@@ -145,7 +146,7 @@ def trash(meeting_id: str, imports: Path) -> str:
         return "пропуск: «Move to trash» неактивна — расшифровка ещё в очереди, повторить позже"
     click(item)
     time.sleep(2)
-    path = (evaluate("JSON.stringify({p:location.pathname})") or {}).get("p")  # строку демон отдаёт пустым телом
+    path = (evaluate("JSON.stringify({p:location.pathname})") or {}).get("p")  # строку демон отдаёт пустым телом  # pyright: ignore[reportAttributeAccessIssue] — по факту словарь, аннотация evaluate шире
     if path != "/meeting-notes":
         return f"СТОП: после нажатия страница {path!r} — проверить вручную"
     krisp._journal({"event": "trashed", "meeting_id": meeting_id, "title": title})  # журнал действий

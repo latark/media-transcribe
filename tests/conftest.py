@@ -1,13 +1,17 @@
 """Общие фикстуры тестов."""
 
+import contextlib
 import shutil
+import sqlite3
 import tempfile
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from media_transcribe.adapters import chrome_profile
+from media_transcribe.adapters.store import SQLiteStore
 
 
 @pytest.fixture
@@ -35,3 +39,22 @@ def no_real_open(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
 
     monkeypatch.setattr(chrome_profile, "_run", forbidden)
     monkeypatch.setenv("BRIDGE_CONFIG", str(tmp_path / "no-bridge-config.json"))
+
+
+@pytest.fixture(autouse=True)
+def close_stores(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Каждое соединение `SQLiteStore`, открытое тестом, закрывается в конце теста (иначе ResourceWarning
+    «unclosed database»; повторное закрытие безвредно)."""
+    opened: list[SQLiteStore] = []
+    original = SQLiteStore.__init__
+
+    def tracking(self: SQLiteStore, *args: Any, **kwargs: Any) -> None:
+        original(self, *args, **kwargs)
+        opened.append(self)
+
+    monkeypatch.setattr(SQLiteStore, "__init__", tracking)
+    yield
+    for store in opened:
+        # Соединение службы, поднятой в потоке (`Background`), закрывает сама служба; из другого потока его не закрыть.
+        with contextlib.suppress(sqlite3.ProgrammingError):
+            store.close()

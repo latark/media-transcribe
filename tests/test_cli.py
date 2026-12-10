@@ -55,7 +55,7 @@ class Background:
 
         self.loop.run_until_complete(go())
 
-    def __enter__(self) -> "Background":
+    def __enter__(self) -> Background:
         self.thread.start()
         assert self.ready.wait(5)
         return self
@@ -64,6 +64,8 @@ class Background:
         assert self.stop is not None
         self.loop.call_soon_threadsafe(self.stop.set)
         self.thread.join(5)
+        if not self.thread.is_alive():
+            self.loop.close()
 
 
 def test_add_status_pause_through_service(home: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -206,7 +208,7 @@ def test_timeout_and_socket_errors_are_plain_messages(
         def __init__(self, *a: object, **k: object) -> None:
             self.timeout = k.get("timeout")
 
-        def __enter__(self) -> "Slow":
+        def __enter__(self) -> Slow:
             return self
 
         def __exit__(self, *a: object) -> None:

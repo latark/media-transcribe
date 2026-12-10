@@ -5,6 +5,7 @@ yt-dlp из окружения службы, откат транзакции п�
 import sqlite3
 import subprocess
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -107,7 +108,8 @@ def test_ytdlp_runs_as_module_of_service_python(tmp_path: Path, monkeypatch: pyt
 # --- транзакция SQLite ---
 
 
-def _deferred_fk_db() -> sqlite3.Connection:
+@pytest.fixture
+def deferred_fk_db() -> Iterator[sqlite3.Connection]:
     """Сбой COMMIT вживую: отложенный внешний ключ проверяется только при COMMIT, и SQLite оставляет транзакцию
     открытой — как при «database or disk is full» на COMMIT."""
     db = sqlite3.connect(":memory:", isolation_level=None)
@@ -116,11 +118,12 @@ def _deferred_fk_db() -> sqlite3.Connection:
     db.execute(
         "CREATE TABLE child (id INTEGER PRIMARY KEY, p INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED)"
     )
-    return db
+    yield db
+    db.close()
 
 
-def test_tx_commit_failure_rolls_back_and_raises() -> None:
-    db = _deferred_fk_db()
+def test_tx_commit_failure_rolls_back_and_raises(deferred_fk_db: sqlite3.Connection) -> None:
+    db = deferred_fk_db
     with pytest.raises(sqlite3.IntegrityError), store._Tx(db):  # pyright: ignore[reportPrivateUsage]
         db.execute("INSERT INTO child (id, p) VALUES (1, 99)")
     assert not db.in_transaction  # иначе следующий BEGIN упал бы «within a transaction»
@@ -130,8 +133,8 @@ def test_tx_commit_failure_rolls_back_and_raises() -> None:
     assert db.execute("SELECT count(*) FROM parent").fetchone()[0] == 1
 
 
-def test_tx_error_inside_keeps_original_exception() -> None:
-    db = _deferred_fk_db()
+def test_tx_error_inside_keeps_original_exception(deferred_fk_db: sqlite3.Connection) -> None:
+    db = deferred_fk_db
     with pytest.raises(KeyError), store._Tx(db):  # pyright: ignore[reportPrivateUsage]
         db.execute("INSERT INTO parent (id) VALUES (5)")
         raise KeyError("исходная")

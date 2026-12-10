@@ -41,12 +41,12 @@ _UNAVAILABLE = re.compile(
     r"video unavailable|has been removed|no longer available|not available in your country|"
     r"blocked it in your country|copyright|account associated with this video has been terminated|"
     r"private video|members-only|join this channel",
-    re.I,
+    re.IGNORECASE,
 )
 _NETWORK = re.compile(
     r"http error (429|5\d\d)|too many requests|timed out|temporary failure|connection (reset|refused)|"
     r"unable to download|name or service not known|network is unreachable",
-    re.I,
+    re.IGNORECASE,
 )
 
 type Runner = Callable[[list[str]], subprocess.CompletedProcess[str]]
