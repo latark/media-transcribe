@@ -87,6 +87,7 @@ LABELS: dict[State, str] = {
 
 # Сколько ждать, если будить некому: страховка, а не опрос.
 _IDLE_WAKE = 300.0
+PROGRESS_EVERY = 1.0  # с: доля шага с прежней подписью рассылается подписчикам не чаще, чем раз в секунду на задание
 # Проба Krisp — раз в сутки (docs/architecture.md, «Krisp»): тестовая встреча из настройки `krisp_probe_meeting`.
 KRISP_PROBE_EVERY = 24 * 3600.0
 KRISP_PROBE_SETTING = "krisp_probe_meeting"
@@ -144,6 +145,7 @@ class _Run:
     on_progress: Callable[[int, float | None, str | None], None]
     fraction: float | None = None
     label: str | None = None
+    emitted: float = float("-inf")  # когда доля шага ушла подписчикам в последний раз (time.monotonic)
     stop: threading.Event = field(default_factory=threading.Event)
 
     def progress(self, fraction: float | None, label: str | None = None) -> None:
@@ -1012,8 +1014,13 @@ class Service:
         if run is None:
             return
         run.fraction = fraction
+        fresh = bool(label) and label != run.label  # новая подпись — сразу
         if label:
             run.label = label
+        now = time.monotonic()
+        if not fresh and now - run.emitted < PROGRESS_EVERY:
+            return
+        run.emitted = now
         job = self.store.get(job_id)
         if job:
             self._emit("job.updated", self.job_view(job))
@@ -1152,7 +1159,7 @@ class Service:
         if _media(d) is not None:
             return
         tmp = _fresh_dir(d / "media.part")
-        got = self.ports.fetcher.fetch(job.source, tmp, run)
+        got = self.ports.fetcher.fetch(job.source, tmp, run, job.frames, job.keep_media)
         if got.parent != tmp or not got.is_file():
             raise MTError(E.INTERNAL, f"скачивание вернуло не файл в {tmp}: {got}")
         got.replace(d / f"media{got.suffix}")
@@ -1276,7 +1283,8 @@ class Service:
             if (d / name).is_file():
                 shutil.copy2(d / name, out / name)
         # Исходный файл записи — до удаления media.* ниже; хеш нужен для meta.json.
-        sha = _keep_media(_need_media(d), out) if job.keep_media else None
+        known = job.key.removeprefix("file:") if job.key.startswith("file:") else None  # sha256 уже посчитан при add
+        sha = _keep_media(_need_media(d), out, known) if job.keep_media else None
         _write_json(out / "meta.json", _result_meta(job, d, sha))
         if (d / "slides").is_dir():
             shutil.copytree(d / "slides", out / "slides", dirs_exist_ok=True)
@@ -1414,16 +1422,17 @@ def _folder_entry(d: Path) -> RegistryEntry | None:
     )
 
 
-def _keep_media(src: Path, out: Path) -> str:
+def _keep_media(src: Path, out: Path, known_sha: str | None = None) -> str:
     """Кладёт исходный файл записи в `out/media<расширение>`: жёсткая ссылка, а на другом томе — копия. Возвращает
-    sha256 файла (при копировании — за тот же проход). Запись через временное имя; старый `media.*` с другим
+    sha256 файла: `known_sha` (ключ `file:<sha>` задания) — без чтения файла, иначе при ссылке — отдельным
+    проходом, при копировании — за тот же. Запись через временное имя; старый `media.*` с другим
     расширением от прошлого результата в той же папке убирается."""
     dst = out / f"media{src.suffix}"
     part = out / f"{dst.name}.part"
     part.unlink(missing_ok=True)
     try:
         os.link(src, part)
-        sha = _sha256(part)
+        sha = known_sha or _sha256(part)
     except OSError:
         h = hashlib.sha256()
         with src.open("rb") as r, part.open("wb") as w:

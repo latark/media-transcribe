@@ -34,7 +34,7 @@ def test_distinct_compares_with_last_kept() -> None:
 def test_plan_modes() -> None:
     assert fr.plan("slides") == fr.Plan(detect=True)
     assert fr.plan("describe") == fr.Plan(detect=True, ocr=True)
-    assert fr.plan("screen") == fr.Plan(scene=0.1, max_gap=30, dedupe=True)
+    assert fr.plan("screen") == fr.plan("slides") == fr.Plan(detect=True)  # screen — через SlideDetector, не по сцене
     assert fr.plan("interval", 7) == fr.Plan(every=7)
     assert fr.plan("interval") == fr.Plan(every=fr.DEFAULT_EVERY)
     assert fr.plan("none") is None
@@ -49,9 +49,8 @@ def test_plan_rejects_bad_input(mode: str, every: int | None) -> None:
 
 def test_video_filter() -> None:
     scene = fr.Plan(scene=0.3)
-    screen = fr.plan("screen")
+    screen = fr.Plan(scene=0.1, max_gap=30, dedupe=True)
     interval = fr.plan("interval", 10)
-    assert screen is not None
     assert interval is not None
     assert fr.video_filter(scene) == "select='isnan(prev_selected_t)+gt(scene,0.3)',scale=1280:-2,showinfo"
     assert "gt(scene,0.1)" in fr.video_filter(screen)

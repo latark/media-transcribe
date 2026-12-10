@@ -7,7 +7,8 @@
 Сайты-скачиватели (`adapters/sites.py`, демон CDP) служба не зовёт никогда: это ручной запасной путь владельца
 (`media_transcribe.lib.download_via_site`), а не автоматический.
 
-- yt-dlp: сведения — `-J --skip-download`, скачивание — mp4 до 1080p (`ytdlp.VIDEO_FORMAT`) в `media.<ext>`,
+- yt-dlp: сведения — `-J --skip-download`, скачивание — mp4 до 720p (`ytdlp.VIDEO_FORMAT`) в `media.<ext>`; кадры
+  не нужны и исходник не хранится (`audio_only`) — только звук (`ytdlp.AUDIO_FORMAT`),
   паузы между запросами (`subtitles.SLEEP`). Гостем; отказ «нужен вход» у YouTube — один повтор с cookies из
   моста (`--cookies <временный файл>`, как субтитры; ADR 0006). Программа идёт через `proc.run`: отмена задания
   её останавливает.
@@ -95,7 +96,9 @@ def has_video(info: dict[str, Any]) -> bool:
 class Source(Protocol):
     def probe(self, source: str, ctx: StepContext) -> Probe: ...
 
-    def fetch(self, source: str, dest_dir: Path, ctx: StepContext) -> Path: ...
+    def fetch(
+        self, source: str, dest_dir: Path, ctx: StepContext, frames: str = "slides", keep_media: bool = True
+    ) -> Path: ...
 
 
 class SubtitleSource(Protocol):
@@ -110,9 +113,14 @@ def probe_command(url: str, cookies: Path | None) -> list[str]:
     return [*cmd, *subtitles.SLEEP, *(subtitles.cookies_args(cookies) if cookies else []), "--", url]
 
 
-def fetch_command(url: str, dest_dir: Path, cookies: Path | None) -> list[str]:
+def audio_only(frames: str, keep_media: bool) -> bool:
+    """Видео не нужно: кадров не будет и исходный файл в результат не кладётся — хватит звука."""
+    return frames == "none" and not keep_media
+
+
+def fetch_command(url: str, dest_dir: Path, cookies: Path | None, *, audio: bool = False) -> list[str]:
     cmd = ["yt-dlp", "--ignore-config", "--no-cache-dir", "--no-playlist", "--no-progress", "--no-warnings"]
-    cmd += ["-f", ytdlp.VIDEO_FORMAT, "--merge-output-format", "mp4", *subtitles.SLEEP]
+    cmd += ["-f", ytdlp.AUDIO_FORMAT if audio else ytdlp.VIDEO_FORMAT, "--merge-output-format", "mp4", *subtitles.SLEEP]
     cmd += ["-P", str(dest_dir), "-o", "media.%(ext)s"]
     return [*cmd, *(subtitles.cookies_args(cookies) if cookies else []), "--", url]
 
@@ -163,9 +171,12 @@ class YtDlpMedia:
             channel=_text(info.get("channel")) or _text(info.get("uploader")),
         )
 
-    def fetch(self, source: str, dest_dir: Path, ctx: StepContext) -> Path:
+    def fetch(
+        self, source: str, dest_dir: Path, ctx: StepContext, frames: str = "slides", keep_media: bool = True
+    ) -> Path:
         ctx.progress(None, "Скачиваю")
-        self._call(source, lambda c: fetch_command(source, dest_dir, c), ctx, FETCH_TIMEOUT)
+        audio = audio_only(frames, keep_media)
+        self._call(source, lambda c: fetch_command(source, dest_dir, c, audio=audio), ctx, FETCH_TIMEOUT)
         got = [
             p
             for p in dest_dir.glob("media.*")
@@ -239,7 +250,9 @@ class TelegramMedia:
         return Probe(title=title or source, duration=_number(info.get("duration")), has_video=bool(info.get("video")),
                      upload_date=recorded)  # fmt: skip
 
-    def fetch(self, source: str, dest_dir: Path, ctx: StepContext) -> Path:
+    def fetch(
+        self, source: str, dest_dir: Path, ctx: StepContext, frames: str = "slides", keep_media: bool = True
+    ) -> Path:
         media, _, _ = self._get(source, ctx)
         target = dest_dir / f"media{media.suffix.lower()}"
         with translated():
@@ -270,7 +283,9 @@ class LocalMedia:
             info = self._check(path)
         return Probe(title=path.stem, duration=_number(info.get("duration")), has_video=bool(info.get("video")))
 
-    def fetch(self, source: str, dest_dir: Path, ctx: StepContext) -> Path:
+    def fetch(
+        self, source: str, dest_dir: Path, ctx: StepContext, frames: str = "slides", keep_media: bool = True
+    ) -> Path:
         path = self._need(source)
         target = dest_dir / f"media{path.suffix.lower() or '.bin'}"
         ctx.progress(None, "Копирую файл")
@@ -313,6 +328,8 @@ class MediaFetcher:
         with translated():
             return self._subs.subtitles(source, auto, ctx)
 
-    def fetch(self, source: str, dest_dir: Path, ctx: StepContext) -> Path:
+    def fetch(
+        self, source: str, dest_dir: Path, ctx: StepContext, frames: str = "slides", keep_media: bool = True
+    ) -> Path:
         with translated():
-            return self._by_route[route(source)].fetch(source, dest_dir, ctx)
+            return self._by_route[route(source)].fetch(source, dest_dir, ctx, frames, keep_media)

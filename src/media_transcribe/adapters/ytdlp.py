@@ -20,7 +20,9 @@ import yaml
 from ..core.errors import MediaError
 from .common import ssl_context
 
-VIDEO_FORMAT = "bv*[height<=1080][ext=mp4]+ba[ext=m4a]/b[ext=mp4]/b"  # mp4 до 1080p; его же берёт служба
+# mp4 до 720p (кадры всё равно 1280 px); его же берёт служба
+VIDEO_FORMAT = "bv*[height<=720][ext=mp4]+ba[ext=m4a]/b[height<=720][ext=mp4]/b[ext=mp4]/b"
+AUDIO_FORMAT = "ba[ext=m4a]/ba"  # только звук: кадры не нужны и исходник не хранится
 TOLERANCE = 0.03  # длительность «того же» ролика: ±3 %, не меньше 20 с (перекодирование, заставка)
 
 
@@ -128,7 +130,7 @@ def rutube_mirror(author: str, title: str, length: float | None = None, people_f
 
 
 def download_video(url: str, work: Path, cookies: Path | None = None) -> tuple[Path, dict[str, Any]]:
-    """YouTube, Rutube — yt-dlp: mp4 до 1080p и описание ролика."""
+    """YouTube, Rutube — yt-dlp: mp4 до 720p и описание ролика."""
     work.mkdir(parents=True, exist_ok=True)
     cmd = [
         "yt-dlp",

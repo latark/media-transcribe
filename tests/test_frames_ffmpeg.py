@@ -3,6 +3,7 @@
 import shutil
 import subprocess
 import types
+from collections.abc import Callable
 from pathlib import Path
 
 import numpy as np
@@ -50,7 +51,7 @@ def slides_video(tmp_path: Path) -> Path:
 
 @pytest.fixture
 def screen_video(tmp_path: Path) -> Path:
-    """65 с записи экрана: полоса ползёт слева направо, резких смен нет."""
+    """65 с записи экрана: белый экран, по нему ползёт курсор 4 × 4 пикселя, смен нет."""
     out = tmp_path / "screen.mp4"
     _ffmpeg(
         "-f",
@@ -60,7 +61,7 @@ def screen_video(tmp_path: Path) -> Path:
         "-f",
         "lavfi",
         "-i",
-        "color=c=black:s=40x240:r=2:d=65",
+        "color=c=black:s=4x4:r=2:d=65",
         "-filter_complex",
         "[0][1]overlay=x='4*t'",
         "-c:v",
@@ -70,6 +71,47 @@ def screen_video(tmp_path: Path) -> Path:
         str(out),
     )
     return out
+
+
+class _FractionCtx(QuietCtx):
+    def __init__(self) -> None:
+        super().__init__()
+        self.fractions: list[float] = []
+
+    def progress(self, fraction: float | None, label: str | None = None) -> None:
+        if fraction is not None:
+            self.fractions.append(fraction)
+
+
+def _spy_cmd(monkeypatch_target: str, work: Path, call: Callable[[Path, Path], object]) -> list[str]:
+    """Команда ffmpeg, с которой `detect` или `cut` пошли бы в `_popen` / `_run_ffmpeg`, — без запуска."""
+    seen: list[list[str]] = []
+
+    class Stop(Exception):
+        pass
+
+    def spy(cmd: list[str], *_: object) -> None:
+        seen.append(cmd)
+        raise Stop
+
+    original = getattr(ad, monkeypatch_target)
+    setattr(ad, monkeypatch_target, spy)
+    try:
+        with pytest.raises(Stop):
+            call(Path("in.mp4"), work)
+    finally:
+        setattr(ad, monkeypatch_target, original)
+    return seen[0]
+
+
+def _detect_cmd(work: Path) -> list[str]:
+    return _spy_cmd("_popen", work, lambda m, w: ad.detect(m, w, QuietCtx()))
+
+
+def _cut_cmd(work: Path) -> list[str]:
+    plan = ad.core.plan("interval", 5)
+    assert plan is not None
+    return _spy_cmd("_run_ffmpeg", work, lambda m, w: ad.cut(m, w, plan, QuietCtx()))
 
 
 def _run(media: Path, tmp_path: Path, mode: str, every: int | None = None, ocr: ad.Ocr | None = None) -> list[str]:
@@ -153,8 +195,37 @@ def test_interval_every_n_seconds_without_dedupe(slides_video: Path, tmp_path: P
 
 
 @need_ffmpeg
-def test_screen_at_least_one_frame_per_30_seconds(screen_video: Path, tmp_path: Path) -> None:
-    assert _run(screen_video, tmp_path, "screen") == ["slide_000000.jpg", "slide_000030.jpg", "slide_000100.jpg"]
+def test_screen_catches_every_text_change_on_same_background(tmp_path: Path) -> None:
+    # ревизия 10.12: смена текста на одном фоне — оценка сцены 0,006–0,008, dHash 0–1; прежний screen брал кадры
+    # только «не реже 30 с». Теперь 9 смен — 9 кадров, ни одного дубля.
+    media = _text_slides(tmp_path / "text.mp4", list(range(1, 10)), 4)
+    names = _run(media, tmp_path, "screen")
+    assert names == [f"slide_{4 * i:06d}.jpg" for i in range(9)]
+
+
+@need_ffmpeg
+def test_screen_cursor_only_is_one_frame(screen_video: Path, tmp_path: Path) -> None:
+    # курсор без смен текста — один слайд; прежнее «кадр не реже 30 с» больше не действует
+    assert _run(screen_video, tmp_path, "screen") == ["slide_000000.jpg"]
+
+
+@need_ffmpeg
+def test_detect_reports_progress_by_duration(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    media = _text_slides(tmp_path / "text.mp4", [1, 2], 6)
+    monkeypatch.setattr(ad, "PROGRESS_EVERY", 0.0)
+    ctx = _FractionCtx()
+    work = tmp_path / "work"
+    work.mkdir()
+    ad.detect(media, work, ctx)
+    assert ctx.fractions and ctx.fractions == sorted(ctx.fractions)
+    assert 0 < ctx.fractions[0] <= ctx.fractions[-1] <= 1
+
+
+def test_decode_options_come_before_input(tmp_path: Path) -> None:
+    # `-skip_frame noref -threads 4` — опции входа: после `-i` они уже относились бы к выходу
+    for cmd in (_detect_cmd(tmp_path), _cut_cmd(tmp_path)):
+        assert cmd.index("-skip_frame") < cmd.index("-i") and cmd[cmd.index("-skip_frame") + 1] == "noref"
+        assert cmd.index("-threads") < cmd.index("-i") and cmd[cmd.index("-threads") + 1] == "4"
 
 
 @need_ffmpeg

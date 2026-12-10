@@ -3,11 +3,12 @@
 Чистые функции. Пиксели и список кадров даёт адаптер (ffmpeg и Pillow), здесь только правила.
 
 - `plan` — режим → `Plan` (смена слайда по клеткам, порог сцены, не реже кадра в N с, шаг по времени, OCR);
-- `video_filter` — `Plan` → цепочка фильтров ffmpeg (screen, interval); `detect_filter` — две ветки для slides;
+- `video_filter` — `Plan` → цепочка фильтров ffmpeg (interval, план со `scene`); `detect_filter` — две ветки для
+  slides и screen;
 - `SlideDetector` — смена слайда по клеткам 16 × 9 уменьшенного ч/б кадра без «живых» клеток и колонки чата
-  (slides, describe);
+  (slides, screen, describe);
 - `same_text` — текст двух кадров почти один (describe: дубль по OCR);
-- `dhash`, `hamming`, `is_duplicate`, `distinct` — отбор дублей screen (расстояние ≤ 6 — дубль);
+- `dhash`, `hamming`, `is_duplicate`, `distinct` — отбор дублей по хешу (расстояние ≤ 6 — дубль), для плана с `dedupe`;
 - `frame_name` — `slide_<ЧЧММСС>.jpg`.
 """
 
@@ -24,14 +25,12 @@ from .errors import BAD_REQUEST, MTError
 
 FRAME_MODES: Final = frozenset({"slides", "screen", "interval", "describe", "none"})
 DEFAULT_EVERY: Final = 10  # секунд между кадрами режима interval
-SCREEN_SCENE: Final = 0.1
-SCREEN_MAX_GAP: Final = 30  # запись экрана: не реже кадра в 30 с
-SCREEN_FPS: Final = 2  # запись экрана: сцену ищем на 2 кадрах в секунду, а не на всех
+SCENE_FPS: Final = 2  # план со `scene` и `max_gap`: сцену ищем на 2 кадрах в секунду, а не на всех
 DUPLICATE_DISTANCE: Final = 6  # dHash: расстояние Хэмминга не больше — кадры считаются одним слайдом
 HASH_WIDTH: Final = 9  # dHash сравнивает соседние пиксели строки: 9 × 8 пикселей → 64 бита
 HASH_HEIGHT: Final = 8
 
-# Смена слайда (slides, describe). Калибровка 08.12.2026 — docs/architecture.md, «Кадры».
+# Смена слайда (slides, screen, describe). Калибровка 08.12.2026 — docs/architecture.md, «Кадры».
 PROBE_FPS: Final = 1  # проба: кадр в секунду, со всех кадров видео, а не только с ключевых
 PROBE_WIDTH: Final = 320  # проба — ч/б 320 × 180: клетка 20 × 20 пикселей
 PROBE_HEIGHT: Final = 180
@@ -78,13 +77,13 @@ def plan(mode: str, every: int | None = None) -> Plan | None:
         if step <= 0:
             raise MTError(BAD_REQUEST, "every — целое число секунд больше нуля")
         return Plan(every=step)
-    if mode == "screen":
-        return Plan(scene=SCREEN_SCENE, max_gap=SCREEN_MAX_GAP, dedupe=True)
+    # screen = slides: текст на одном фоне даёт оценку сцены 0,006–0,008 и dHash-расстояние 0–1 (замеры 10.12), их
+    # отбор экран не видит; смену слайда по клеткам (`SlideDetector`) — видит.
     return Plan(detect=True, ocr=mode == "describe")
 
 
 def video_filter(p: Plan, width: int = 1280) -> str:
-    """Цепочка `-vf` режимов screen и interval: выбор кадров, масштаб под OCR и `showinfo` (время кадра).
+    """Цепочка `-vf` режима interval и плана со `scene`: выбор кадров, масштаб под OCR и `showinfo` (время кадра).
 
     Первый кадр выбирается всегда: у него нет предыдущего, оценка сцены нулевая.
     """
@@ -96,7 +95,7 @@ def video_filter(p: Plan, width: int = 1280) -> str:
         cond = f"isnan(prev_selected_t)+gt(scene,{p.scene})"
         if p.max_gap is not None:
             cond += f"+gte(t-prev_selected_t,{p.max_gap})"
-            pick = f"fps={SCREEN_FPS},select='{cond}'"
+            pick = f"fps={SCENE_FPS},select='{cond}'"
         else:
             pick = f"select='{cond}'"
     return f"{pick},scale={width}:-2,showinfo"

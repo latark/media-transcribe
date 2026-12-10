@@ -13,6 +13,7 @@ import pytest
 from fakes import QuietCtx
 
 from media_transcribe.adapters import fetchers as fx
+from media_transcribe.adapters import ytdlp
 from media_transcribe.adapters.ffmpeg import ProbeError
 from media_transcribe.app.ports import JSON, Probe, StepContext
 from media_transcribe.core import errors as E
@@ -52,7 +53,9 @@ class Spy:
         self.calls.append(f"{self.name}.probe")
         return Probe(self.name, 1.0, True)
 
-    def fetch(self, source: str, dest_dir: Path, ctx: StepContext) -> Path:
+    def fetch(
+        self, source: str, dest_dir: Path, ctx: StepContext, frames: str = "slides", keep_media: bool = True
+    ) -> Path:
         self.calls.append(f"{self.name}.fetch")
         return dest_dir / "media.mp4"
 
@@ -500,3 +503,45 @@ def test_telegram_probe_gives_post_date_from_cache(tmp_path: Path) -> None:
     tg = fx.TelegramMedia(tmp_path / "cache", download, lambda p: {"duration": 7.0, "video": True})
     assert tg.probe(TG, QuietCtx()).upload_date == "2025-01-02"
     assert tg.probe(TG, QuietCtx()).upload_date == "2025-01-02"  # из кэша probe.json
+
+
+def _format_of(cmd: list[str]) -> str:
+    return cmd[cmd.index("-f") + 1]
+
+
+def test_video_format_is_720p_at_most() -> None:
+    assert "height<=1080" not in ytdlp.VIDEO_FORMAT
+    assert ytdlp.VIDEO_FORMAT.count("height<=720") == 2  # и раздельные потоки, и готовый mp4
+    assert _format_of(fx.fetch_command(YT, Path("d"), None)) == ytdlp.VIDEO_FORMAT
+
+
+@pytest.mark.parametrize(
+    ("frames", "keep_media", "audio"),
+    [("none", False, True), ("none", True, False), ("slides", False, False), ("screen", True, False)],
+)
+def test_audio_only_when_no_frames_and_no_keep_media(
+    frames: str, keep_media: bool, audio: bool, tmp_path: Path
+) -> None:
+    assert fx.audio_only(frames, keep_media) is audio
+    run = Run(ok())
+    fx.YtDlpMedia(run, checked).fetch(YT, tmp_path, QuietCtx(), frames, keep_media)
+    assert _format_of(run.cmds[0]) == (ytdlp.AUDIO_FORMAT if audio else ytdlp.VIDEO_FORMAT)
+    assert ytdlp.AUDIO_FORMAT == "ba[ext=m4a]/ba"
+
+
+def test_composite_fetch_passes_frames_and_keep_media(tmp_path: Path) -> None:
+    got: list[tuple[str, bool]] = []
+
+    class Rec(Spy):
+        def fetch(
+            self, source: str, dest_dir: Path, ctx: StepContext, frames: str = "slides", keep_media: bool = True
+        ) -> Path:
+            got.append((frames, keep_media))
+            return super().fetch(source, dest_dir, ctx, frames, keep_media)
+
+    calls: list[str] = []
+    f = fx.MediaFetcher(
+        ytdlp=Rec("ytdlp", calls), telegram=Spy("tg", calls), local=Spy("file", calls), subs=Spy("s", calls)
+    )
+    f.fetch(YT, tmp_path, QuietCtx(), "none", False)
+    assert got == [("none", False)]
