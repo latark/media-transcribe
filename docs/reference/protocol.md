@@ -16,9 +16,10 @@
 
 | op | args | result |
 |---|---|---|
-| `hello` | `{"v": 1, "client": "bar\|cli"}` | `{"v": 1, "min_v": 1, "caps": ["check", "decide", "again", "keep_media", "lang", "space_cached"], "server": "<версия пакета>"}` (п. 1) |
+| `hello` | `{"v": 1, "client": "bar\|cli"}` | `{"v": 1, "min_v": 1, "caps": ["check", "decide", "again", "keep_media", "lang", "space_cached", "show"], "server": "<версия пакета>"}` (п. 1) |
 | `add` | `{"target", "frames"?, "every"?, "subs"?, "title"?, "out"?, "now"?, "lang"?, "keep_media"?, "again"?, "check"?}` | `{"job": Job, "existing": bool}`; с `check: true` и записью в реестре — `{"already": Registry}` без задания (см. «Реестр и дубли») |
 | `status` | `{}` | `{"queue": Queue, "jobs": [Job]}` (последние 50) |
+| `show` | `{"job": id}` или `{"target": "<ссылка или полный путь к файлу>"}` — ровно одно из двух | `{"key": str, "job": Job\|null, "registry": Registry\|null, "result": Result\|null}`. Только чтение, в сеть не ходит. По `target` ключ считается как у `add` (ссылка — нормализуется, файл — sha256), задание — живое с этим ключом или последнее из 50 недавних; запись реестра — по тому же ключу (она переживает `forget`). `result` — что лежит сейчас в папке результата (`job.out_dir`, иначе `registry.out_dir`); папки нет — `null`. Нет ни задания, ни записи — `NOT_FOUND`; ни одного, оба или пустой `target` — `BAD_REQUEST`; площадка не в белом списке — `NOT_ALLOWED`. Возможность `show` в `caps` |
 | `pause` | `{"job"?: id, "reason"?: "user\|power\|thermal"}` | `{}` (без `job` — вся очередь) |
 | `resume` | `{"job"?: id, "reason"?}` | `{}` |
 | `cancel` | `{"job": id, "delete_files": bool}` | `{}` |
@@ -55,6 +56,11 @@ Job   = {"id": int, "key": "youtube:abc", "title": str, "url": str|null, "source
          "side": {"step": "frames", "progress": 0..1|null, "label": str}|null (фоновая часть задания, пока идёт)}
 Registry = {"key": str, "title": str, "done_at": ISO, "out_dir": str|null, "source_url": str|null,
          "duration": float|null, "match": "key"|"title", "count"?: int (у `title` — сколько похожих)}
+Result = {"out_dir": str, "transcript": path|null, "words": path|null, "meta": path|null (пути файлов; нет файла — null),
+         "slides": path|null (папка кадров, если в ней есть файлы), "slides_count": int,
+         "title": str|null, "duration": float|null, "language": str|null, "upload_date": "ГГГГ-ММ-ДД"|null,
+         "channel": str|null, "source_url": str|null (всё — из `meta.json`),
+         "speakers": {ключ: подпись} (из `words.json`, как в операции `speakers`; нет файла — {})}
 Queue = {"paused": bool, "pause_reasons": [str], "running": int, "queued": int,
          "krisp": {"ok": bool, "last_probe": ISO|null, "meeting"?: "<32 hex>", "error"?: {"code","message"}, "space"?: {…},
                    "space_error"?: {"code","message"}, "skipped"?: str}, "youtube": {"logged_in": bool|null, "reason"?: str|null, "checked"?: iso,
@@ -121,7 +127,7 @@ sha256 файла). `url` — нормализованная ссылка, у ф
    `caps` — необязательные возможности, которые клиент может проверить, не сравнивая версии пакета:
    `check` (`add` с `check` — сверка с реестром готовых), `decide` (операция `decide`), `again` (`add` с `again`),
    `keep_media` (`add` с `keep_media`), `lang` (`add` с `lang`), `space_cached` (`krisp_space` из кэша с
-   `checked`). Возможности нет в списке — клиент её не предлагает. Неизвестную операцию служба отвечает
+   `checked`), `show` (операция `show`). Возможности нет в списке — клиент её не предлагает. Неизвестную операцию служба отвечает
    `UNSUPPORTED`, а не закрывает соединение.
 2. **`id`** — целое, уникальное в пределах соединения; ответы и события приходят вперемешку, ответ ищут по `id`.
 3. **`subscribe` не присылает снимок.** Клиент вызывает `subscribe`, и сразу за ним `status`: подписка первая,

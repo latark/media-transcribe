@@ -110,3 +110,14 @@ def test_cli_install_error_is_message(
     monkeypatch.setattr(la, "install", failing)
     assert main(["install"]) == EXIT_ERROR
     assert capsys.readouterr().err.strip() == "install: launchctl bootstrap: код 5 после 5 попыток: Input/output error"
+
+
+def test_service_python_prefers_project_venv(tmp_path: Path) -> None:
+    pkg = tmp_path / "src" / "media_transcribe" / "__init__.py"
+    pkg.parent.mkdir(parents=True)
+    pkg.touch()
+    assert la.service_python(pkg, "/tool/python") == "/tool/python"  # .venv нет — python запуска
+    venv = tmp_path / ".venv" / "bin" / "python"
+    venv.parent.mkdir(parents=True)
+    venv.touch()
+    assert la.service_python(pkg, "/tool/python") == str(venv.resolve())

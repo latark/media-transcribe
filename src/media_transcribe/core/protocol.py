@@ -13,7 +13,7 @@ from typing import Final
 
 VERSION: Final = 1
 MIN_VERSION: Final = 1
-CAPS: Final[tuple[str, ...]] = ("check", "decide", "again", "keep_media", "lang", "space_cached")
+CAPS: Final[tuple[str, ...]] = ("check", "decide", "again", "keep_media", "lang", "space_cached", "show")
 
 
 def accepts(v: object) -> bool:

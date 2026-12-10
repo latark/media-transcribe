@@ -54,6 +54,10 @@ class Client:
             raise ConnectionError("служба прислала не объект JSON")
         return cast(JSON, msg)
 
+    def settimeout(self, seconds: float | None) -> None:
+        """Срок следующего чтения; `None` — ждать без срока (`add --wait` без `--timeout`)."""
+        self._sock.settimeout(seconds)
+
     def close(self) -> None:
         self._file.close()
         self._sock.close()

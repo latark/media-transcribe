@@ -34,8 +34,9 @@ def test_not_running(home: Path, capsys: pytest.CaptureFixture[str]) -> None:
 class Background:
     """Служба в отдельном потоке со своим циклом asyncio, как у launchd, но в тесте."""
 
-    def __init__(self, root: Path, fakes: Fakes | None = None) -> None:
+    def __init__(self, root: Path, fakes: Fakes | None = None, *, workers: bool = False) -> None:
         self.paths = Paths.from_env()
+        self.workers = workers  # с исполнителями задания идут до `done`, как под launchd
         self.fakes = fakes or Fakes()
         self.ready = threading.Event()
         self.loop = asyncio.new_event_loop()
@@ -46,10 +47,14 @@ class Background:
         async def go() -> None:
             self.stop = asyncio.Event()
             store = SQLiteStore(self.paths.db)
-            server = Server(Service(store, self.fakes.ports, self.paths), self.paths)
+            service = Service(store, self.fakes.ports, self.paths)
+            server = Server(service, self.paths)
             await server.start()
+            task = asyncio.create_task(service.run(self.stop)) if self.workers else None
             self.ready.set()
             await self.stop.wait()
+            if task:
+                await task
             await server.stop()
             store.close()
 

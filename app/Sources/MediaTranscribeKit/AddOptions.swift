@@ -74,8 +74,10 @@ public nonisolated enum ServiceCap {
   public static let lang = "lang"
   /// `krisp_space` из кэша службы с временем замера.
   public static let spaceCached = "space_cached"
+  /// Операция `show`: сведения о задании или записи реестра (её читает CLI; приложение не использует).
+  public static let show = "show"
   /// Все возможности, которые приложение знает.
-  public static let all = [check, decide, again, keepMedia, lang, spaceCached]
+  public static let all = [check, decide, again, keepMedia, lang, spaceCached, show]
 }
 
 /// Аргументы операции `add`: только то, что отличается от умолчаний службы, и `check` — сверка с реестром
