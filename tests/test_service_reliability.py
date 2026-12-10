@@ -19,6 +19,7 @@ from media_transcribe.app import service as service_mod
 from media_transcribe.app.paths import Paths
 from media_transcribe.app.ports import Options, StepContext
 from media_transcribe.app.service import ServiceBroken
+from media_transcribe.app.steps import Outcome
 from media_transcribe.core import errors as E
 from media_transcribe.core import jobkey
 from media_transcribe.core.errors import StepInterrupted
@@ -26,6 +27,8 @@ from media_transcribe.core.states import STEPS, State
 
 S = State
 SERVICE_PY = Path(service_mod.__file__)
+# Служба разложена по модулям `app/` (фасад service.py и его части): смена состояния ищется во всех.
+APP_PY = sorted(SERVICE_PY.parent.glob("*.py"))
 
 
 def _fast(env: Env) -> Env:
@@ -174,10 +177,11 @@ def test_sqlite_full_inside_step_is_disk_full(tmp_path: Path) -> None:
 
 
 def test_state_changes_only_in_apply() -> None:
-    """`state=` в service.py — только в `_apply`: все переходы проверяются таблицей `core/states.py` и пишутся CAS."""
-    tree = ast.parse(SERVICE_PY.read_text(encoding="utf-8"))
+    """`state=` в службе (все модули `app/`) — только в `_apply`: все переходы проверяются таблицей `core/states.py`
+    и пишутся CAS."""
+    trees = [ast.parse(p.read_text(encoding="utf-8")) for p in APP_PY]
     owners: list[str] = []
-    for fn in ast.walk(tree):
+    for fn in (node for tree in trees for node in ast.walk(tree)):
         if not isinstance(fn, ast.FunctionDef | ast.AsyncFunctionDef):
             continue
         for node in ast.walk(fn):
@@ -254,6 +258,29 @@ def test_pause_resume_during_step_does_not_count_attempt(tmp_path: Path) -> None
     assert [a.step for a in attempts].count(S.FETCHING) == 1
 
 
+def test_step_result_after_pause_resume_is_not_written(tmp_path: Path) -> None:
+    """Пауза → снятие, пока шаг шёл, и шаг всё-таки удался: состояние то же, а версия строки (`rev`) другая — итог
+    шага не пишется, попытки нет. Файл шага остался: шаг пройдёт заново и пропустится."""
+    env = Env(tmp_path)
+    job = env.add(frames="none")
+
+    async def go() -> None:
+        picked = env.service._pick(None)  # pyright: ignore[reportPrivateUsage]
+        assert picked is not None
+        started, step = picked
+        env.service.pause(job.id)
+        env.service.resume(job.id)
+        assert env.job(job.id).state is step is S.PROBING
+        env.service._running.pop(job.id)  # pyright: ignore[reportPrivateUsage]
+        env.service._succeed(started, step, env.service.iso(), Outcome(S.SUBTITLES))  # pyright: ignore[reportPrivateUsage]
+
+    asyncio.run(go())
+    assert env.job(job.id).state is S.PROBING
+    assert env.store.attempts(job.id) == []
+    env.drain()
+    assert env.job(job.id).state is S.DONE
+
+
 def test_interrupt_without_pause_is_internal_failure(tmp_path: Path) -> None:
     """`StepInterrupted` без паузы и отмены — ошибка адаптера: INTERNAL с повтором, а не вечный круг того же шага."""
     env = Env(tmp_path)
@@ -271,10 +298,10 @@ def test_attempt_written_only_after_transition(tmp_path: Path, monkeypatch: pyte
     job = env.add()
     real_update = env.store.update
 
-    def update(job_id: int, expect: State, now: str, **fields: object) -> object:
+    def update(job_id: int, expect: State, now: str, *, rev: int | None = None, **fields: object) -> object:
         if expect is S.PROBING:
             return None  # как будто задание отменили между концом шага и записью
-        return real_update(job_id, expect, now, **fields)
+        return real_update(job_id, expect, now, rev=rev, **fields)
 
     monkeypatch.setattr(env.store, "update", update)
     env.drain(max_steps=1)

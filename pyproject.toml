@@ -81,5 +81,13 @@ layers = ["media_transcribe.cli | media_transcribe.lib", "media_transcribe.adapt
 name = "core без ввода-вывода"
 type = "forbidden"
 source_modules = ["media_transcribe.core"]
+# Чистые правила: ни процессов и сети, ни файлов, ни потоков и цикла asyncio.
+forbidden_modules = ["subprocess", "socket", "urllib", "sqlite3", "http", "os", "shutil", "asyncio", "threading"]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+name = "app: процессы, сеть и база — только через порты"
+type = "forbidden"
+source_modules = ["media_transcribe.app"]
 forbidden_modules = ["subprocess", "socket", "urllib", "sqlite3", "http"]
 allow_indirect_imports = true

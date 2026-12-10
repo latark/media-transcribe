@@ -23,7 +23,7 @@ from ..core import jobkey, retry
 from ..core import subtitles as core
 from ..core.errors import MTError
 from . import proc
-from .common import NO_SPACE, YTDLP
+from .common import NO_SPACE, cookies_args, ytdlp_command
 
 SLEEP = ["--sleep-requests", "1", "--sleep-interval", "5", "--max-sleep-interval", "10"]
 SUB_LANGS = "ru.*,en.*"
@@ -54,10 +54,6 @@ type Runner = Callable[[list[str]], subprocess.CompletedProcess[str]]
 type CookieSource = Callable[[], AbstractContextManager[Path]]
 
 
-def cookies_args(cookies: Path) -> list[str]:
-    return ["--cookies", str(cookies)]
-
-
 def needs_login(output: str) -> bool:
     """Гость получил отказ, который лечит вход: проверка на бота, возраст, закрытый ролик, только для участников."""
     low = output.lower()
@@ -66,11 +62,7 @@ def needs_login(output: str) -> bool:
 
 def command(url: str, out_dir: Path, auto: bool, cookies: Path | None) -> list[str]:
     """Команда одного захода. `--write-auto-subs` — только при `subs=auto`: иначе yt-dlp зря качал бы лишнюю дорожку."""
-    cmd = [
-        *YTDLP,
-        "--ignore-config",
-        "--no-cache-dir",
-        "--no-playlist",
+    cmd = ytdlp_command(
         "--no-progress",
         "--no-warnings",
         "--skip-download",
@@ -87,7 +79,7 @@ def command(url: str, out_dir: Path, auto: bool, cookies: Path | None) -> list[s
         str(out_dir),
         "-o",
         "s.%(ext)s",
-    ]
+    )
     if cookies is not None:
         cmd += cookies_args(cookies)
     return [*cmd, "--", url]

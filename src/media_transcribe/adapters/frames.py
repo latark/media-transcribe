@@ -16,10 +16,8 @@
 """
 
 import importlib
-import os
 import re
 import shutil
-import signal
 import subprocess
 import time
 from collections.abc import Callable
@@ -34,6 +32,7 @@ from ..core import errors as E
 from ..core import frames as core
 from ..core.errors import MTError
 from . import ffmpeg
+from .proc import stop as stop_group
 
 _PTS = re.compile(r"pts_time:\s*(-?[\d.]+)")
 GRACE = 5.0  # отмена: `q` → 5 с → SIGTERM группе → SIGKILL (docs/architecture.md, «Нагрузка»)
@@ -97,6 +96,7 @@ def _run_ffmpeg(cmd: list[str], log: Path, ctx: StepContext) -> None:
 
 
 def _stop(proc: subprocess.Popen[bytes]) -> None:
+    """`q` ffmpeg (дописать файл и выйти), через `GRACE` секунд — `proc.stop`: SIGTERM группе, затем SIGKILL."""
     try:
         if proc.stdin:
             proc.stdin.write(b"q")
@@ -104,14 +104,8 @@ def _stop(proc: subprocess.Popen[bytes]) -> None:
         proc.wait(GRACE)
     except subprocess.TimeoutExpired, OSError:
         pass
-    for sig in (signal.SIGTERM, signal.SIGKILL):
-        if proc.poll() is not None:
-            return
-        try:
-            os.killpg(proc.pid, sig)
-            proc.wait(GRACE)
-        except ProcessLookupError, subprocess.TimeoutExpired, OSError:
-            continue
+    if proc.poll() is None:
+        stop_group(proc)
 
 
 def _times(log: Path) -> list[float]:

@@ -29,10 +29,16 @@
 ```
 src/media_transcribe/
   core/       чистые функции: состояния задания, разбор ответов Krisp и дерева слов, проверка качества,
-              выбор кадров, нормализация ссылки и ключ дубля, разбор субтитров (VTT/json3) в слова.
-              Не импортирует subprocess, socket, urllib, sqlite3 (import-linter).
-  app/        служба (`service.py`): очередь, планировщик шагов, повторы, пауза, ежедневная проба Krisp; порты
-              (`ports.py`), пути (`paths.py`).
+              выбор кадров, нормализация ссылки и ключ дубля, разбор субтитров (VTT/json3) в слова;
+              строки базы (`jobs.py`: `Job`, `Attempt`, `RegistryEntry`, поля записи `JobFields`).
+              Не импортирует subprocess, socket, urllib, sqlite3, http, os, shutil, asyncio, threading
+              (import-linter).
+  app/        служба. `service.py` — фасад: команды клиентов, виды протокола, планировщик, повторы, пауза,
+              единственная смена состояния (`_apply`). Части фасада: `steps.py` (шаги в потоке), `krisp_ops.py`
+              (место, проба, корзина встреч), `youtube_ops.py` (вход в YouTube), `registry_ops.py` (реестр),
+              `result.py` (папка результата), `jobfiles.py` (файлы папки задания), `options.py` (проверка
+              ввода); `host.py` — что части берут у фасада. Порты (`ports.py`), пути (`paths.py`), запуск
+              профиля (`profile_wake.py`). Процессы, сеть и база — только через порты (import-linter).
   adapters/   ytdlp, ffmpeg, krisp_api (официальный), bridge (мост: krisp.tree, krisp.trash), sites (ручной
               запасной путь через сайты-скачиватели), telegram, lock (замок вкладки браузера), slide_frames,
               store (SQLite), files, socket_server и socket_client, launchagent (plist службы); порты службы —
@@ -64,7 +70,9 @@ app/          SwiftPM-пакет MediaTranscribeBar (строка меню).
 `subtitles.failure`), `INTERNAL` — только когда код неизвестен; «No space left» и «Errno 28» в выводе yt-dlp и ffmpeg
 — `DISK_FULL`. У внешних программ без группы процессов — свой предел: `security` (ключ Krisp) — 30 с, ffprobe
 (`duration`, `has_video`) — 60 с.
-Границы проверяет import-linter: `core` ← `app` ← `adapters`/`cli`/`lib`.
+Границы проверяет import-linter: `core` ← `app` ← `adapters`/`cli`/`lib`; `core` без ввода-вывода, `app` без
+subprocess, socket, urllib, sqlite3 и http (три контракта в `pyproject.toml`). Начало каждой команды yt-dlp —
+`common.ytdlp_command` (служба и `lib`), cookies — `common.cookies_args`.
 
 ## Задание
 
@@ -85,10 +93,12 @@ done → cancelled (переделка: add --again, add с check)
 ```
 
 Смена состояния в службе — одна функция `Service._apply`: проверка перехода по таблице (`transition()`) и запись с
-ожидаемым состоянием (CAS: задание уже не в том состоянии — ничего не записано). Тест
-`tests/test_service_reliability.py::test_state_changes_only_in_apply` держит, что `state=` в `app/service.py` нет
-нигде больше. Строка попытки в `attempts` пишется только после удачной записи перехода: шаг, у которого задание
-за это время забрали паузой или отменой, попытку не получает.
+ожидаемыми состоянием и версией строки (CAS). У задания есть версия `jobs.rev` (схема базы 6): каждая запись
+`Store.update` прибавляет единицу. Задание с тех пор меняли — ничего не записано, даже если состояние то же: пауза
+и снятие паузы во время шага возвращают прежнее состояние, но не прежнюю версию, и итог шага не пишется (файл шага
+остался — шаг пройдёт заново и пропустится). Тест `tests/test_service_reliability.py::test_state_changes_only_in_apply`
+держит, что `state=` во всех модулях `app/` нет нигде, кроме `_apply`. Строка попытки в `attempts` пишется только
+после удачной записи перехода: шаг, у которого задание за это время забрали паузой или отменой, попытку не получает.
 
 `paused`, `failed` и `dead` помнят свой шаг (поле `step`); `resume` и `retry` возвращают задание в начало этого
 шага, а не в начало очереди.
