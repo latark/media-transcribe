@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from ..core.errors import MediaError
+from . import proc
 from .common import Log, log
 
 MAX_BYTES = 12 * 1024**3  # больше 12 ГБ записей у нас не бывало (вебинар 4 ч в 1080p — около 3 ГБ)
@@ -42,22 +43,11 @@ def probe(path: Path) -> dict[str, Any]:
         raise ProbeError("size", f"{size} байт, предел {MAX_BYTES}")
     data: dict[str, Any]
     try:
-        r = subprocess.run(
-            [
-                "ffprobe",
-                "-v",
-                "error",
-                "-show_entries",
-                "format=format_name,duration:stream=codec_type",
-                "-of",
-                "json",
-                str(path),
-            ],
-            capture_output=True,
-            text=True,
+        r = proc.call(
+            ["ffprobe", "-v", "error", "-show_entries", "format=format_name,duration:stream=codec_type", "-of", "json",
+             str(path)],
             timeout=120,
-            check=False,
-        )
+        )  # fmt: skip
         data = json.loads(r.stdout or "{}") if r.returncode == 0 else {}
     except subprocess.TimeoutExpired, json.JSONDecodeError, OSError:
         data = {}
@@ -82,11 +72,8 @@ PROBE_TIMEOUT = 60  # ffprobe на битом или сетевом файле �
 def duration(path: Path) -> float | None:
     """Длительность в секундах по ffprobe; не прочиталась или ffprobe не ответил за `PROBE_TIMEOUT` — None."""
     try:
-        r = subprocess.run(
+        r = proc.call(
             ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(path)],
-            capture_output=True,
-            text=True,
-            check=False,
             timeout=PROBE_TIMEOUT,
         )
     except subprocess.TimeoutExpired:
@@ -100,12 +87,9 @@ def duration(path: Path) -> float | None:
 def has_video(path: Path) -> bool:
     """Есть ли в файле видеодорожка; ffprobe не ответил за `PROBE_TIMEOUT` — False."""
     try:
-        r = subprocess.run(
+        r = proc.call(
             ["ffprobe", "-v", "error", "-select_streams", "v", "-show_entries", "stream=codec_type", "-of", "csv=p=0",
              str(path)],
-            capture_output=True,
-            text=True,
-            check=False,
             timeout=PROBE_TIMEOUT,
         )  # fmt: skip
     except subprocess.TimeoutExpired:
@@ -118,18 +102,18 @@ def make_audio(media: Path, work: Path, total: float | None = None, log: Log = l
     audio = work / "audio.mp3"
     if not audio.exists():
         log("звук для Krisp (mp3 64 кбит/с, моно)")
-        subprocess.run(
+        proc.call(
             ["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", str(media), *AUDIO_ARGS, str(audio)],
-            check=True,
-            capture_output=True,
             timeout=3 * 3600,
+            text=False,
+            check=True,
         )
     total = total or duration(audio) or 0
     count = max(1, -(-int(total) // KRISP_CHUNK))
     for i in range(count if count > 1 else 0):
         piece = work / f"audio_{i + 1}.mp3"
         if not piece.exists():  # кусок по времени, без перекодирования
-            subprocess.run(
+            proc.call(
                 [
                     "ffmpeg",
                     "-nostdin",
@@ -146,9 +130,9 @@ def make_audio(media: Path, work: Path, total: float | None = None, log: Log = l
                     "copy",
                     str(piece),
                 ],
-                check=True,
-                capture_output=True,
                 timeout=3600,
+                text=False,
+                check=True,
             )
     return audio
 
@@ -158,9 +142,7 @@ def make_slides(media: Path, out: Path, log: Log = log, script: Path = SLIDES_SC
     Возвращает число кадров. `script` — нарезка кадров (по умолчанию `slide_frames.py` пакета)."""
     out.mkdir(parents=True, exist_ok=True)
     log("слайды: кадр каждые 2 с, смена слайда")
-    subprocess.run(
-        [sys.executable, str(script), str(media), str(out)], check=True, capture_output=True, timeout=6 * 3600
-    )
+    proc.call([sys.executable, str(script), str(media), str(out)], timeout=6 * 3600, text=False, check=True)
     times: dict[str, str] = {}
     if (out / "_times.tsv").exists():
         for line in (out / "_times.tsv").read_text(encoding="utf-8").splitlines():
@@ -171,9 +153,7 @@ def make_slides(media: Path, out: Path, log: Log = log, script: Path = SLIDES_SC
     log(f"слайды: {len(frames)}, распознаю текст")
     chunks: list[str] = []
     for f in frames:
-        r = subprocess.run(
-            ["tesseract", str(f), "-", "-l", "rus+eng"], capture_output=True, text=True, timeout=300, check=False
-        )
+        r = proc.call(["tesseract", str(f), "-", "-l", "rus+eng"], timeout=300)
         chunks.append(f"--- {f.name} [{times.get(f.name, '—')}] ---\n{r.stdout.strip()}\n")
     (out / "_ocr.txt").write_text("\n".join(chunks), encoding="utf-8")
     return len(frames)

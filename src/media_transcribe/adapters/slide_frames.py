@@ -17,6 +17,7 @@ from numpy.typing import NDArray
 from PIL import Image
 
 THRESH = 7.0  # порог средней абс. разницы пикселей (0..255)
+FFMPEG_TIMEOUT = 6 * 3600  # предел на весь ffmpeg; снаружи тот же предел у `make_slides`, группа убивается целиком
 STEP = 2  # сек между кадрами выборки (fps=1/2 ниже)
 
 
@@ -51,6 +52,7 @@ def main(video: str, outdir: str) -> int:
         stderr=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         check=False,
+        timeout=FFMPEG_TIMEOUT,
     )
     frames = sorted(tmp.glob("s_*.jpg"))
 

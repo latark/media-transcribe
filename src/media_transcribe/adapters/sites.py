@@ -44,7 +44,6 @@ YouTube с наших адресов требует вход («Sign in to confi
 import contextlib
 import json
 import re
-import subprocess
 import time
 import urllib.error
 import urllib.request
@@ -54,6 +53,7 @@ from typing import Any, Self
 from urllib.parse import urlparse
 
 from ..core.errors import MediaError
+from . import proc
 from .common import Log, log
 from .ffmpeg import duration, has_video
 from .lock import comet
@@ -78,6 +78,7 @@ BROWSER, _PORT = _cdp_default()
 DAEMON = f"http://127.0.0.1:{_PORT}"
 # Имя приложения для osascript и bundle id для terminal-notifier: щелчок по уведомлению выводит браузер
 APPS = {"chrome": ("Google Chrome", "com.google.Chrome"), "comet": ("Comet", "ai.perplexity.comet")}
+NOTIFY_TIMEOUT = 30.0  # osascript и terminal-notifier: уведомление за секунду; без предела завис бы ожидающий капчу шаг
 APP_NAME, APP_BUNDLE = APPS.get(BROWSER, (BROWSER.capitalize(), ""))
 QSAVER = "https://q-saver.com/ru/"
 SAVEFROM = "https://savefrom.ru/quick-way-to-download-from-youtube/1"
@@ -284,31 +285,26 @@ def _ask_user_captcha(site: str, log: Log, wait_min: int = 10) -> None:
     """Капча: вкладку — на экран, уведомление пользователю, ждать, пока он её пройдёт."""
     log(f"{site}: капча — нужна ваша помощь: вкладка {site} открыта в {APP_NAME}, пройдите проверку")
     _cmd("Page.bringToFront")
-    subprocess.run(["osascript", "-e", f'tell application "{APP_NAME}" to activate'], check=False)
+    proc.call(["osascript", "-e", f'tell application "{APP_NAME}" to activate'], timeout=NOTIFY_TIMEOUT, capture=False)
     # terminal-notifier 3 (UserNotifications): щелчок по уведомлению выводит браузер; без него — обычное уведомление
     text = f"Пройдите проверку на {site} во вкладке {APP_NAME}"
     activate = ["-activate", APP_BUNDLE] if APP_BUNDLE else []
     sent = any(
         Path(tn).exists()
-        and subprocess.run(
-            [
-                tn,
-                "-title",
-                "corpus add",
-                "-message",
-                text,
-                *activate,
-                "-group",
-                "corpus-captcha",
-            ],
-            check=False,
-            capture_output=True,
+        and proc.call(
+            [tn, "-title", "corpus add", "-message", text, *activate, "-group", "corpus-captcha"],
+            timeout=NOTIFY_TIMEOUT,
+            capture=False,
         ).returncode
         == 0
         for tn in ("/opt/homebrew/bin/terminal-notifier", "/usr/local/bin/terminal-notifier")
     )
     if not sent:
-        subprocess.run(["osascript", "-e", f'display notification "{text}" with title "corpus add"'], check=False)
+        proc.call(
+            ["osascript", "-e", f'display notification "{text}" with title "corpus add"'],
+            timeout=NOTIFY_TIMEOUT,
+            capture=False,
+        )
     deadline = time.monotonic() + wait_min * 60
     while time.monotonic() < deadline:
         time.sleep(5)

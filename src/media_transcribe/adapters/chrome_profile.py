@@ -21,6 +21,7 @@ from typing import cast
 
 from ..app.profile_wake import ProfileLaunchError
 from ..core import retry
+from . import proc
 from .bridge import browser
 
 type Runner = Callable[[list[str]], subprocess.CompletedProcess[str]]
@@ -36,9 +37,7 @@ def config_path() -> Path:
 
 
 def _run(cmd: list[str]) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        cmd, check=False, capture_output=True, text=True, timeout=OPEN_TIMEOUT, stdin=subprocess.DEVNULL
-    )
+    return proc.call(cmd, timeout=OPEN_TIMEOUT)
 
 
 def launch_command(app: str, email: str) -> list[str]:

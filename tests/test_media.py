@@ -104,7 +104,7 @@ def test_yt_dlp_ignores_config_and_cookies(tmp_path: Path, monkeypatch: pytest.M
         calls.append(cmd)
         return subprocess.CompletedProcess(cmd, 1, "", "")
 
-    monkeypatch.setattr(ytdlp.subprocess, "run", run)
+    monkeypatch.setattr(ytdlp.proc, "call", run)
     ytdlp.youtube_meta("https://www.youtube.com/watch?v=abcdefghijk")
     with pytest.raises(MediaError):
         ytdlp.download_video("https://www.youtube.com/watch?v=abcdefghijk", tmp_path / "dl")

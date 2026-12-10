@@ -18,11 +18,14 @@ from urllib.parse import quote
 import yaml
 
 from ..core.errors import MediaError
+from . import proc
 from .common import YTDLP, YTDLP_FLAGS, cookies_args, ssl_context, ytdlp_command
 
 # mp4 до 720p (кадры всё равно 1280 px); его же берёт служба
 VIDEO_FORMAT = "bv*[height<=720][ext=mp4]+ba[ext=m4a]/b[height<=720][ext=mp4]/b[ext=mp4]/b"
 AUDIO_FORMAT = "ba[ext=m4a]/ba"  # только звук: кадры не нужны и исходник не хранится
+META_TIMEOUT = 120.0  # `-J --skip-download`: одна страница и разбор, обычно 3–20 с
+DOWNLOAD_TIMEOUT = 4 * 3600.0  # лекция до нескольких ГБ со склейкой: обычно минуты, на медленном канале — час-два
 TOLERANCE = 0.03  # длительность «того же» ролика: ±3 %, не меньше 20 с (перекодирование, заставка)
 
 
@@ -58,13 +61,7 @@ def youtube_title(url: str) -> dict[str, Any]:
 def youtube_meta(url: str) -> dict[str, Any]:
     """Описание ролика от yt-dlp без скачивания и без cookie; ошибка или вход — пустой словарь."""
     try:
-        r = subprocess.run(
-            ytdlp_command("--skip-download", "--no-warnings", "-J", url),
-            capture_output=True,
-            text=True,
-            timeout=120,
-            check=False,
-        )
+        r = proc.call(ytdlp_command("--skip-download", "--no-warnings", "-J", url), timeout=META_TIMEOUT)
         meta = json.loads(r.stdout) if r.returncode == 0 and r.stdout.strip() else {}
     except subprocess.TimeoutExpired, json.JSONDecodeError, OSError:
         return {}
@@ -137,7 +134,10 @@ def download_video(url: str, work: Path, cookies: Path | None = None) -> tuple[P
         str(work / "video.%(ext)s"),
         url,
     ]
-    r = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    try:
+        r = proc.call(cmd, timeout=DOWNLOAD_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        raise MediaError(f"yt-dlp: не закончил за {DOWNLOAD_TIMEOUT / 3600:g} ч") from None
     if r.returncode != 0:
         tail = (r.stderr or r.stdout).strip().splitlines()[-1:] or ["?"]
         raise MediaError(f"yt-dlp: {tail[0][:300]}")

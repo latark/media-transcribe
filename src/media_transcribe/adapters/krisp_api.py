@@ -49,6 +49,7 @@ from typing import Any
 
 from ..core.errors import MediaError
 from ..core.transcript import HALLUCINATIONS, clean_text
+from . import proc
 from .common import Log, ssl_context
 
 type Meeting = dict[str, Any]
@@ -96,11 +97,8 @@ KEY_TIMEOUT = 30  # `security` ждёт разблокировки Связки 
 
 def _key() -> str:
     try:
-        r = subprocess.run(
+        r = proc.call(
             ["security", "find-generic-password", "-s", KEYCHAIN_SERVICE, "-a", "token", "-w"],
-            capture_output=True,
-            text=True,
-            check=False,
             timeout=KEY_TIMEOUT,
         )
     except subprocess.TimeoutExpired:

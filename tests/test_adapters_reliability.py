@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from media_transcribe.adapters import common, fetchers, ffmpeg, krisp_api, store, subtitles, ytdlp
+from media_transcribe.adapters import common, fetchers, ffmpeg, krisp_api, store, subtitles, telegram, ytdlp
 from media_transcribe.adapters.errors import to_mt
 from media_transcribe.core import errors as E
 from media_transcribe.core.errors import MediaError
@@ -31,7 +31,7 @@ def test_keychain_hang_is_not_logged_in(monkeypatch: pytest.MonkeyPatch) -> None
         seen.append(kw.get("timeout"))
         return _hang(cmd, **kw)
 
-    monkeypatch.setattr(krisp_api.subprocess, "run", run)
+    monkeypatch.setattr(krisp_api.proc, "call", run)
     with pytest.raises(krisp_api.KrispError) as e:
         krisp_api._key()  # pyright: ignore[reportPrivateUsage]
     assert seen == [30]
@@ -47,7 +47,7 @@ def test_ffprobe_hang_has_limit(monkeypatch: pytest.MonkeyPatch, tmp_path: Path)
         seen.append(kw.get("timeout"))
         return _hang(cmd, **kw)
 
-    monkeypatch.setattr(ffmpeg.subprocess, "run", run)
+    monkeypatch.setattr(ffmpeg.proc, "call", run)
     assert ffmpeg.duration(tmp_path / "a.mp3") is None
     assert ffmpeg.has_video(tmp_path / "a.mp4") is False
     assert seen == [60, 60]
@@ -95,7 +95,7 @@ def test_ytdlp_runs_as_module_of_service_python(tmp_path: Path, monkeypatch: pyt
         calls.append(cmd)
         return subprocess.CompletedProcess(cmd, 1, "", "")
 
-    monkeypatch.setattr(ytdlp.subprocess, "run", run)
+    monkeypatch.setattr(ytdlp.proc, "call", run)
     ytdlp.youtube_meta(url)
     with pytest.raises(MediaError):
         ytdlp.download_video(url, tmp_path / "dl", cookies)
@@ -140,3 +140,23 @@ def test_tx_error_inside_keeps_original_exception(deferred_fk_db: sqlite3.Connec
         raise KeyError("исходная")
     assert not db.in_transaction
     assert db.execute("SELECT count(*) FROM parent").fetchone()[0] == 0
+
+
+# --- скачивание вне шага: предел времени и понятная ошибка ---
+
+
+def test_downloads_have_limit_and_report_timeout(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """yt-dlp и tg-read вне шага (`corpus add`) шли без предела; теперь — 4 ч и `MediaError`, а не вечный процесс."""
+    seen: list[object] = []
+
+    def run(cmd: list[str], **kw: object) -> subprocess.CompletedProcess[str]:
+        seen.append(kw.get("timeout"))
+        return _hang(cmd, **kw)
+
+    monkeypatch.setattr(ytdlp.proc, "call", run)
+    monkeypatch.setattr(telegram.proc, "call", run)
+    with pytest.raises(MediaError, match="yt-dlp: не закончил за 4 ч"):
+        ytdlp.download_video("https://www.youtube.com/watch?v=abcdefghijk", tmp_path / "dl")
+    with pytest.raises(MediaError, match="tg-read: не закончил за 4 ч"):
+        telegram.download_telegram("https://t.me/chan/1", tmp_path / "tg", tmp_path / "tg_read.py")
+    assert seen == [4 * 3600.0, 4 * 3600.0]
