@@ -7,11 +7,10 @@
 пакета (`make_slides`): Pillow и numpy — в зависимостях пакета.
 """
 
-import glob
-import os
 import shutil
 import subprocess
 import sys
+from pathlib import Path
 
 import numpy as np
 from numpy.typing import NDArray
@@ -21,16 +20,17 @@ THRESH = 7.0  # порог средней абс. разницы пикселе�
 STEP = 2  # сек между кадрами выборки (fps=1/2 ниже)
 
 
-def sig(p: str) -> NDArray[np.float32]:
+def sig(p: Path | str) -> NDArray[np.float32]:
     # уменьшённое ч/б для сравнения: движение говорящей головы даёт малую разницу,
     # смена слайда — большую
     return np.asarray(Image.open(p).convert("L").resize((96, 54)), dtype=np.float32)
 
 
 def main(video: str, outdir: str) -> int:
-    tmp = os.path.join(outdir, "_tmp")
+    out = Path(outdir)
+    tmp = out / "_tmp"
     shutil.rmtree(tmp, ignore_errors=True)
-    os.makedirs(tmp, exist_ok=True)
+    tmp.mkdir(parents=True, exist_ok=True)
 
     # Кадр каждые 2 сек, 1280px (читаемо для OCR). Периодическая выборка гарантирует,
     # что ни один слайд (показанный >2 сек) не пропущен — в отличие от scene-detection.
@@ -45,14 +45,14 @@ def main(video: str, outdir: str) -> int:
             "fps=1/2,scale=1280:-1",
             "-q:v",
             "4",
-            os.path.join(tmp, "s_%05d.jpg"),
+            str(tmp / "s_%05d.jpg"),
         ],
         stdin=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         check=False,
     )
-    frames = sorted(glob.glob(os.path.join(tmp, "s_*.jpg")))
+    frames = sorted(tmp.glob("s_*.jpg"))
 
     last: NDArray[np.float32] | None = None
     n = 0
@@ -61,14 +61,16 @@ def main(video: str, outdir: str) -> int:
         s = sig(f)
         if last is None or float(np.mean(np.abs(s - last))) > THRESH:
             n += 1
-            shutil.copy(f, os.path.join(outdir, f"slide_{n:03d}.jpg"))
+            shutil.copy(f, out / f"slide_{n:03d}.jpg")
             times.append((n, i * STEP))
             last = s
 
     # таймкоды: номер слайда -> момент в видео (для slides.tsv и навигации по записи)
-    with open(os.path.join(outdir, "_times.tsv"), "w", encoding="utf-8") as fh:
-        for num, sec in times:
-            fh.write(f"slide_{num:03d}.jpg\t{sec}\t{sec // 3600:02d}:{sec % 3600 // 60:02d}:{sec % 60:02d}\n")
+    with (out / "_times.tsv").open("w", encoding="utf-8") as fh:
+        fh.writelines(
+            f"slide_{num:03d}.jpg\t{sec}\t{sec // 3600:02d}:{sec % 3600 // 60:02d}:{sec % 60:02d}\n"
+            for num, sec in times
+        )
 
     shutil.rmtree(tmp, ignore_errors=True)
     print(n)

@@ -57,7 +57,7 @@ class ChromeProfileLauncher:
         path = self._config or config_path()
         try:
             raw: object = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        except OSError, UnicodeDecodeError, json.JSONDecodeError:
             raise ProfileLaunchError(retry.YOUTUBE_REASONS["AMBIGUOUS_PROFILE"]) from None
         bind = cast(dict[str, object], raw).get("bind") if isinstance(raw, dict) else None
         sel = cast(dict[str, object], bind).get(MODULE) if isinstance(bind, dict) else None

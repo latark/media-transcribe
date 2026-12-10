@@ -44,7 +44,7 @@ def _text(f: IO[bytes]) -> str:
     return f.read().decode("utf-8", errors="replace")
 
 
-def stop(proc: "subprocess.Popen[bytes]") -> None:
+def stop(proc: subprocess.Popen[bytes]) -> None:
     """`SIGTERM` группе процесса, через `GRACE` секунд — `SIGKILL` тем, кто в группе остался (и детям, если
     главный процесс уже вышел)."""
     for sig in (signal.SIGTERM, signal.SIGKILL):

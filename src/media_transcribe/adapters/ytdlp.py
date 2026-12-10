@@ -75,7 +75,7 @@ def youtube_meta(url: str) -> dict[str, Any]:
             check=False,
         )
         meta = json.loads(r.stdout) if r.returncode == 0 and r.stdout.strip() else {}
-    except (subprocess.TimeoutExpired, json.JSONDecodeError, OSError):
+    except subprocess.TimeoutExpired, json.JSONDecodeError, OSError:
         return {}
     return meta if isinstance(meta, dict) else {}  # pyright: ignore[reportUnknownVariableType]  # JSON от yt-dlp
 

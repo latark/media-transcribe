@@ -162,7 +162,7 @@ def _launch(cmd: str, paths: Paths) -> int:
     return 0
 
 
-def _remote(client: Client, cmd: str, args: argparse.Namespace) -> int:  # noqa: PLR0911, PLR0912 — по выходу на команду
+def _remote(client: Client, cmd: str, args: argparse.Namespace) -> int:  # noqa: C901, PLR0911, PLR0912 — по выходу на команду
     if cmd == "add":
         target: str = args.target
         if not jobkey.is_url(target):
@@ -407,7 +407,7 @@ def real_ports(paths: Paths) -> Ports:
 
 
 def _say(line: str) -> None:
-    print(f"[{datetime.now():%Y-%m-%d %H:%M:%S}] {line}", flush=True)
+    print(f"[{datetime.now().astimezone():%Y-%m-%d %H:%M:%S}] {line}", flush=True)
 
 
 def journal_listener() -> Callable[[str, JSON], None]:
@@ -440,15 +440,12 @@ def run_serve(paths: Paths, ports: Ports) -> int:
         for sig in (signal.SIGTERM, signal.SIGINT):
             loop.add_signal_handler(sig, stop.set)
         paths.ensure_home()
-        store = SQLiteStore(paths.db)
-        try:
+        with SQLiteStore(paths.db) as store:
             service = Service(store, ports, paths)
             service.subscribe(journal_listener())
             _say(f"служба {__version__} запущена: {paths.socket}")
             await serve(service, paths, stop)
             _say("служба остановлена")
-        finally:
-            store.close()
 
     try:
         asyncio.run(go())
