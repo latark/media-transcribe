@@ -38,12 +38,14 @@ struct MainView: View {
       return true
     }
     .onAppear {
+      model.reconnectNow()
       fillFromClipboard()
       Task { await model.refreshKrispSpaceIfStale() }
     }
     .onReceive(
       NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)
     ) { _ in
+      model.reconnectNow()
       fillFromClipboard()
       Task { await model.refreshKrispSpaceIfStale() }
     }
@@ -136,7 +138,6 @@ struct MainView: View {
           .help("Расшифровать ещё раз: прежняя расшифровка останется в папке")
         Button("Скрыть", systemImage: "xmark") { model.dismissAlreadyDone() }
           .labelStyle(.iconOnly)
-          .help("Скрыть")
       }
       .font(.caption)
       .buttonStyle(.borderless)
@@ -216,15 +217,17 @@ struct MainView: View {
         }
       }
       .frame(height: Self.statusHeight, alignment: .top)
-      HStack {
+      HStack(spacing: 8) {
         Button("Настройки…") {
           openWindow(id: SettingsWindow.id)
           NSApp.activate()
         }
+        .keyboardShortcut(",")
         Button("Все расшифровки") { model.openResultsFolder() }
           .help("Открыть в Finder папку, где лежат все расшифровки")
         Spacer()
         Button("Выйти") { NSApp.terminate(nil) }
+          .keyboardShortcut("q")
           .help("Закрыть приложение до следующего входа в систему")
       }
       .buttonStyle(.borderless)
@@ -271,7 +274,6 @@ struct ServiceDownView: View {
         }
         .labelStyle(.iconOnly)
         .buttonStyle(.borderless)
-        .help("Скопировать команду")
       }
     }
   }
@@ -307,7 +309,7 @@ struct StatusLines: View {
         .lineLimit(1)
       Spacer(minLength: 4)
       if youtubeChecking || queue.youtube.busy != nil {
-        ProgressView().controlSize(.mini)
+        ProgressView().controlSize(.mini).accessibilityLabel("Проверка входа в YouTube")
       } else {
         Button(youtubeCheckButton, action: onYouTubeCheck)
           .buttonStyle(.link)
@@ -329,7 +331,7 @@ struct StatusLines: View {
           Text(krispStatusLine(queue.krisp, now: context.date))
           Spacer(minLength: 4)
           if probing {
-            ProgressView().controlSize(.mini)
+            ProgressView().controlSize(.mini).accessibilityLabel("Проверка связи с Krisp")
           } else {
             Button("Проверить сейчас", action: onProbe)
               .buttonStyle(.link)

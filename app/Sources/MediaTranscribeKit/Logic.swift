@@ -90,7 +90,7 @@ public nonisolated struct EnergyPolicy: Sendable, Equatable {
 // MARK: - Иконка
 
 /// Пометка состояния на шаблонном значке строки меню (рисует приложение).
-public nonisolated enum IconBadge: Sendable, Equatable {
+public nonisolated enum IconBadge: Sendable, Hashable, CaseIterable {
   case none, ring, pause, alert
 }
 
@@ -159,12 +159,19 @@ nonisolated func krispSize(_ bytes: Int64) -> String {
   return (Double(bytes) / 1e9).formatted(style) + " ГБ"
 }
 
-/// Пора ли снова спрашивать место у службы: она отдаёт кэш (в Krisp не ходит), поэтому можно раз в минуту.
+/// Пора ли снова спрашивать место у службы: она отдаёт кэш и сама обновляет его раз в 2 часа,
+/// поэтому приложению хватает раза в 5 минут. После сбоя — при следующем открытии, но не чаще раза в минуту
+/// (окно и «приложение стало активным» приходят одновременно).
 public nonisolated func krispSpaceRefreshDue(
-  last: Date?, failed: Bool, now: Date, interval: TimeInterval = 60
+  last: Date?, failed: Bool, now: Date, interval: TimeInterval = 300
 ) -> Bool {
   guard let last else { return true }
   return now.timeIntervalSince(last) >= (failed ? min(interval, 60) : interval)
+}
+
+/// Сбой, после которого место не спрашиваем снова: служба не умеет `krisp_space` или у неё нет моста.
+public nonisolated func krispSpaceFailureIsFinal(code: String) -> Bool {
+  code == "UNSUPPORTED" || code == "NO_BRIDGE"
 }
 
 /// «Проверить сейчас» для Krisp: проба занимает мост, поэтому не чаще раза в 5 минут.
@@ -226,6 +233,8 @@ public nonisolated struct NotificationContent: Sendable, Equatable {
   public var title: String
   public var body: String
   public var level: NotificationLevel
+  /// Папка, которую открывает нажатие на уведомление.
+  public var openPath: String?
 }
 
 /// Разрешение на уведомления в системе (зеркало `UNAuthorizationStatus`, чтобы решение не зависело от системы).
@@ -257,5 +266,15 @@ public nonisolated func doneSummary(_ jobs: [Job]) -> NotificationContent? {
     body = jobs.count > 3 ? names + " и ещё \(jobs.count - 3)" : names
   }
   return NotificationContent(
-    identifier: "done.batch", title: title, body: body, level: .passive)
+    identifier: "done.batch", title: title, body: body, level: .passive,
+    openPath: doneOpenPath(jobs))
+}
+
+/// Что открыть по нажатию на «готово»: папка задания; у пачки — общая папка заданий, если она одна.
+nonisolated func doneOpenPath(_ jobs: [Job]) -> String? {
+  let dirs = jobs.compactMap(\.outDir).filter { !$0.isEmpty }
+  guard dirs.count == jobs.count, let first = dirs.first else { return nil }
+  if dirs.count == 1 { return first }
+  let parents = Set(dirs.map { ($0 as NSString).deletingLastPathComponent })
+  return parents.count == 1 ? parents.first : nil
 }

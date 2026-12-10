@@ -25,14 +25,19 @@ struct AddLogicTests {
   }
 
   @Test func argsCarryOnlyNonDefaults() {
-    let plain = addArgs(target: "x", options: AddOptions())
+    let plain = addArgs(target: "x", options: AddOptions(), caps: ["check"])
     #expect(
       plain
         == .object(["target": .string("x"), "frames": .string("slides"), "check": .bool(true)]))
+    // Старая служба `check` не знает: без него.
+    #expect(
+      addArgs(target: "x", options: AddOptions())
+        == .object(["target": .string("x"), "frames": .string("slides")]))
     let full = addArgs(
       target: "x",
       options: AddOptions(
-        frames: .interval, every: 20, lang: .russian, keepMedia: true, now: true, again: true))
+        frames: .interval, every: 20, lang: .russian, keepMedia: true, now: true, again: true),
+      caps: ["check"])
     #expect(
       full
         == .object([
@@ -42,7 +47,7 @@ struct AddLogicTests {
         ]))
     // `every` только у режима interval.
     #expect(
-      addArgs(target: "x", options: AddOptions(frames: .slides, every: 20))
+      addArgs(target: "x", options: AddOptions(frames: .slides, every: 20), caps: ["check"])
         == plain)
   }
 

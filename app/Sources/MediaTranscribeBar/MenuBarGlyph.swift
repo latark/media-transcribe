@@ -5,7 +5,13 @@ import MediaTranscribeKit
 /// шаблонное изображение 18 pt — система красит его под тему меню. Состояние — пометка
 /// в правом нижнем углу с прозрачной «подушкой» вокруг, а не замена чужим символом.
 enum MenuBarGlyph {
-  static func image(for badge: IconBadge) -> NSImage {
+  /// Пять картинок на весь процесс: SwiftUI спрашивает значок при каждой перерисовке, рисовать заново незачем.
+  private static let cache: [IconBadge: NSImage] = Dictionary(
+    uniqueKeysWithValues: IconBadge.allCases.map { ($0, draw($0)) })
+
+  static func image(for badge: IconBadge) -> NSImage { cache[badge] ?? draw(badge) }
+
+  private static func draw(_ badge: IconBadge) -> NSImage {
     let image = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { _ in
       guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
       ctx.setFillColor(CGColor(gray: 0, alpha: 1))

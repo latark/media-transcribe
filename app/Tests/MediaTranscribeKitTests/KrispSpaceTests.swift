@@ -68,8 +68,8 @@ struct KrispSpaceTests {
   @Test func refreshThrottle() {
     let t0 = Date(timeIntervalSince1970: 1000)
     #expect(krispSpaceRefreshDue(last: nil, failed: false, now: t0))
-    #expect(!krispSpaceRefreshDue(last: t0, failed: false, now: t0.addingTimeInterval(59)))
-    #expect(krispSpaceRefreshDue(last: t0, failed: false, now: t0.addingTimeInterval(60)))
+    #expect(!krispSpaceRefreshDue(last: t0, failed: false, now: t0.addingTimeInterval(299)))
+    #expect(krispSpaceRefreshDue(last: t0, failed: false, now: t0.addingTimeInterval(300)))
     #expect(!krispSpaceRefreshDue(last: t0, failed: true, now: t0.addingTimeInterval(59)))
     #expect(krispSpaceRefreshDue(last: t0, failed: true, now: t0.addingTimeInterval(60)))
   }

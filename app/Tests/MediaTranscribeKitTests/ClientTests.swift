@@ -18,7 +18,7 @@ func waitUntil(
 @MainActor func makeClient(_ server: FakeServer) -> ServiceClient {
   ServiceClient(
     socketPath: server.path, backoff: Backoff(initial: 0.05, maximum: 0.2),
-    requestTimeout: .seconds(2))
+    requestTimeout: .seconds(2), versionRetry: .milliseconds(150))
 }
 
 @Suite("Клиент против поддельного сервера", .serialized)

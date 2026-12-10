@@ -59,7 +59,8 @@ struct YouTubeLoginModelTests {
     let model = AppModel(client: makeClient(server))
     model.start()
     defer { model.stop() }
-    #expect(await waitUntil { model.connection == .connected })
+    // Ждём и снимок очереди из bootstrap: иначе он придёт после ответа и перезапишет строку.
+    #expect(await waitUntil { model.connection == .connected && model.jobs.count == 1 })
     await model.checkYouTubeLogin()
     // Снимок очереди от поддельного сервера может прийти позже ответа и перезаписать строку: ждём итог.
     let want = "YouTube: Откройте Chrome в профиле youtube"

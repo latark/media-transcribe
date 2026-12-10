@@ -110,6 +110,9 @@ struct SettingsView: View {
           .font(.caption)
           .foregroundStyle(.secondary)
       }
+      Text(serviceVersionText(model.serviceVersion))
+        .font(.caption)
+        .foregroundStyle(.secondary)
       VStack(alignment: .leading, spacing: 4) {
         HStack {
           TextField("Дополнительные сайты", text: $hostsField)
@@ -132,7 +135,7 @@ struct SettingsView: View {
         }
         Text(
           limitError
-            ?? "По умолчанию \(limitGBText(model.serviceSettings?.krispLimitDefaultBytes ?? 10_000_000_000)) ГБ (тариф Core). Пустое поле вернёт это значение."
+            ?? "По умолчанию \(limitGBText(model.serviceSettings?.krispLimitDefaultBytes ?? 10_000_000_000)) ГБ. Пустое поле вернёт это значение."
         )
         .font(.caption)
         .foregroundStyle(limitError == nil ? Color.secondary : Color.red)

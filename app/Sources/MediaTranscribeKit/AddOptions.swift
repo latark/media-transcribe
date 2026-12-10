@@ -60,13 +60,21 @@ public nonisolated struct AddOptions: Sendable, Equatable {
   }
 }
 
-/// Аргументы операции `add`: только то, что отличается от умолчаний службы, и всегда `check` — сверка с реестром
-/// «уже расшифровывали» (docs/reference/protocol.md, `add`).
-public nonisolated func addArgs(target: String, options: AddOptions) -> JSONValue {
+/// Возможности службы из `hello` (`caps`); у старой службы список пуст.
+public nonisolated enum ServiceCap {
+  /// `add` сверяется с реестром «уже расшифровывали».
+  public static let check = "check"
+}
+
+/// Аргументы операции `add`: только то, что отличается от умолчаний службы, и `check` — сверка с реестром
+/// «уже расшифровывали» (docs/reference/protocol.md, `add`) — если служба его умеет (`caps`).
+public nonisolated func addArgs(
+  target: String, options: AddOptions, caps: Set<String> = []
+) -> JSONValue {
   var args: [String: JSONValue] = [
     "target": .string(target), "frames": .string(options.frames.rawValue),
-    "check": .bool(true),
   ]
+  if caps.contains(ServiceCap.check) { args["check"] = .bool(true) }
   if options.frames == .interval, let every = options.every { args["every"] = .int(every) }
   if let lang = options.lang.wire { args["lang"] = .string(lang) }
   if options.keepMedia { args["keep_media"] = .bool(true) }

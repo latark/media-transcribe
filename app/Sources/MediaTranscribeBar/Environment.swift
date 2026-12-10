@@ -44,7 +44,7 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
   func requestAuthorization() async -> Bool {
     guard Self.isAvailable else { return false }
     let granted = try? await UNUserNotificationCenter.current().requestAuthorization(
-      options: [.alert, .sound])
+      options: [.alert])
     return granted ?? false
   }
 
@@ -59,9 +59,22 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
     let c = UNMutableNotificationContent()
     c.title = content.title
     c.body = content.body
+    if let path = content.openPath { c.userInfo = [Self.openPathKey: path] }
     c.interruptionLevel = content.level == .passive ? .passive : .active
     let request = UNNotificationRequest(identifier: content.identifier, content: c, trigger: nil)
     try? await center.add(request)
+  }
+
+  private nonisolated static let openPathKey = "openPath"
+
+  /// Нажатие на уведомление «готово» открывает папку результата.
+  nonisolated func userNotificationCenter(
+    _ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse
+  ) async {
+    guard response.actionIdentifier == UNNotificationDefaultActionIdentifier,
+      let path = response.notification.request.content.userInfo[Self.openPathKey] as? String
+    else { return }
+    await MainActor.run { _ = NSWorkspace.shared.open(URL(fileURLWithPath: path)) }
   }
 
   // Приложение-аксессуар всегда «на переднем плане»: без этого баннер не покажется.
@@ -107,11 +120,14 @@ final class EnergyMonitor {
 
 /// Всё, что живёт столько же, сколько приложение.
 final class AppEnvironment {
+  static let shared = AppEnvironment()
+
   let model: AppModel
   let notifications = NotificationService()
   private var energy: EnergyMonitor?
+  private var wakeObserver: (any NSObjectProtocol)?
 
-  init() {
+  private init() {
     let client = ServiceClient(socketPath: MTPaths.socket())
     model = AppModel(client: client)
     model.onAlert = { [notifications, weak model] alert in
@@ -129,6 +145,12 @@ final class AppEnvironment {
       case .folder: NSWorkspace.shared.activateFileViewerSelecting([url])
       case .results: NSWorkspace.shared.open(url)
       }
+    }
+    // После сна сокет мог оборваться, а следующая попытка — через десятки секунд: пробуем сразу.
+    wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+      forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+    ) { [model] _ in
+      MainActor.assumeIsolated { model.reconnectNow() }
     }
     energy = EnergyMonitor { [model] reason in model.setEnergy(desired: reason) }
     model.start()

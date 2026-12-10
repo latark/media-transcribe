@@ -21,15 +21,26 @@ public enum OpenTarget: String, Sendable {
 /// всё, что умеет приложение, есть в CLI (docs/architecture.md, «Связь: сокет»).
 @Observable
 public final class AppModel {
-  /// Сколько ждать ответа `krisp_space` и когда повторять после сбоя.
+  /// Сколько ждать ответа `krisp_space`.
   public var krispSpaceTimeout: Duration = .seconds(60)
-  public var krispSpaceRetryDelay: Duration = .seconds(60)
-  @ObservationIgnored private var spaceRetry: Task<Void, Never>?
   private static let log = Logger(
     subsystem: "com.latark.media-transcribe.bar", category: "krisp-space")
-  public private(set) var connection: ConnectionState = .connecting
-  public private(set) var queue: Queue?
-  public private(set) var jobs: [Job] = []
+  public private(set) var connection: ConnectionState = .connecting {
+    didSet { updateIconState() }
+  }
+  public private(set) var queue: Queue? {
+    didSet { updateIconState() }
+  }
+  public private(set) var jobs: [Job] = [] {
+    didSet { updateIconState() }
+  }
+  /// Состояние значка строки меню: хранится, а не считается на лету, чтобы значок перерисовывался
+  /// только при смене пометки, а не на каждое `job.updated`.
+  public private(set) var iconState: IconState = .needsHelp
+  /// Версия службы из `hello`; `nil` — ещё не подключались.
+  public private(set) var serviceVersion: String?
+  /// Возможности службы из `hello`; у старой службы пусто (приложение работает как раньше).
+  public private(set) var serviceCaps: Set<String> = []
   /// Последние тревоги без задания — строка в окне меню (хранится только в памяти).
   public private(set) var alertFeed = AlertFeed()
   public private(set) var krispSpace: KrispSpace?
@@ -64,6 +75,9 @@ public final class AppModel {
   @ObservationIgnored private let now: @Sendable () -> Date
   @ObservationIgnored private var spaceAskedAt: Date?
   @ObservationIgnored private var spaceInFlight = false
+  /// Служба не умеет `krisp_space` или у неё нет моста: не спрашиваем, пока она не переподключится.
+  @ObservationIgnored private var spaceUnavailable = false
+  @ObservationIgnored private var bootstrapTask: Task<Void, Never>?
   /// Когда пользователь в последний раз нажал «Проверить сейчас» (для ограничения частоты).
   public private(set) var krispProbeAskedAt: Date?
   public private(set) var krispProbing = false
@@ -82,12 +96,10 @@ public final class AppModel {
     self.now = now
   }
 
-  public var iconState: IconState {
-    iconState(connected: connection == .connected, queue: queue, jobs: jobs)
-  }
-
-  private func iconState(connected: Bool, queue: Queue?, jobs: [Job]) -> IconState {
-    MediaTranscribeKit.iconState(connected: connected, queue: queue, jobs: jobs)
+  private func updateIconState() {
+    let new = MediaTranscribeKit.iconState(
+      connected: connection == .connected, queue: queue, jobs: jobs)
+    if new != iconState { iconState = new }
   }
 
   /// Задания для списка: отменённые не показываем.
@@ -103,21 +115,34 @@ public final class AppModel {
 
   public func stop() {
     client.stop()
+    bootstrapTask?.cancel()
     pump?.cancel()
     pump = nil
   }
+
+  /// Окно открыли или Mac проснулся: не ждём очередной паузы, переподключаемся сразу.
+  public func reconnectNow() { client.reconnectNow() }
 
   // MARK: События
 
   private func handle(_ event: ClientEvent) {
     switch event {
-    case .connected:
+    case .connected(let version, let caps):
       connection = .connected
-      Task { await self.bootstrap() }
+      serviceVersion = version
+      serviceCaps = Set(caps)
+      spaceUnavailable = false
+      spaceAskedAt = nil  // подключение — повод спросить место заново, даже если недавно был сбой
+      lastError = nil
+      lastErrorDetail = nil
+      // Быстрый повторный `connected`: прежний bootstrap уже не нужен.
+      bootstrapTask?.cancel()
+      bootstrapTask = Task { await self.bootstrap() }
     case .disconnected:
       if connection != .disconnected {
         connection = .disconnected
       }
+      bootstrapTask?.cancel()
       energyApplied = nil
     case .versionMismatch(let message):
       connection = .versionMismatch(message)
@@ -144,11 +169,16 @@ public final class AppModel {
     do {
       try await client.request("subscribe")
       let status: StatusResult = try await client.request("status").decoded()
+      try Task.checkCancellation()
       apply(queue: status.queue)
       apply(snapshot: status.jobs)
-      await refreshKrispSpace()
+      lastError = nil
+      lastErrorDetail = nil
+      await refreshKrispSpaceIfStale()
+    } catch is CancellationError {
+      return
     } catch {
-      report(error)
+      if !Task.isCancelled { report(error) }
     }
   }
 
@@ -158,7 +188,7 @@ public final class AppModel {
     self.queue = queue
     alertFeed.resolve(activePauseReasons: queue.pauseReasons)
     syncEnergy()
-    if probeChanged && connection == .connected {
+    if probeChanged && connection == .connected && !spaceUnavailable {
       Task { await self.refreshKrispSpace() }
     }
   }
@@ -225,7 +255,7 @@ public final class AppModel {
     guard !trimmed.isEmpty else { return false }
     do {
       let result: AddResult = try await client.request(
-        "add", addArgs(target: trimmed, options: options)
+        "add", addArgs(target: trimmed, options: options, caps: serviceCaps)
       ).decoded()
       lastError = nil
       lastErrorDetail = nil
@@ -240,6 +270,11 @@ public final class AppModel {
       lastNotice = result.existing ? "Уже в списке: \(job.title)" : nil
       upsert(job)
       return true
+    } catch ClientError.timeout {
+      // Запись могла успеть встать в список: не говорим «не вышло», а просим посмотреть.
+      lastError = addTimeoutText
+      lastErrorDetail = String(describing: ClientError.timeout)
+      return false
     } catch {
       report(error)
       return false
@@ -296,6 +331,7 @@ public final class AppModel {
       queue?.krisp = status
       lastError = nil
       lastErrorDetail = nil
+      spaceUnavailable = false
       await refreshKrispSpace()
       return status.ok
     } catch {
@@ -346,7 +382,10 @@ public final class AppModel {
   /// Сохранить предел места в Krisp; `nil` — вернуть значение по умолчанию.
   public func saveKrispLimit(bytes: Int?) async -> String? {
     let error = await saveSetting("krisp_limit_bytes", bytes.map { JSONValue.int($0) } ?? .null)
-    if error == nil { await refreshKrispSpace() }
+    if error == nil {
+      spaceUnavailable = false
+      await refreshKrispSpace()
+    }
     return error
   }
 
@@ -463,9 +502,10 @@ public final class AppModel {
     opener?(resultsFolderPath(serviceOutDir: queue?.outDir, home: home), .results)
   }
 
-  /// Окно меню открыли: место спрашиваем не чаще раза в несколько минут (после сбоя — чаще).
+  /// Подключились или открыли окно меню: место (кэш службы) спрашиваем не чаще раза в 5 минут.
+  /// После сбоя не повторяем сами — только при следующем открытии; `UNSUPPORTED` и `NO_BRIDGE` — вовсе нет.
   public func refreshKrispSpaceIfStale() async {
-    guard connection == .connected else { return }
+    guard connection == .connected, !spaceUnavailable else { return }
     let due = krispSpaceRefreshDue(
       last: spaceAskedAt, failed: krispSpaceError != nil, now: now())
     if due { await refreshKrispSpace() }
@@ -481,7 +521,6 @@ public final class AppModel {
       // Мост ходит в Krisp и бывает медленным: ждём минуту, а не обычные 10 секунд.
       krispSpace = try await client.request("krisp_space", timeout: krispSpaceTimeout).decoded()
       krispSpaceError = nil
-      spaceRetry?.cancel()
       Self.log.info(
         "krisp_space: ответ за \(self.now().timeIntervalSince(started), format: .fixed(precision: 1)) с"
       )
@@ -491,23 +530,8 @@ public final class AppModel {
         "krisp_space не получилось: \(errorDetail(code: failure.code, message: failure.message), privacy: .public) [\(String(describing: error), privacy: .public)]"
       )
       krispSpaceError = failure
-      scheduleSpaceRetry()
+      if krispSpaceFailureIsFinal(code: failure.code) { spaceUnavailable = true }
     }
-  }
-
-  /// После сбоя спрашиваем снова через минуту, даже если меню никто не открывает.
-  private func scheduleSpaceRetry() {
-    spaceRetry?.cancel()
-    spaceRetry = Task { [krispSpaceRetryDelay] in
-      try? await Task.sleep(for: krispSpaceRetryDelay)
-      if Task.isCancelled { return }
-      await self.retrySpace()
-    }
-  }
-
-  private func retrySpace() async {
-    guard connection == .connected, krispSpaceError != nil else { return }
-    await refreshKrispSpace()
   }
 
   // MARK: Энергия
