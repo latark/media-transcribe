@@ -7,18 +7,21 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   python:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7.0.1
-      - uses: astral-sh/setup-uv@v10.3.3
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
       # Зеркало Ubuntu у GitHub порой отдаёт ~100 КБ/с: ffmpeg со «рекомендованными» качался >12 мин и съедал предел задания.
       # Ставим без рекомендованных, .deb храним в кэше между прогонами, зависшую загрузку обрываем и повторяем.
-      - uses: actions/cache@v6.1.0
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/apt-archives
           key: apt-${{ runner.os }}-ubuntu-24.04-ffmpeg-tesseract-v1
@@ -34,11 +37,12 @@ jobs:
           done
           ffmpeg -version | head -1 && tesseract --version | head -1
           sudo chown -R "$USER" ~/apt-archives
+      # Python — из .python-version (uv сам ставит нужную версию)
       - run: uv sync --frozen
       - run: make py
   swift:
     runs-on: macos-26
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: make swift
