@@ -1,0 +1,17 @@
+{
+  "name": "speakers",
+  "request": {
+    "op": "speakers",
+    "args": {
+      "job": 1
+    }
+  },
+  "response": {
+    "ok": true,
+    "result": {
+      "speakers": {
+        "1": "Спикер 1"
+      }
+    }
+  }
+}

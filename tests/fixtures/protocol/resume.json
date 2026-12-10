@@ -1,0 +1,13 @@
+{
+  "name": "resume",
+  "request": {
+    "op": "resume",
+    "args": {
+      "reason": "user"
+    }
+  },
+  "response": {
+    "ok": true,
+    "result": {}
+  }
+}

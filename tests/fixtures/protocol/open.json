@@ -1,0 +1,16 @@
+{
+  "name": "open",
+  "request": {
+    "op": "open",
+    "args": {
+      "job": 1,
+      "what": "transcript"
+    }
+  },
+  "response": {
+    "ok": true,
+    "result": {
+      "path": "/Users/u/Documents/media-transcribe/lecture/transcript.md"
+    }
+  }
+}

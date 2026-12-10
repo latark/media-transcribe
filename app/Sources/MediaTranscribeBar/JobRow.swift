@@ -36,7 +36,7 @@ struct JobRow: View {
           .accessibilityValue(
             min(max(progress, 0), 1).formatted(.percent.precision(.fractionLength(0))))
       }
-      if job.waitsDecision {
+      if job.waitsDecision && model.supports(ServiceCap.decide) {
         HStack {
           Spacer()
           Button(decideContinueTitle) { Task { await model.decide(job: job, proceed: true) } }
@@ -80,7 +80,9 @@ struct JobRow: View {
     .contextMenu {
       if job.canOpen {
         Button("Имена спикеров…", action: showSpeakers)
-        Button("Расшифровать заново…", action: askAgain)
+        if model.supports(ServiceCap.again) {
+          Button("Расшифровать заново…", action: askAgain)
+        }
       }
       if job.canForget {
         if job.canOpen { Divider() }
@@ -91,7 +93,8 @@ struct JobRow: View {
     .accessibilityElement(children: .contain)
     .modifier(
       RowAccessibilityActions(
-        job: job, showSpeakers: showSpeakers, askAgain: askAgain, forget: forget))
+        job: job, canAgain: model.supports(ServiceCap.again), showSpeakers: showSpeakers,
+        askAgain: askAgain, forget: forget))
   }
 
   private func showSpeakers() {
@@ -148,6 +151,7 @@ struct JobRow: View {
 /// Действия из контекстного меню строки — и в списке действий VoiceOver.
 private struct RowAccessibilityActions: ViewModifier {
   let job: Job
+  let canAgain: Bool
   let showSpeakers: () -> Void
   let askAgain: () -> Void
   let forget: () -> Void
@@ -156,7 +160,7 @@ private struct RowAccessibilityActions: ViewModifier {
     content.accessibilityActions {
       if job.canOpen {
         Button("Имена спикеров", action: showSpeakers)
-        Button("Расшифровать заново", action: askAgain)
+        if canAgain { Button("Расшифровать заново", action: askAgain) }
       }
       if job.canForget { Button(forgetTitle, action: forget) }
     }

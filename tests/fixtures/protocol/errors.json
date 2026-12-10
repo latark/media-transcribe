@@ -1,0 +1,80 @@
+{
+  "errors": [
+    {
+      "name": "VERSION: клиент новее службы",
+      "request": {
+        "op": "hello",
+        "args": {
+          "v": 2
+        }
+      },
+      "response": {
+        "ok": false,
+        "error": {
+          "code": "VERSION",
+          "message": "клиент новее службы: обновите службу"
+        }
+      }
+    },
+    {
+      "name": "UNSUPPORTED: операции нет",
+      "request": {
+        "op": "nope",
+        "args": {}
+      },
+      "response": {
+        "ok": false,
+        "error": {
+          "code": "UNSUPPORTED",
+          "message": "операция nope не поддерживается этой версией службы"
+        }
+      }
+    },
+    {
+      "name": "BAD_REQUEST: нет target",
+      "request": {
+        "op": "add",
+        "args": {}
+      },
+      "response": {
+        "ok": false,
+        "error": {
+          "code": "BAD_REQUEST",
+          "message": "нужен target"
+        }
+      }
+    },
+    {
+      "name": "NOT_FOUND: нет задания",
+      "request": {
+        "op": "cancel",
+        "args": {
+          "job": 999
+        }
+      },
+      "response": {
+        "ok": false,
+        "error": {
+          "code": "NOT_FOUND",
+          "message": "нет задания 999"
+        }
+      }
+    },
+    {
+      "name": "NOT_ALLOWED: площадка не в белом списке",
+      "request": {
+        "op": "add",
+        "args": {
+          "target": "https://blocked.example.net/x"
+        }
+      },
+      "response": {
+        "ok": false,
+        "error": {
+          "code": "NOT_ALLOWED",
+          "message": "площадка не в белом списке"
+        }
+      }
+    }
+  ]
+}

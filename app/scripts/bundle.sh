@@ -1,5 +1,7 @@
 #!/bin/bash
-# Собирает MediaTranscribeBar.app из `swift build -c release` и подписывает ad-hoc.
+# Собирает MediaTranscribeBar.app из `swift build -c release` и подписывает: сертификатом «media-transcribe dev»
+# из связки (его создаёт tools/make-signing-identity.sh), а если его нет — ad-hoc. Постоянная подпись нужна, чтобы
+# разрешения и автозапуск не сбрасывались при каждой пересборке. CFBundleVersion — число коммитов в ветке.
 # Кладёт значок (scripts/make-icon.swift → AppIcon.icns) и агент автозапуска
 # Contents/Library/LaunchAgents/<id>.plist (регистрирует само приложение через SMAppService).
 # Результат: app/build/MediaTranscribeBar.app. Без песочницы; LSUIElement — приложения нет в Dock.
@@ -10,6 +12,9 @@ APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 NAME="MediaTranscribeBar"
 BUNDLE_ID="com.latark.media-transcribe.bar"
 VERSION="${MT_BAR_VERSION:-0.1.0}"
+# Монотонный номер сборки: macOS сравнивает его при обновлении. Вне git (архив исходников) — 1.
+BUILD="${MT_BAR_BUILD:-$(git -C "$APP_DIR" rev-list --count HEAD 2>/dev/null || echo 1)}"
+SIGN_IDENTITY="${MT_BAR_SIGN_IDENTITY:-media-transcribe dev}"
 OUT="$APP_DIR/build/$NAME.app"
 
 cd "$APP_DIR"
@@ -61,7 +66,7 @@ cat > "$OUT/Contents/Info.plist" <<PLIST
     <key>CFBundleExecutable</key><string>$NAME</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>$VERSION</string>
-    <key>CFBundleVersion</key><string>$VERSION</string>
+    <key>CFBundleVersion</key><string>$BUILD</string>
     <key>CFBundleIconFile</key><string>AppIcon</string>
     <key>LSMinimumSystemVersion</key><string>15.0</string>
     <key>LSUIElement</key><true/>
@@ -70,7 +75,15 @@ cat > "$OUT/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
-# Ad-hoc подпись: без песочницы и без записей прав (entitlements).
-codesign --force --sign - --identifier "$BUNDLE_ID" "$OUT"
+# Подпись без песочницы и без записей прав (entitlements). Есть сертификат подписи кода с этим именем —
+# подписываем им, иначе ad-hoc (`-`): работает, но хеш подписи каждый раз новый.
+if security find-identity -p codesigning 2>/dev/null | grep -q "\"$SIGN_IDENTITY\""; then
+  SIGN_WITH="$SIGN_IDENTITY"
+  echo "Подпись: сертификат «$SIGN_IDENTITY»"
+else
+  SIGN_WITH="-"
+  echo "Подпись: ad-hoc (сертификата «$SIGN_IDENTITY» нет; создать: tools/make-signing-identity.sh)"
+fi
+codesign --force --sign "$SIGN_WITH" --identifier "$BUNDLE_ID" "$OUT"
 codesign --verify --strict "$OUT"
-echo "Собрано: $OUT"
+echo "Собрано: $OUT (версия $VERSION, сборка $BUILD)"

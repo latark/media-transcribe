@@ -1,0 +1,17 @@
+{
+  "name": "krisp_probe",
+  "request": {
+    "op": "krisp_probe",
+    "args": {
+      "meeting": "0123456789abcdef0123456789abcdef"
+    }
+  },
+  "response": {
+    "ok": true,
+    "result": {
+      "ok": true,
+      "last_probe": "2026-12-10T10:00:00+00:00",
+      "meeting": "0123456789abcdef0123456789abcdef"
+    }
+  }
+}

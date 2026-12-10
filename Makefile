@@ -9,6 +9,7 @@ py:
 swift:
 	@if [ -f app/Package.swift ]; then cd app && swift format lint --strict -r Sources Tests && swift build && swift test; fi
 # Сборка .app в app/build и проверка подписи (в CI пока не входит: собирает release, около минуты).
+# CFBundleVersion — `git rev-list --count HEAD`; подпись — сертификат «media-transcribe dev» или ad-hoc (app/README.md, «Подпись»).
 swift-bundle:
 	app/scripts/bundle.sh
 	codesign --verify --deep --strict --verbose=2 app/build/MediaTranscribeBar.app

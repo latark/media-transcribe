@@ -1,0 +1,14 @@
+{
+  "name": "cancel",
+  "request": {
+    "op": "cancel",
+    "args": {
+      "job": 1,
+      "delete_files": false
+    }
+  },
+  "response": {
+    "ok": true,
+    "result": {}
+  }
+}

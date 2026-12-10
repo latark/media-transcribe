@@ -1,0 +1,17 @@
+{
+  "name": "settings_get",
+  "request": {
+    "op": "settings_get",
+    "args": {}
+  },
+  "response": {
+    "ok": true,
+    "result": {
+      "extra_hosts": [
+        "example.org"
+      ],
+      "krisp_limit_bytes": 10000000000,
+      "krisp_limit_default_bytes": 10000000000
+    }
+  }
+}

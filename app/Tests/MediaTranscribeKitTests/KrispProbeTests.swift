@@ -61,7 +61,8 @@ struct KrispProbeModelTests {
     let model = AppModel(client: makeClient(server), now: { clock.now })
     model.start()
     defer { model.stop() }
-    #expect(await waitUntil { model.connection == .connected })
+    // Ждём конца начального снимка: иначе `status` придёт после пробы и вернёт прежнее `krisp.last_probe`.
+    #expect(await waitUntil { model.connection == .connected && model.jobs.count == 1 })
     #expect(await model.probeKrispNow())
     #expect(model.queue?.krisp.lastProbe == "2026-12-09T10:00:00Z")
     #expect(probeCount(server) == 1)

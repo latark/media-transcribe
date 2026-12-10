@@ -1,0 +1,25 @@
+{
+  "name": "add с check: запись уже расшифрована",
+  "request": {
+    "op": "add",
+    "args": {
+      "target": "https://www.youtube.com/watch?v=AbCdEfGhI_-",
+      "frames": "none",
+      "check": true
+    }
+  },
+  "response": {
+    "ok": true,
+    "result": {
+      "already": {
+        "key": "youtube:AbCdEfGhI_-",
+        "title": "Синтетическая лекция",
+        "done_at": "2026-12-10T10:05:00+00:00",
+        "out_dir": "/Users/u/Documents/media-transcribe/lecture",
+        "source_url": "https://www.youtube.com/watch?v=AbCdEfGhI_-",
+        "duration": 3.0,
+        "match": "key"
+      }
+    }
+  }
+}

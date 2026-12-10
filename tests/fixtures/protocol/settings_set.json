@@ -1,0 +1,16 @@
+{
+  "name": "settings_set",
+  "request": {
+    "op": "settings_set",
+    "args": {
+      "key": "extra_hosts",
+      "value": [
+        "example.org"
+      ]
+    }
+  },
+  "response": {
+    "ok": true,
+    "result": {}
+  }
+}

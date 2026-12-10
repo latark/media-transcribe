@@ -1,0 +1,26 @@
+{
+  "name": "hello",
+  "request": {
+    "op": "hello",
+    "args": {
+      "v": 1,
+      "client": "bar"
+    }
+  },
+  "response": {
+    "ok": true,
+    "result": {
+      "v": 1,
+      "min_v": 1,
+      "caps": [
+        "check",
+        "decide",
+        "again",
+        "keep_media",
+        "lang",
+        "space_cached"
+      ],
+      "server": "0.1.0"
+    }
+  }
+}

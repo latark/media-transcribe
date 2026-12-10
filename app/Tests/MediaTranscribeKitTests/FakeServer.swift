@@ -133,6 +133,18 @@ nonisolated final class FakeServer: @unchecked Sendable {
     #"{"id":\#(id),"ok":false,"error":{"code":"\#(code)","message":"\#(message)"}}"#
   }
 
+  /// Все возможности службы из `docs/reference/protocol.md` (`hello.caps`).
+  static let allCaps = #"["check","decide","again","keep_media","lang","space_cached"]"#
+
+  /// Как `defaultHandler`, но `hello` называет `caps` (JSON-массив) и `min_v`.
+  static func handler(caps: String, minV: Int = 1) -> @Sendable (Request) -> [String] {
+    { r in
+      r.op == "hello"
+        ? [ok(r.id, #"{"v":1,"min_v":\#(minV),"server":"0.2.0-test","caps":\#(caps)}"#)]
+        : defaultHandler(r)
+    }
+  }
+
   @Sendable static func defaultHandler(_ r: Request) -> [String] {
     switch r.op {
     case "hello": [ok(r.id, #"{"v":1,"server":"0.1.0-test"}"#)]
