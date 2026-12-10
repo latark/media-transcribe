@@ -1,0 +1,11 @@
+{
+  "name": "subscribe",
+  "request": {
+    "op": "subscribe",
+    "args": {}
+  },
+  "response": {
+    "ok": true,
+    "result": {}
+  }
+}

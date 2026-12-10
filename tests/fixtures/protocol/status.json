@@ -1,0 +1,51 @@
+{
+  "name": "status",
+  "request": {
+    "op": "status",
+    "args": {}
+  },
+  "response": {
+    "ok": true,
+    "result": {
+      "queue": {
+        "paused": false,
+        "pause_reasons": [],
+        "running": 0,
+        "queued": 1,
+        "krisp": {
+          "ok": true,
+          "last_probe": null
+        },
+        "youtube": {
+          "logged_in": null
+        },
+        "out_dir": "/Users/u/Documents/media-transcribe"
+      },
+      "jobs": [
+        {
+          "id": 1,
+          "key": "youtube:AbCdEfGhI_-",
+          "title": "Синтетическая лекция",
+          "url": "https://www.youtube.com/watch?v=AbCdEfGhI_-",
+          "source": "https://www.youtube.com/watch?v=AbCdEfGhI_-",
+          "state": "queued",
+          "step_progress": null,
+          "step_label": "в очереди",
+          "frames": "none",
+          "attempt": 0,
+          "error": null,
+          "created": "2026-12-10T10:00:00+00:00",
+          "updated": "2026-12-10T10:00:01+00:00",
+          "out_dir": null,
+          "step": "probing",
+          "now": false,
+          "lang": null,
+          "keep_media": false,
+          "duration": null,
+          "pause_reason": null,
+          "duplicate": null
+        }
+      ]
+    }
+  }
+}

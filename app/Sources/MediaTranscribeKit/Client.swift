@@ -18,6 +18,14 @@ public nonisolated struct Backoff: Sendable, Equatable {
   }
 }
 
+/// Версия протокола, которую говорит приложение (`hello.v`). Служба принимает клиентов от своей `min_v` до своей `v`.
+public nonisolated let appProtocolVersion = 1
+
+/// Текст экрана «Версии не совпадают», когда приложение старее самой старой версии, которую принимает служба.
+public nonisolated func appTooOldMessage(minVersion: Int) -> String {
+  "Приложение говорит на протоколе v\(appProtocolVersion), а служба принимает от v\(minVersion): обновите приложение"
+}
+
 public nonisolated enum ClientError: Error, Equatable {
   case notConnected
   case disconnected
@@ -151,6 +159,7 @@ public final class ServiceClient {
   private let backoff: Backoff
   private let requestTimeout: Duration
   private let versionRetry: Duration
+  private let versionRetryLimit: Int
   private static let log = Logger(
     subsystem: "com.latark.media-transcribe.bar", category: "client")
 
@@ -161,19 +170,23 @@ public final class ServiceClient {
   private var attempt = 0
   /// Последнее соединение закрыто из-за несовпадения версий.
   private var versionMismatched = false
+  /// Сколько раз подряд соединение закрылось из-за версий; после предела ждём `reconnectNow()`.
+  private var versionStrikes = 0
   private var sleepTask: Task<Void, Never>?
   private var pending: [Int: CheckedContinuation<Response, any Error>] = [:]
   private var timeouts: [Int: Task<Void, Never>] = [:]
 
   public init(
     socketPath: String, clientName: String = "bar", backoff: Backoff = Backoff(),
-    requestTimeout: Duration = .seconds(10), versionRetry: Duration = .seconds(30)
+    requestTimeout: Duration = .seconds(10), versionRetry: Duration = .seconds(30),
+    versionRetryLimit: Int = 5
   ) {
     self.socketPath = socketPath
     self.clientName = clientName
     self.backoff = backoff
     self.requestTimeout = requestTimeout
     self.versionRetry = versionRetry
+    self.versionRetryLimit = versionRetryLimit
     (events, continuation) = AsyncStream.makeStream()
   }
 
@@ -194,6 +207,7 @@ public final class ServiceClient {
   /// Прервать паузу перед следующей попыткой и начать отсчёт заново: окно открыли, Mac проснулся.
   public func reconnectNow() {
     attempt = 0
+    versionStrikes = 0
     sleepTask?.cancel()
   }
 
@@ -205,8 +219,11 @@ public final class ServiceClient {
       let delay: Duration
       if versionMismatched {
         // Экран «Версии не совпадают» не затираем «службы нет»; ждём редко: пока не обновят, толку нет.
-        delay = versionRetry
+        // После нескольких попыток подряд не стучимся вовсе: окно открыли или Mac проснулся — `reconnectNow()`.
+        versionStrikes += 1
+        delay = versionStrikes >= versionRetryLimit ? .seconds(Int32.max) : versionRetry
       } else {
+        versionStrikes = 0
         continuation.yield(.disconnected)
         delay = .seconds(backoff.delay(attempt: attempt))
         attempt += 1
@@ -234,13 +251,19 @@ public final class ServiceClient {
     let hello = Task {
       do {
         let result = try await self.rawRequest(
-          conn, "hello", ["v": .int(1), "client": .string(self.clientName)])
+          conn, "hello", ["v": .int(appProtocolVersion), "client": .string(self.clientName)])
+        let hello: Hello = (try? result?.decoded()) ?? Hello()
+        // Приложение старее самой старой версии, которую принимает служба: она закроет соединение сама,
+        // но объясняем заранее и не считаем соединение рабочим.
+        if appProtocolVersion < hello.minV {
+          self.versionMismatched = true
+          self.continuation.yield(.versionMismatch(appTooOldMessage(minVersion: hello.minV)))
+          conn.close()
+          return
+        }
         self.handshaken = true
         self.attempt = 0
-        let server = result?["server"]?.stringValue ?? ""
-        var caps: [String] = []
-        if case .array(let items)? = result?["caps"] { caps = items.compactMap(\.stringValue) }
-        self.continuation.yield(.connected(serverVersion: server, caps: caps))
+        self.continuation.yield(.connected(serverVersion: hello.server, caps: hello.caps))
       } catch let error as ServiceError {
         if error.code == "VERSION" {
           self.versionMismatched = true

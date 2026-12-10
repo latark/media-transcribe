@@ -41,6 +41,8 @@ public final class AppModel {
   public private(set) var serviceVersion: String?
   /// Возможности службы из `hello`; у старой службы пусто (приложение работает как раньше).
   public private(set) var serviceCaps: Set<String> = []
+  /// Служба умеет эту необязательную возможность (`ServiceCap`); пока `hello` не пришёл — нет.
+  public func supports(_ cap: String) -> Bool { serviceCaps.contains(cap) }
   /// Последние тревоги без задания — строка в окне меню (хранится только в памяти).
   public private(set) var alertFeed = AlertFeed()
   public private(set) var krispSpace: KrispSpace?

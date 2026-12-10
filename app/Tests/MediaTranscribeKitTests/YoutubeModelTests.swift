@@ -39,7 +39,9 @@ struct YouTubeLoginModelTests {
     let model = AppModel(client: makeClient(server))
     model.start()
     defer { model.stop() }
-    #expect(await waitUntil { model.connection == .connected })
+    // Ждём конца начального снимка (`status` кладёт очередь и список заданий разом): иначе он придёт после
+    // ответа `youtube_login` и перезапишет `queue.youtube` — раньше тест из-за этого мигал.
+    #expect(await waitUntil { model.connection == .connected && model.jobs.count == 1 })
     #expect(model.queue?.youtube.loggedIn == nil)
     await model.checkYouTubeLogin()
     #expect(loginCount(server) == 1)

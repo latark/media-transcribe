@@ -37,7 +37,7 @@ struct AddLogicTests {
       target: "x",
       options: AddOptions(
         frames: .interval, every: 20, lang: .russian, keepMedia: true, now: true, again: true),
-      caps: ["check"])
+      caps: ["check", "lang", "keep_media", "again"])
     #expect(
       full
         == .object([
@@ -64,7 +64,7 @@ struct AddLogicTests {
 @Suite("Добавление записи: модель", .serialized)
 struct AddModelTests {
   @Test func addSendsFormOptions() async {
-    let server = FakeServer()
+    let server = FakeServer(handler: FakeServer.handler(caps: FakeServer.allCaps))
     server.start()
     defer { server.stop() }
     let model = AppModel(client: makeClient(server))
@@ -84,7 +84,7 @@ struct AddModelTests {
   }
 
   @Test func transcribeAgainSendsAgainForUrlAndFile() async {
-    let server = FakeServer()
+    let server = FakeServer(handler: FakeServer.handler(caps: FakeServer.allCaps))
     server.start()
     defer { server.stop() }
     let model = AppModel(client: makeClient(server))

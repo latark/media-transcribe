@@ -11,6 +11,36 @@ public nonisolated struct ServiceError: Codable, Sendable, Equatable, Error {
   }
 }
 
+/// Результат `hello`: версия службы, самая старая принимаемая версия клиента и возможности.
+/// Старая служба `min_v` и `caps` не присылает: тогда `minV == 1`, `caps` пуст.
+public nonisolated struct Hello: Decodable, Sendable, Equatable {
+  public var v: Int
+  public var minV: Int
+  public var caps: [String]
+  public var server: String
+
+  enum CodingKeys: String, CodingKey {
+    case v, caps, server
+    case minV = "min_v"
+  }
+
+  public init(v: Int = 1, minV: Int = 1, caps: [String] = [], server: String = "") {
+    self.v = v
+    self.minV = minV
+    self.caps = caps
+    self.server = server
+  }
+
+  public init(from decoder: any Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    v = try c.decodeIfPresent(Int.self, forKey: .v) ?? 1
+    minV = try c.decodeIfPresent(Int.self, forKey: .minV) ?? 1
+    // Не строка в списке — не повод ронять рукопожатие: пропускаем.
+    caps = (try c.decodeIfPresent([JSONValue].self, forKey: .caps) ?? []).compactMap(\.stringValue)
+    server = try c.decodeIfPresent(String.self, forKey: .server) ?? ""
+  }
+}
+
 /// Ответ на запрос клиента.
 public nonisolated struct Response: Sendable, Equatable {
   public var id: Int

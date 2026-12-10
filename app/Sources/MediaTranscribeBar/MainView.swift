@@ -100,7 +100,8 @@ struct MainView: View {
     case .versionMismatch(let message):
       VStack(alignment: .leading, spacing: 4) {
         Text("Версии приложения и службы не совпадают").font(.headline)
-        Text("Обновите приложение или службу командой: media-transcribe install")
+        if !message.isEmpty { Text(message).font(.caption).foregroundStyle(.secondary) }
+        Text("Службу обновляет команда: media-transcribe install. Приложение — новая сборка.")
           .font(.caption)
           .help(message)
       }
@@ -134,8 +135,10 @@ struct MainView: View {
           Button(alreadyOpenTitle) { model.openAlreadyDone() }
             .help("Показать папку с прежней расшифровкой в Finder")
         }
-        Button(alreadyAgainTitle) { Task { await model.addAlreadyDoneAgain() } }
-          .help("Расшифровать ещё раз: прежняя расшифровка останется в папке")
+        if model.supports(ServiceCap.again) {
+          Button(alreadyAgainTitle) { Task { await model.addAlreadyDoneAgain() } }
+            .help("Расшифровать ещё раз: прежняя расшифровка останется в папке")
+        }
         Button("Скрыть", systemImage: "xmark") { model.dismissAlreadyDone() }
           .labelStyle(.iconOnly)
       }

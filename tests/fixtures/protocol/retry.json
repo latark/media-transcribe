@@ -1,0 +1,13 @@
+{
+  "name": "retry",
+  "request": {
+    "op": "retry",
+    "args": {
+      "job": 1
+    }
+  },
+  "response": {
+    "ok": true,
+    "result": {}
+  }
+}

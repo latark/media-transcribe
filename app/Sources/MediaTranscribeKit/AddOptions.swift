@@ -64,10 +64,24 @@ public nonisolated struct AddOptions: Sendable, Equatable {
 public nonisolated enum ServiceCap {
   /// `add` сверяется с реестром «уже расшифровывали».
   public static let check = "check"
+  /// Операция `decide`: решение по заданию, которое ждёт из-за похожей записи.
+  public static let decide = "decide"
+  /// `add` с `again`: расшифровать заново.
+  public static let again = "again"
+  /// `add` с `keep_media`: сохранить исходное видео.
+  public static let keepMedia = "keep_media"
+  /// `add` с `lang`: язык речи.
+  public static let lang = "lang"
+  /// `krisp_space` из кэша службы с временем замера.
+  public static let spaceCached = "space_cached"
+  /// Все возможности, которые приложение знает.
+  public static let all = [check, decide, again, keepMedia, lang, spaceCached]
 }
 
 /// Аргументы операции `add`: только то, что отличается от умолчаний службы, и `check` — сверка с реестром
-/// «уже расшифровывали» (docs/reference/protocol.md, `add`) — если служба его умеет (`caps`).
+/// «уже расшифровывали» (docs/reference/protocol.md, `add`). Необязательные аргументы (`check`, `lang`,
+/// `keep_media`, `again`) уходят, только если служба назвала их в `caps`: старая служба неизвестный аргумент
+/// молча пропустила бы, и запись встала бы не так, как выбрал человек.
 public nonisolated func addArgs(
   target: String, options: AddOptions, caps: Set<String> = []
 ) -> JSONValue {
@@ -76,9 +90,9 @@ public nonisolated func addArgs(
   ]
   if caps.contains(ServiceCap.check) { args["check"] = .bool(true) }
   if options.frames == .interval, let every = options.every { args["every"] = .int(every) }
-  if let lang = options.lang.wire { args["lang"] = .string(lang) }
-  if options.keepMedia { args["keep_media"] = .bool(true) }
+  if caps.contains(ServiceCap.lang), let lang = options.lang.wire { args["lang"] = .string(lang) }
+  if caps.contains(ServiceCap.keepMedia), options.keepMedia { args["keep_media"] = .bool(true) }
   if options.now { args["now"] = .bool(true) }
-  if options.again { args["again"] = .bool(true) }
+  if caps.contains(ServiceCap.again), options.again { args["again"] = .bool(true) }
   return .object(args)
 }

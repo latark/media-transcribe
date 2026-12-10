@@ -1,0 +1,14 @@
+{
+  "name": "youtube_login",
+  "request": {
+    "op": "youtube_login",
+    "args": {}
+  },
+  "response": {
+    "ok": true,
+    "result": {
+      "logged_in": true,
+      "reason": null
+    }
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "name": "forget",
+  "request": {
+    "op": "forget",
+    "args": {
+      "job": 1
+    }
+  },
+  "response": {
+    "ok": true,
+    "result": {}
+  }
+}

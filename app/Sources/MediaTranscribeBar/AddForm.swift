@@ -83,13 +83,17 @@ struct AddForm: View {
   /// Настройки добавления одним меню: язык речи, исходное видео, «сразу». Высоту формы оно не меняет.
   private var optionsMenu: some View {
     Menu {
-      Section(LanguageChoice.menuHint) {
-        Picker("Язык речи", selection: $options.lang) {
-          ForEach(LanguageChoice.allCases) { choice in Text(choice.title).tag(choice) }
+      if model.supports(ServiceCap.lang) {
+        Section(LanguageChoice.menuHint) {
+          Picker("Язык речи", selection: $options.lang) {
+            ForEach(LanguageChoice.allCases) { choice in Text(choice.title).tag(choice) }
+          }
+          .pickerStyle(.menu)
         }
-        .pickerStyle(.menu)
       }
-      Toggle("Сохранить исходное видео", isOn: $options.keepMedia)
+      if model.supports(ServiceCap.keepMedia) {
+        Toggle("Сохранить исходное видео", isOn: $options.keepMedia)
+      }
       Toggle("Сразу, не ждать других расшифровок", isOn: $options.now)
     } label: {
       Image(systemName: "slider.horizontal.3")

@@ -1,0 +1,14 @@
+{
+  "name": "decide",
+  "request": {
+    "op": "decide",
+    "args": {
+      "job": 1,
+      "action": "continue"
+    }
+  },
+  "response": {
+    "ok": true,
+    "result": {}
+  }
+}

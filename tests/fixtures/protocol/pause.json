@@ -1,0 +1,13 @@
+{
+  "name": "pause",
+  "request": {
+    "op": "pause",
+    "args": {
+      "reason": "user"
+    }
+  },
+  "response": {
+    "ok": true,
+    "result": {}
+  }
+}
