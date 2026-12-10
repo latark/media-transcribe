@@ -487,7 +487,7 @@ Python) — записи остаются, а программы живут да
 `~/Library/Application Support/media-transcribe/mt.sock` (папка 0700, сокет 0600; путь не длиннее 103 байт —
 `sun_path` в macOS 104 байта с нулём). `MT_HOME` переопределяет корень службы, `MT_OUT` — папку готовых
 результатов (тесты, вторая копия рядом с рабочей), `MT_LOGS` — папку журнала. Служба не запущена — CLI пишет, как
-её запустить, код 3.
+её запустить, код 3 ([install.md](install.md#если-что-то-не-так)).
 
 Запуск службы — LaunchAgent (`media-transcribe install`, `adapters/launchagent.py`):
 `ProgramArguments = [<python>, "-m", "media_transcribe", "serve"]`, где python — тот, кем запущен `install`
@@ -504,26 +504,9 @@ stderr) — `~/Library/Logs/media-transcribe/service.log`, папку созда
 
 ## CLI
 
-```
-media-transcribe add <ссылка|файл> [--frames slides|screen|interval|describe|none] [--every N]
-                     [--subs manual|auto|off] [--title T] [--out DIR] [--now] [--lang xx|auto]
-                     [--again]       # с реестром: уже расшифровано — код 4 и папка; --again — заново
-                     [--wait [--timeout СЕК]]   # ждать конца по событиям сокета; в stdout — папка результата
-media-transcribe show <номер|ссылка|файл>             # состояние, папка, файлы, длительность, язык, спикеры
-media-transcribe status | pause [id] | resume [id] | cancel <id> | retry <id> | forget <id>
-media-transcribe decide <id> continue|cancel          # похоже на расшифрованное: всё равно или отменить
-media-transcribe krisp space                          # место в Krisp, всегда свежее (мост krisp.list)
-media-transcribe krisp probe [--set <id встречи> | --create]
-                     # проба моста сейчас; --set — задать тестовую встречу, --create — создать её (раздел «Krisp»)
-media-transcribe speakers <id> [КЛЮЧ=ИМЯ …]           # спикеры задания; с парами — переименовать
-media-transcribe serve                                # служба (её запускает launchd)
-media-transcribe install | uninstall                  # LaunchAgent
-```
-
-`--json` есть у всех команд, что печатают (всё, кроме `serve`, `install`, `uninstall`): в stdout один объект с
-`ok`; сбой — `{"ok": false, "error": {"code", "message"}}`, код выхода тот же. Коды выхода: 0 готово; 1 ответ
-службы — ошибка; 2 неверные аргументы; 3 службы нет; 4 `add`: уже расшифровано (реестр); 5 `add --wait`: задание
-`failed`/`dead`/`cancelled` или ждёт `decide`; 6 `add --wait --timeout`: срок вышел, задание идёт дальше. `add --wait`
+Команды и их ключи — [reference/cli.md](reference/cli.md) (создаётся из `cli.build_parser`), как ими пользоваться
+и таблица кодов выхода — [usage.md](usage.md). Здесь — только устройство: все команды, кроме `serve`, `install` и
+`uninstall`, идут в службу через сокет; `--json` у всех, что печатают, и код выхода при нём тот же. `add --wait`
 подписывается на события сокета до постановки (`subscribe`, затем `add`, затем один снимок `status` — как в
 `protocol.md`, п. 3) и больше ничего не опрашивает. `show` — операция протокола `show` (возможность `show` в `caps`).
 

@@ -1,4 +1,4 @@
-.PHONY: check py swift swift-bundle
+.PHONY: check py swift swift-bundle docs
 check: py swift
 py:
 	uv run ruff format --check .
@@ -13,3 +13,6 @@ swift:
 swift-bundle:
 	app/scripts/bundle.sh
 	codesign --verify --deep --strict --verbose=2 app/build/MediaTranscribeBar.app
+# Справка по командам docs/reference/cli.md — из argparse; tests/test_docs.py падает, если файл разошёлся с парсером.
+docs:
+	uv run python tools/gen-cli-ref.py
