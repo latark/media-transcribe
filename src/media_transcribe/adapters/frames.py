@@ -32,6 +32,7 @@ from ..core import errors as E
 from ..core import frames as core
 from ..core.errors import MTError
 from . import ffmpeg
+from .proc import release, spawn
 from .proc import stop as stop_group
 
 _PTS = re.compile(r"pts_time:\s*(-?[\d.]+)")
@@ -61,14 +62,16 @@ def image_hash(path: Path) -> int:
 
 
 def _popen(cmd: list[str], err: IO[bytes], stdout: int) -> subprocess.Popen[bytes]:
-    return subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=stdout, stderr=err, start_new_session=True)
+    return spawn(cmd, stdin=subprocess.PIPE, stdout=stdout, stderr=err)  # своя группа, запись в журнал групп
 
 
-def _close_pipes(proc: subprocess.Popen[bytes]) -> None:
-    """Закрыть трубы ffmpeg (stdin всегда, stdout у detect): иначе файловые объекты висят до сборки мусора."""
-    for pipe in (proc.stdin, proc.stdout):
+def _close_pipes(p: subprocess.Popen[bytes]) -> None:
+    """Закрыть трубы ffmpeg (stdin всегда, stdout у detect): иначе файловые объекты висят до сборки мусора.
+    Кончившийся ffmpeg уходит из журнала групп (`proc.release`)."""
+    for pipe in (p.stdin, p.stdout):
         if pipe is not None:
             pipe.close()
+    release(p)
 
 
 def _check_exit(proc: subprocess.Popen[bytes], log: Path) -> None:

@@ -43,6 +43,12 @@ STEPS: tuple[State, ...] = (
     S.CLEANING,
 )
 
+# Кадры рядом с Krisp (docs/architecture.md, «Кадры рядом с Krisp»): когда запись идёт в Krisp, кадры — не шаг
+# основной линии, а фоновая часть задания на ресурсе ffmpeg. Она идёт, пока задание в одном из этих шагов, а шаг
+# `FRAMES_JOIN` (проверка качества) ждёт её конца: после него уборка удаляет запись, кадрам нужна она.
+ALONGSIDE: frozenset[State] = frozenset({S.UPLOADING, S.TRANSCRIBING, S.WORDS, S.VERIFYING})
+FRAMES_JOIN = S.VERIFYING
+
 # Состояния, из которых задание можно поставить на паузу или отменить: очередь и шаги.
 WORKING: frozenset[State] = frozenset({S.QUEUED, *STEPS})
 # Работа над заданием кончилась. Из done один переход — в cancelled (заново, `add` с `again`).
@@ -106,6 +112,8 @@ def needed_steps(*, subs_mode: str, subs_found: bool, frames_on: bool, keep_medi
     """Шаги, которые нужны заданию при известных фактах.
 
     `subs_found` до шага `subtitles` неизвестно и считается False: решение о пропусках принимается после него.
+    Кадры — шаг основной линии только без Krisp (субтитры нашлись); с Krisp они идут фоновой частью (`ALONGSIDE`).
+    Задание, которое уже стоит в `frames` (старая база, повтор упавших кадров), после них идёт в `uploading`.
     """
     transcribe = not subs_found
     keep = {
@@ -113,7 +121,7 @@ def needed_steps(*, subs_mode: str, subs_found: bool, frames_on: bool, keep_medi
         S.SUBTITLES: subs_mode != "off",
         S.FETCHING: transcribe or frames_on or keep_media,
         S.AUDIO: transcribe,
-        S.FRAMES: frames_on,
+        S.FRAMES: frames_on and not transcribe,
         S.UPLOADING: transcribe,
         S.TRANSCRIBING: transcribe,
         S.WORDS: transcribe,

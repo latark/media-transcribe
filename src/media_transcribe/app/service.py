@@ -18,6 +18,10 @@
   после файла, последней записью, с ожидаемой версией строки (`Job.rev`, CAS).
 - Ресурсы: сеть (сведения, субтитры, скачивание), ffmpeg (звук, кадры), Krisp (загрузка, ожидание, слова, уборка),
   местный (проверка). На каждом ресурсе в каждый момент — не больше одного шага.
+- Кадры рядом с Krisp (`_side`): пока задание в шагах Krisp (`ALONGSIDE`), кадры идут фоновой частью на ресурсе
+  ffmpeg; `verifying` ждёт их (`_frames_wait`). Своего перехода у части нет: упала — `_fail` с шагом `frames`.
+  Пауза, отмена и `dead` задания останавливают обе части (`_stop_job`).
+- Пауза по питанию и нагреву (`HEAVY_PAUSE_REASONS`) останавливает идущие шаги ffmpeg и кадры (`_stop_heavy`).
 - Ошибка шага: временная → `failed` и повтор через `core.retry.delay`, после потолка — `dead`; системная → шаг
   остаётся, вся очередь на паузе с причиной — кодом ошибки — и событие `alert`; постоянная → сразу `dead`.
 - Вся работа с базой и событиями — в потоке цикла asyncio; сами шаги — в потоках (`asyncio.to_thread`).
@@ -40,7 +44,7 @@ from ..core import chunks, jobkey, krisp_space, retry, transcript
 from ..core import errors as E
 from ..core.errors import MTError
 from ..core.jobs import JSON, Attempt, Job, JobChanges, NewJob, Options
-from ..core.states import FINAL, WORKING, State, transition
+from ..core.states import ALONGSIDE, FINAL, FRAMES_JOIN, WORKING, State, transition
 from . import jobfiles as F
 from .krisp_ops import (
     DEAD_TRASH_AFTER,
@@ -56,7 +60,7 @@ from .options import FRAME_MODES, SUBS_MODES, check_options, hosts_value, limit_
 from .paths import Paths
 from .ports import Ports, Store
 from .registry_ops import DUPLICATE_LABEL, DUPLICATE_REASON, AlreadyDone, Registry, day, waits_decision
-from .steps import LABELS, RESOURCE, RESOURCES, Outcome, Steps
+from .steps import FFMPEG, LABELS, RESOURCE, RESOURCES, Outcome, Steps
 from .steps import Run as _Run
 from .youtube_ops import YOUTUBE_EVERY, YOUTUBE_KEY, YoutubeOps
 
@@ -67,6 +71,7 @@ __all__ = [
     "DUPLICATE_LABEL",
     "DUPLICATE_REASON",
     "FRAME_MODES",
+    "HEAVY_PAUSE_REASONS",
     "KRISP_PROBE_EVERY",
     "KRISP_PROBE_SETTING",
     "KRISP_SPACE_EVERY",
@@ -87,6 +92,9 @@ S = State
 
 # Причины паузы очереди — множество: эти три ставят клиенты, системная ошибка ставит свой код (SHAPE, …).
 CLIENT_PAUSE_REASONS = frozenset({"user", "power", "thermal"})
+# Энергосбережение и нагрев: эти причины не только не дают начать шаг, но и останавливают идущие тяжёлые шаги
+# (ресурс ffmpeg: звук, кадры) — так же, как ручная пауза задания, без засчёта попытки. Ожидание Krisp и сеть идут.
+HEAVY_PAUSE_REASONS = frozenset({"power", "thermal"})
 RECENT = 50
 
 # Сколько ждать, если будить некому: страховка, а не опрос.
@@ -132,7 +140,8 @@ class Service:
         self._clock = clock
         self._rand = rand
         self._policy = policy or RetryPolicy()
-        self._running: dict[int, _Run] = {}
+        self._running: dict[int, _Run] = {}  # шаг основной линии задания (его состояние)
+        self._side: dict[int, _Run] = {}  # фоновая часть задания: кадры рядом с Krisp (`core.states.ALONGSIDE`)
         self._delete_after: set[int] = set()
         self._trash_after: set[int] = set()  # отменено на ходу: встречи — в корзину, когда шаг остановится
         self._durations: dict[int, float | None] = {}  # длительность записи готовых заданий: файлы читаем один раз
@@ -187,6 +196,12 @@ class Service:
 
     def job_view(self, job: Job) -> JSON:
         run = self._running.get(job.id)
+        side = self._side.get(job.id)
+        side_view: JSON | None = None
+        if side is not None:
+            side_view = {"step": str(S.FRAMES), "progress": side.fraction, "label": side.label or LABELS[S.FRAMES]}
+            if run is None:
+                run = side  # основной шаг ждёт кадров (проверка качества): строка показывает их ход
         label = (run.label if run and run.label else None) or LABELS[job.state]
         duplicate = job.duplicate if waits_decision(job) else None
         if duplicate is not None:
@@ -214,6 +229,7 @@ class Service:
             "duration": self.duration(job),
             "pause_reason": job.pause_reason if job.state is S.PAUSED else None,
             "duplicate": duplicate,
+            "side": side_view,
         }
 
     def duration(self, job: Job) -> float | None:
@@ -233,8 +249,8 @@ class Service:
         return {
             "paused": bool(reasons),
             "pause_reasons": sorted(reasons),
-            "running": len(self._running),
-            "queued": sum(1 for j in active if j.id not in self._running),
+            "running": len(self._running.keys() | self._side.keys()),
+            "queued": sum(1 for j in active if not self._busy(j.id)),
             "krisp": krisp if isinstance(krisp, dict) else {"ok": True, "last_probe": None},
             "youtube": self._youtube.view(),
             "out_dir": str(self.paths.out_root),
@@ -313,9 +329,7 @@ class Service:
         if job.state not in WORKING and job.state is not S.FAILED:
             raise MTError(E.BAD_REQUEST, f"задание в состоянии {job.state}: пауза невозможна")
         updated = self._move(job, S.PAUSED, pause_reason="user")
-        run = self._running.get(job_id)
-        if run:
-            run.stop.set()
+        self._stop_job(job_id)
         self._job_changed(updated)
 
     def resume(self, job_id: int | None, reason: str | None = None) -> None:
@@ -334,12 +348,10 @@ class Service:
             raise MTError(E.BAD_REQUEST, "готовое задание не отменить")
         if job.state is not S.CANCELLED:
             updated = self._move(job, S.CANCELLED)
-            run = self._running.get(job_id)
-            if run:
-                run.stop.set()
+            self._stop_job(job_id)
             self._job_changed(updated)
         # Встречи отменённого задания — в корзину, и до удаления папки: `krisp.json` лежит в ней.
-        if job_id in self._running:
+        if self._busy(job_id):
             self._trash_after.add(job_id)  # шаг ещё пишет в папку и может загрузить встречу — позже, когда он вернётся
             if delete_files:
                 self._delete_after.add(job_id)
@@ -355,7 +367,7 @@ class Service:
         Рабочая папка задания (`jobs/<id>`) уходит, если в ней нет неубранных встреч Krisp; с ними — отказ.
         Папку удаляет поток: в ней бывают гигабайты кадров, цикл службы ждать не должен."""
         job = self._job(job_id)
-        if job.state not in (S.DONE, S.CANCELLED, S.DEAD) or job_id in self._running:
+        if job.state not in (S.DONE, S.CANCELLED, S.DEAD) or self._busy(job_id):
             raise MTError(
                 E.BAD_REQUEST, f"убрать можно готовое, отменённое или неудавшееся задание, а это в {job.state}"
             )
@@ -551,7 +563,7 @@ class Service:
         try:
             await asyncio.wait([stopped, *workers], return_when=asyncio.FIRST_COMPLETED)
         finally:
-            for run in self._running.values():
+            for run in (*self._running.values(), *self._side.values()):
                 run.stop.set()
             for t in (stopped, *workers):
                 t.cancel()
@@ -566,13 +578,17 @@ class Service:
         done = 0
         while max_steps is None or done < max_steps:
             picked = self._pick(None)
-            if picked is None:
+            side = self._pick_side(None) if picked is None else None
+            if picked is None and side is None:
                 wait = self._retry_wait()
                 if wait is None:
                     return done
                 await asyncio.sleep(wait)
                 continue
-            await self._execute(*picked)
+            if picked is not None:
+                await self._execute(*picked)
+            elif side is not None:
+                await self._execute_side(*side)
             done += 1
         return done
 
@@ -583,11 +599,15 @@ class Service:
         """Один шаг ресурса или ожидание работы."""
         wake = self._wake_event()
         picked = self._pick(resource)
-        if picked is None:
-            with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(wake.wait(), self._retry_wait() or _IDLE_WAKE)
+        if picked is not None:
+            await self._execute(*picked)
             return
-        await self._execute(*picked)
+        side = self._pick_side(resource)
+        if side is not None:
+            await self._execute_side(*side)
+            return
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(wake.wait(), self._retry_wait() or _IDLE_WAKE)
 
     def _wake_event(self) -> asyncio.Event:
         if self._wake is None:
@@ -626,6 +646,12 @@ class Service:
             res = RESOURCE[step]
             if resource is not None and res != resource:
                 continue
+            if step is FRAMES_JOIN and self._frames_wait(job):
+                # Проверка качества ждёт кадров (фоновая часть): шаг не начинаем. Задание из `failed` встаёт в шаг
+                # без запуска — иначе фоновая часть не началась бы (она идёт только в шагах `ALONGSIDE`).
+                if job.state is S.FAILED:
+                    self._job_changed(self._move(job, step, next_try_at=None))
+                continue
             started = self._move(job, step, next_try_at=None) if job.state is not step else job
             self._loop = asyncio.get_running_loop()  # из потоков шагов кэш входа в YouTube пишется через него
             self._running[job.id] = _Run(job.id, step, self._loop, self._on_progress)
@@ -633,8 +659,34 @@ class Service:
             return started, step
         return None
 
+    def _frames_wait(self, job: Job) -> bool:
+        """Кадры задания ещё идут фоновой частью или не начаты (нужны, а `slides/` нет)."""
+        return job.id in self._side or F.frames_pending(job, self.paths.job_dir(job.id))
+
+    def _pick_side(self, resource: str | None) -> tuple[Job, _Run] | None:
+        """Фоновая часть для ресурса ffmpeg: кадры задания, которое сейчас в шагах Krisp (`ALONGSIDE`), когда
+        `slides/` ещё нет. Её состояние в базе не пишется: готовность — папка `slides/` (идемпотентно по файлу)."""
+        if self.pause_reasons() or resource not in (None, FFMPEG):
+            return None
+        for job in self.store.active():
+            if job.id in self._side or job.state not in ALONGSIDE:
+                continue
+            if not F.frames_pending(job, self.paths.job_dir(job.id)):
+                continue
+            self._loop = asyncio.get_running_loop()
+            run = _Run(job.id, S.FRAMES, self._loop, self._on_side_progress)
+            self._side[job.id] = run
+            self._job_changed(job)
+            return job, run
+        return None
+
+    def _on_side_progress(self, job_id: int, fraction: float | None, label: str | None) -> None:
+        self._progress(self._side.get(job_id), job_id, fraction, label)
+
     def _on_progress(self, job_id: int, fraction: float | None, label: str | None) -> None:
-        run = self._running.get(job_id)
+        self._progress(self._running.get(job_id), job_id, fraction, label)
+
+    def _progress(self, run: _Run | None, job_id: int, fraction: float | None, label: str | None) -> None:
         if run is None:
             return
         run.fraction = fraction
@@ -659,26 +711,81 @@ class Service:
                 # Шаг остановлен паузой или отменой (`StepInterrupted` или своя ошибка адаптера, как у ffmpeg кадров):
                 # ни попытки, ни перехода. `StepInterrupted` без паузы — сбой адаптера, ниже как INTERNAL.
                 pass
-            elif isinstance(exc, MTError):
-                self._fail(job, step, started, exc, None)
             else:
-                code = E.DISK_FULL if _disk_full(exc) else E.INTERNAL
-                text = str(exc) if isinstance(exc, OSError) or code == E.DISK_FULL else repr(exc)
-                self._fail(job, step, started, MTError(code, text), traceback.format_exc())
+                self._fail(job, step, started, *_step_error(exc))
         else:
             self._succeed(job, step, started, outcome)
         finally:
             self._running.pop(job.id, None)
             if step in (S.UPLOADING, S.CLEANING):
                 self._krisp.space_changed()  # встречу загрузили или убрали в корзину — место в Krisp изменилось
-            if job.id in self._trash_after:
-                self._trash_after.discard(job.id)
-                delete = job.id in self._delete_after
-                self._delete_after.discard(job.id)
-                await self._krisp.after_cancel(job.id, delete)
             current = self.store.get(job.id)
+            side = self._side.get(job.id)
+            if side and (current is None or (current.state not in ALONGSIDE and current.state is not S.FAILED)):
+                side.stop.set()  # задание ушло из шагов Krisp не к повтору (dead, пауза, отмена): кадры не нужны
+            await self._after_part(job.id)
             if current:
                 self._job_changed(current)
+
+    async def _execute_side(self, job: Job, run: _Run) -> None:
+        """Кадры фоновой частью. Удача — папка `slides/` и строка попытки, без перехода. Ошибка, пока задание в шагах
+        Krisp, — как ошибка шага `frames` (`_fail`): задание уходит в повтор с этого шага, его основной шаг
+        останавливается; задание уже не в них (ждёт повтора, на паузе) — ничего: кадры начнутся, когда вернётся."""
+        started = self.iso()
+        try:
+            await asyncio.to_thread(self._steps.side_frames, job, run)
+        except Exception as exc:
+            if not run.stop.is_set():
+                self._side_failed(job.id, started, *_step_error(exc))
+        else:
+            current = self.store.get(job.id)
+            if current is not None and current.state in ALONGSIDE | {S.FAILED}:
+                self._attempt(current, S.FRAMES, started, None)
+        finally:
+            self._side.pop(job.id, None)
+            await self._after_part(job.id)
+            current = self.store.get(job.id)
+            if current:
+                self._job_changed(current)  # и будит проверку качества, которая ждала кадров
+
+    def _side_failed(self, job_id: int, started: str, err: MTError, output: str | None) -> None:
+        job = self.store.get(job_id)
+        if job is None or job.state not in ALONGSIDE:
+            return
+        self._fail(job, S.FRAMES, started, err, output)
+        after = self.store.get(job_id)
+        main = self._running.get(job_id)
+        if main is not None and (after is None or after.state is not job.state):
+            main.stop.set()  # задание ушло в повтор кадров или в dead: шаг Krisp прерван, он пройдёт заново
+
+    async def _after_part(self, job_id: int) -> None:
+        """Отменено на ходу: встречи — в корзину (и папку — удалить), когда остановились обе части задания."""
+        if job_id not in self._trash_after or self._busy(job_id):
+            return
+        self._trash_after.discard(job_id)
+        delete = job_id in self._delete_after
+        self._delete_after.discard(job_id)
+        await self._krisp.after_cancel(job_id, delete)
+
+    def _busy(self, job_id: int) -> bool:
+        """У задания идёт шаг или фоновая часть."""
+        return job_id in self._running or job_id in self._side
+
+    def _stop_job(self, job_id: int) -> None:
+        """Пауза или отмена задания: останавливаются его шаг и фоновая часть."""
+        for runs in (self._running, self._side):
+            if (run := runs.get(job_id)) is not None:
+                run.stop.set()
+
+    def _stop_heavy(self) -> None:
+        """Пауза по питанию или нагреву: стоп тяжёлым шагам (ресурс ffmpeg) и всем фоновым кадрам. Шаг слышит
+        отмену (`StepInterrupted`, ffmpeg — своя ошибка при `stop`) и не засчитывается; состояние задания то же —
+        после снятия паузы шаг начнётся заново."""
+        for run in self._running.values():
+            if RESOURCE[run.step] == FFMPEG:
+                run.stop.set()
+        for run in self._side.values():
+            run.stop.set()
 
     def _succeed(self, job: Job, step: State, started: str, outcome: Outcome) -> None:
         """Шаг удался: переход к следующему с ожидаемой версией строки. Задание за время шага меняли (пауза или
@@ -719,14 +826,15 @@ class Service:
                 self._pause_for(err, job.id)
             return
         if kind is retry.Kind.PERMANENT or retry.exhausted(attempt, self._policy.max_attempts):
-            if self._apply(job, S.DEAD, error_code=err.code, error_message=err.message, attempt=attempt):
+            # `step` — шаг ошибки: у фоновых кадров он не состояние задания, повтор начнётся с них.
+            if self._apply(job, S.DEAD, error_code=err.code, error_message=err.message, attempt=attempt, step=step):
                 self._attempt(job, step, started, err, output, attempt=attempt)
                 self.alert("warning", err.code, "Не получилось", f"{job.title}: {err.message}", job.id)
             return
         wait = retry.delay(attempt, self._rand, base=self._policy.base, cap=self._policy.cap)
         nxt = self.iso(self._clock() + wait)
         if self._apply(job, S.FAILED, error_code=err.code, error_message=err.message, attempt=attempt,
-                       next_try_at=nxt):  # fmt: skip
+                       next_try_at=nxt, step=step):  # fmt: skip
             self._attempt(job, step, started, err, output, attempt=attempt)
 
     def _attempt(  # noqa: PLR0913 — поля строки попытки, номер — только по имени
@@ -780,6 +888,8 @@ class Service:
         before = self.pause_reasons()
         after = (before | (add or set())) - (remove or set())
         self._mem_pause -= remove or set()
+        if (add or set()) & HEAVY_PAUSE_REASONS:
+            self._stop_heavy()
         if after != before:
             try:
                 self.store.queue_set("pause_reasons", sorted(after))
@@ -788,6 +898,15 @@ class Service:
                 self._mem_pause |= add or set()
         self.queue_changed()
         self._notify()
+
+
+def _step_error(exc: Exception) -> tuple[MTError, str | None]:
+    """Ошибка шага для `_fail`: `MTError` как есть; «нет места» — `DISK_FULL`; прочее — `INTERNAL` со следом."""
+    if isinstance(exc, MTError):
+        return exc, None
+    code = E.DISK_FULL if _disk_full(exc) else E.INTERNAL
+    text = str(exc) if isinstance(exc, OSError) or code == E.DISK_FULL else repr(exc)
+    return MTError(code, text), traceback.format_exc()
 
 
 def _label_lang(job: Job, words_files: list[Path]) -> str:

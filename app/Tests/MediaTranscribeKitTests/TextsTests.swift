@@ -97,6 +97,23 @@ struct TextsTests {
     #expect(jobSubtitle(Job(id: 1, state: "queued")) == "Ждёт расшифровки")
   }
 
+  /// Кадры идут рядом с Krisp (`side`): видны оба; Krisp кончил раньше — только кадры.
+  @Test func subtitleShowsFramesAlongsideKrisp() throws {
+    let side = JobSide(progress: 0.404, label: "Кадры: нарезаю")
+    let both = Job(id: 1, state: "transcribing", stepLabel: "Krisp расшифровывает", side: side)
+    #expect(jobSubtitle(both) == "Расшифровываю в Krisp · ищу слайды 40%")
+    let screen = Job(id: 1, state: "uploading", frames: "screen", side: JobSide())
+    #expect(jobSubtitle(screen) == "Отправляю в Krisp · делаю снимки экрана")
+    let waiting = Job(id: 1, state: "verifying", stepProgress: 0.9, side: JobSide(progress: 0.9))
+    #expect(jobSubtitle(waiting) == "Ищу слайды 90%")
+    let json =
+      #"{"id": 3, "state": "words", "side": {"step": "frames", "progress": null, "label": "x"}}"#
+    let decoded = try JSONDecoder().decode(Job.self, from: Data(json.utf8))
+    #expect(decoded.side == JobSide(progress: nil, label: "x"))
+    let old = try JSONDecoder().decode(Job.self, from: Data(#"{"id": 3, "side": 5}"#.utf8))
+    #expect(old.side == nil)
+  }
+
   /// Часовой пояс и «сейчас» заданы явно: тест не зависит от машины.
   private static var calendar: Calendar {
     var c = Calendar(identifier: .gregorian)

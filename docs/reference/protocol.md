@@ -51,7 +51,8 @@ Job   = {"id": int, "key": "youtube:abc", "title": str, "url": str|null, "source
          "step_label": str, "frames": str, "attempt": int, "error": {"code","message"}|null,
          "created": ISO, "updated": ISO, "out_dir": str|null, "step": str, "now": bool, "lang": str|null, "keep_media": bool,
          "duration": float|null (секунды, у `done` — из `audio.json`/`meta.json`; иначе null),
-         "pause_reason": "user"|"duplicate"|null (только у `paused`), "duplicate": Registry|null (у ждущего решения)}
+         "pause_reason": "user"|"duplicate"|null (только у `paused`), "duplicate": Registry|null (у ждущего решения),
+         "side": {"step": "frames", "progress": 0..1|null, "label": str}|null (фоновая часть задания, пока идёт)}
 Registry = {"key": str, "title": str, "done_at": ISO, "out_dir": str|null, "source_url": str|null,
          "duration": float|null, "match": "key"|"title", "count"?: int (у `title` — сколько похожих)}
 Queue = {"paused": bool, "pause_reasons": [str], "running": int, "queued": int,
@@ -88,6 +89,11 @@ sha256 файла). `url` — нормализованная ссылка, у ф
 
 `state` — из `docs/architecture.md` («Задание»). `step_progress` известен для загрузки и ffmpeg, иначе `null`
 (приложение рисует вращающийся индикатор и `step_label`, например «Krisp расшифровывает»).
+
+`side` — часть задания, которая идёт рядом с основным шагом: кадры, пока задание в шагах Krisp (`uploading`,
+`transcribing`, `words`; `docs/architecture.md`, «Кадры рядом с Krisp»). Не идёт — `null`; ключ появился без смены
+версии протокола, старое приложение его не читает. Основной шаг кончился раньше кадров и задание ждёт их в
+`verifying` — `step_label` и `step_progress` показывают ход кадров, и старое приложение видит его как ход шага.
 
 ## Коды ошибок
 

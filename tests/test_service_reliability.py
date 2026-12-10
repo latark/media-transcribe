@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 from fakes import FakeFetcher, Fakes, wait_for
-from test_service import URL, Crash, CrashingStore, Env
+from test_service import MAIN_STEPS, URL, Crash, CrashingStore, Env
 
 from media_transcribe import cli
 from media_transcribe.app import service as service_mod
@@ -23,7 +23,7 @@ from media_transcribe.app.steps import Outcome
 from media_transcribe.core import errors as E
 from media_transcribe.core import jobkey
 from media_transcribe.core.errors import StepInterrupted
-from media_transcribe.core.states import STEPS, State
+from media_transcribe.core.states import State
 
 S = State
 SERVICE_PY = Path(service_mod.__file__)
@@ -365,7 +365,7 @@ def test_folder_without_meta_is_not_ours(tmp_path: Path) -> None:
 def test_keep_media_crash_after_media_deleted_still_done(tmp_path: Path) -> None:
     """Уборка положила запись в результат, удалила рабочие media.* и упала до записи done: повтор уборки не
     уходит в dead из-за «нет media.*» — запись уже в результате, хеш из её meta.json."""
-    first = Env(tmp_path, store=CrashingStore(Paths(tmp_path / "home", tmp_path / "out").db, len(STEPS)))
+    first = Env(tmp_path, store=CrashingStore(Paths(tmp_path / "home", tmp_path / "out").db, len(MAIN_STEPS)))
     job = first.add(keep_media=True)
     with pytest.raises(Crash):
         first.drain()
@@ -383,7 +383,7 @@ def test_keep_media_crash_after_media_deleted_still_done(tmp_path: Path) -> None
 
 def test_keep_media_without_any_media_is_internal(tmp_path: Path) -> None:
     """Медиа нет ни в работе, ни в результате — честная ошибка, а не пустой результат."""
-    env = Env(tmp_path, store=CrashingStore(Paths(tmp_path / "home", tmp_path / "out").db, len(STEPS)))
+    env = Env(tmp_path, store=CrashingStore(Paths(tmp_path / "home", tmp_path / "out").db, len(MAIN_STEPS)))
     job = env.add(keep_media=True)
     with pytest.raises(Crash):
         env.drain()

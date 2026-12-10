@@ -25,6 +25,7 @@ from ..app.service import AlreadyDone, Service
 from ..core import errors as E
 from ..core import protocol
 from ..core.errors import MTError
+from . import proc
 from .common import log
 
 LINE_LIMIT = 1 << 20
@@ -199,12 +200,22 @@ def _log_internal(op: str) -> None:
 
 
 async def serve(service: Service, paths: Paths, stop: asyncio.Event) -> None:
-    """Служба целиком: сокет и планировщик, пока не придёт `stop`."""
+    """Служба целиком: сокет и планировщик, пока не придёт `stop`.
+
+    Сокет занят своей копией — до журнала групп не доходим (`AlreadyRunning`). Дальше: сироты прежней службы из
+    журнала групп завершаются до уборки `*.part` (`proc.reap`), новые группы пишутся в журнал, а при выходе
+    завершаются дети, которые ещё живы (сбой остановки шага, брошенный поток)."""
     server = Server(service, paths)
     await server.start()
     try:
+        orphans = await asyncio.to_thread(proc.reap, paths.procs)
+        if orphans:
+            log(f"завершены процессы прежней службы: {len(orphans)} ({', '.join(map(str, orphans))})")
+        proc.track(paths.procs, str(paths.home))
         await service.run(stop)
     finally:
+        proc.track(None)
+        await asyncio.to_thread(proc.reap, paths.procs, mine=True)
         await server.stop()
 
 

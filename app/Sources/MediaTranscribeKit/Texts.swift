@@ -201,8 +201,23 @@ public nonisolated func jobSubtitle(_ job: Job, now: Date = .now, calendar: Cale
     let text = humanError(code: error.code, message: error.message)
     return job.state == JobState.failed ? "Не получилось, попробую позже: " + text : text
   }
-  let suffix = JobState.working.contains(job.state) ? pieceSuffix(job.stepLabel) : ""
-  return stateLabel(job.state, frames: job.frames) + suffix
+  guard JobState.working.contains(job.state) else {
+    return stateLabel(job.state, frames: job.frames)
+  }
+  if let side = job.side {
+    let frames = stateLabel(side.step, frames: job.frames) + percentSuffix(side.progress)
+    // Krisp закончил раньше: проверка качества ждёт кадров — видно только их.
+    if job.state == "verifying" { return frames }
+    let main = stateLabel(job.state, frames: job.frames) + pieceSuffix(job.stepLabel)
+    return main + " · " + frames.prefix(1).lowercased() + frames.dropFirst()
+  }
+  return stateLabel(job.state, frames: job.frames) + pieceSuffix(job.stepLabel)
+}
+
+/// « 40%» для доли 0…1; неизвестна — пусто.
+nonisolated func percentSuffix(_ progress: Double?) -> String {
+  guard let progress else { return "" }
+  return " \(Int((min(max(progress, 0), 1) * 100).rounded()))%"
 }
 
 // MARK: - Уже расшифровано

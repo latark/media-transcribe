@@ -69,6 +69,20 @@ public nonisolated struct RegistryMatch: Codable, Sendable, Equatable {
   }
 }
 
+/// Часть задания, которая идёт рядом с основным шагом (`side` задания): кадры, пока Krisp расшифровывает.
+public nonisolated struct JobSide: Codable, Sendable, Equatable {
+  public var step: String
+  /// Доля 0…1 или `nil`, если неизвестна.
+  public var progress: Double?
+  public var label: String
+
+  public init(step: String = "frames", progress: Double? = nil, label: String = "") {
+    self.step = step
+    self.progress = progress
+    self.label = label
+  }
+}
+
 public nonisolated struct Job: Codable, Sendable, Equatable, Identifiable {
   public var id: Int
   public var key: String
@@ -91,6 +105,8 @@ public nonisolated struct Job: Codable, Sendable, Equatable, Identifiable {
   public var pauseReason: String?
   /// Похожая запись, из-за которой задание ждёт решения (`decide`).
   public var duplicate: RegistryMatch?
+  /// Фоновая часть задания (кадры рядом с Krisp), пока идёт; у старой службы — всегда `nil`.
+  public var side: JobSide?
 
   /// Обязателен только `id`; остальное — с умолчаниями, чтобы лишнее или пропавшее поле не роняло список.
   public init(from decoder: any Decoder) throws {
@@ -112,11 +128,12 @@ public nonisolated struct Job: Codable, Sendable, Equatable, Identifiable {
     duration = c.lenient(Double.self, .duration)
     pauseReason = c.lenient(String.self, .pauseReason)
     duplicate = c.lenient(RegistryMatch.self, .duplicate)
+    side = c.lenient(JobSide.self, .side)
   }
 
   enum CodingKeys: String, CodingKey {
     case id, key, title, url, source, state, frames, attempt, error, created, updated, duration
-    case duplicate
+    case duplicate, side
     case pauseReason = "pause_reason"
     case stepProgress = "step_progress"
     case stepLabel = "step_label"
@@ -128,7 +145,7 @@ public nonisolated struct Job: Codable, Sendable, Equatable, Identifiable {
     state: String = JobState.queued, stepProgress: Double? = nil, stepLabel: String = "",
     frames: String = "slides", attempt: Int = 0, error: JobError? = nil,
     created: String = "", updated: String = "", outDir: String? = nil, duration: Double? = nil,
-    pauseReason: String? = nil, duplicate: RegistryMatch? = nil
+    pauseReason: String? = nil, duplicate: RegistryMatch? = nil, side: JobSide? = nil
   ) {
     self.id = id
     self.key = key
@@ -147,6 +164,7 @@ public nonisolated struct Job: Codable, Sendable, Equatable, Identifiable {
     self.duration = duration
     self.pauseReason = pauseReason
     self.duplicate = duplicate
+    self.side = side
   }
 
   /// Задание закончилось и дальше не двигается само.

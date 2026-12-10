@@ -150,3 +150,19 @@ def job_lang(job: Job, meta: JSON) -> str:
     Задание до 05.12.2026 языка не хранит — для него тот же выбор по сведениям площадки."""
     lang = meta.get("lang")
     return job.lang or (lang if isinstance(lang, str) and lang else language.choose(None, meta.get("language")))
+
+
+def frames_on(job: Job, meta: JSON) -> bool:
+    """Нужны ли заданию кадры: режим не `none` и в записи есть картинка (сведений нет — считаем, что есть)."""
+    return job.frames != "none" and bool(meta.get("has_video", True))
+
+
+def frames_pending(job: Job, d: Path) -> bool:
+    """Кадры нужны, а готовой папки `slides/` ещё нет: фоновой части задания есть что делать."""
+    if job.frames == "none" or (d / "slides").is_dir():
+        return False
+    try:
+        meta = read_json_or_empty(d / "meta.json")
+    except OSError, ValueError, MTError:  # испорченный meta.json — как без сведений
+        meta = {}
+    return frames_on(job, meta)

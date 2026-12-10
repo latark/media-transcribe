@@ -3,7 +3,9 @@ import itertools
 import pytest
 
 from media_transcribe.core.states import (
+    ALONGSIDE,
     FINAL,
+    FRAMES_JOIN,
     STEPS,
     TRANSITIONS,
     State,
@@ -81,13 +83,27 @@ def test_next_state_walk_is_legal(subs_mode: str, subs_found: bool, frames_on: b
         s = next_state(s, subs_mode=subs_mode, subs_found=found, frames_on=frames_on)
         path.append(s)
     assert path[1] is S.PROBING
-    assert (S.FRAMES in path) is frames_on
+    # Кадры — шаг основной линии только без Krisp; с Krisp они идут фоновой частью рядом с его шагами.
+    assert (S.FRAMES in path) is (frames_on and subs_found)
     assert (S.UPLOADING in path) is (not subs_found)
     assert (S.SUBTITLES in path) is (subs_mode != "off")
 
 
 def test_needed_steps_full_and_subs_only() -> None:
     full = needed_steps(subs_mode="manual", subs_found=False, frames_on=True)
-    assert full == STEPS
+    assert full == tuple(s for s in STEPS if s is not S.FRAMES)  # кадры — фоновой частью (ALONGSIDE)
+    assert needed_steps(subs_mode="manual", subs_found=True, frames_on=True) == (
+        S.PROBING, S.SUBTITLES, S.FETCHING, S.FRAMES, S.VERIFYING, S.CLEANING,
+    )  # fmt: skip
     subs_only = needed_steps(subs_mode="manual", subs_found=True, frames_on=False)
     assert subs_only == (S.PROBING, S.SUBTITLES, S.VERIFYING, S.CLEANING)
+
+
+def test_frames_alongside_krisp_and_join() -> None:
+    """Кадры рядом с Krisp: после звука — сразу загрузка; задание, стоящее в `frames` (старая база, повтор упавших
+    кадров), идёт дальше в загрузку; ждёт кадров проверка качества — последний шаг из `ALONGSIDE`."""
+    for step in (S.AUDIO, S.FRAMES):
+        assert next_state(step, subs_mode="manual", subs_found=False, frames_on=True) is S.UPLOADING
+    assert frozenset({S.UPLOADING, S.TRANSCRIBING, S.WORDS, S.VERIFYING}) == ALONGSIDE
+    assert FRAMES_JOIN is S.VERIFYING and FRAMES_JOIN in ALONGSIDE
+    assert S.CLEANING not in ALONGSIDE  # уборка удаляет запись: кадры к ней уже готовы

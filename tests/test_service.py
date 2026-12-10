@@ -19,11 +19,13 @@ from media_transcribe.app.ports import JSON, Job, Options, Probe, StepContext
 from media_transcribe.app.service import RetryPolicy, Service, _Run  # pyright: ignore[reportPrivateUsage]
 from media_transcribe.core import errors as E
 from media_transcribe.core.errors import MTError
-from media_transcribe.core.states import STEPS, State
+from media_transcribe.core.states import STEPS, State, needed_steps
 
 S = State
 URL = "https://www.youtube.com/watch?v=AbCdEfGhI_-"
 FAST = RetryPolicy(base=0.001, cap=0.002)
+# Шаги основной линии полного пути: кадры идут рядом с Krisp фоновой частью, своего перехода у них нет.
+MAIN_STEPS = needed_steps(subs_mode="manual", subs_found=False, frames_on=True)
 
 
 class Env:
@@ -61,7 +63,7 @@ def test_full_path_to_done(tmp_path: Path) -> None:
     env = Env(tmp_path)
     job = env.add()
     assert job.state is S.QUEUED
-    assert env.drain() == len(STEPS)
+    assert env.drain() == len(MAIN_STEPS) + 1  # и фоновая часть: кадры
     done = env.job(job.id)
     assert done.state is S.DONE
     assert done.title == "Синтетическая лекция"
@@ -388,13 +390,13 @@ class CrashingStore(SQLiteStore):
         return super().update(job_id, expect, now, rev=rev, **fields)
 
 
-@pytest.mark.parametrize("crash_at", range(1, len(STEPS) + 1))
+@pytest.mark.parametrize("crash_at", range(1, len(MAIN_STEPS) + 1))
 def test_crash_between_steps_resumes_without_redoing(tmp_path: Path, crash_at: int) -> None:
     first = Env(tmp_path, store=CrashingStore(Paths(tmp_path / "home", tmp_path / "out").db, crash_at))
     job = first.add()
     with pytest.raises(Crash):
         first.drain()
-    crashed_step = STEPS[crash_at - 1]
+    crashed_step = MAIN_STEPS[crash_at - 1]
     assert first.job(job.id).state is crashed_step
     first.store.close()
 
