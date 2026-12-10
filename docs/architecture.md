@@ -41,7 +41,8 @@ src/media_transcribe/
               профиля (`profile_wake.py`). Процессы, сеть и база — только через порты (import-linter).
   adapters/   ytdlp, ffmpeg, krisp_api (официальный), bridge (мост: krisp.tree, krisp.trash), sites (ручной
               запасной путь через сайты-скачиватели), telegram, lock (замок вкладки браузера), slide_frames,
-              store (SQLite), files, socket_server и socket_client, launchagent (plist службы); порты службы —
+              store (SQLite), files, socket_server и socket_client, launchagent (plist службы), doctor
+              (проверки установки для `media-transcribe doctor`); порты службы —
               fetchers (yt-dlp, Telegram, файл), subtitles, audio, frames, krisp_steps; proc (единая точка запуска
               внешних программ: своя группа, предел времени, журнал групп и уборка сирот).
   lib.py      публичный API для expert-corpus (раздел «Библиотека»).
@@ -487,7 +488,8 @@ Python) — записи остаются, а программы живут да
 `~/Library/Application Support/media-transcribe/mt.sock` (папка 0700, сокет 0600; путь не длиннее 103 байт —
 `sun_path` в macOS 104 байта с нулём). `MT_HOME` переопределяет корень службы, `MT_OUT` — папку готовых
 результатов (тесты, вторая копия рядом с рабочей), `MT_LOGS` — папку журнала. Служба не запущена — CLI пишет, как
-её запустить, код 3 ([install.md](install.md#если-что-то-не-так)).
+её запустить, и отсылает к `media-transcribe doctor` (и в `--json` — в `error.message`), код 3
+([install.md](install.md#если-что-то-не-так)).
 
 Запуск службы — LaunchAgent (`media-transcribe install`, `adapters/launchagent.py`):
 `ProgramArguments = [<python>, "-m", "media_transcribe", "serve"]`, где python — тот, кем запущен `install`
@@ -505,8 +507,11 @@ stderr) — `~/Library/Logs/media-transcribe/service.log`, папку созда
 ## CLI
 
 Команды и их ключи — [reference/cli.md](reference/cli.md) (создаётся из `cli.build_parser`), как ими пользоваться
-и таблица кодов выхода — [usage.md](usage.md). Здесь — только устройство: все команды, кроме `serve`, `install` и
-`uninstall`, идут в службу через сокет; `--json` у всех, что печатают, и код выхода при нём тот же. `add --wait`
+и таблица кодов выхода — [usage.md](usage.md). Здесь — только устройство: все команды, кроме `serve`, `install`,
+`uninstall` и `doctor`, идут в службу через сокет. `doctor` (`adapters/doctor.py`) — независимые проверки
+установки, каждая со своим пределом времени и через `proc.call`; служба ему не нужна (сокет — одна из проверок),
+ключ Krisp — только наличие записи в Связке, мост — тем же `Bridge`, что у службы; упавшая проверка — итог `fail`,
+остальные идут дальше; `--json` у всех, что печатают, и код выхода при нём тот же. `add --wait`
 подписывается на события сокета до постановки (`subscribe`, затем `add`, затем один снимок `status` — как в
 `protocol.md`, п. 3) и больше ничего не опрашивает. `show` — операция протокола `show` (возможность `show` в `caps`).
 

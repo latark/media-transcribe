@@ -21,6 +21,7 @@ media-transcribe status --json                                   # очеред�
 media-transcribe retry <номер> --json                            # задание failed/dead — с того же шага
 media-transcribe speakers <номер> --json                         # подписи спикеров; переименовать: 1=Иван 2=Мария
 media-transcribe pause [номер] | resume [номер] | cancel <номер> --json
+media-transcribe doctor --json                                   # что не так с установкой; без службы, только читает
 ```
 
 Полезные ключи `add`: `--lang ru|en|…|auto` (язык речи; без него — язык ролика по площадке, у файла `ru`),
@@ -51,11 +52,14 @@ media-transcribe pause [номер] | resume [номер] | cancel <номер> 
 | 4 | уже расшифровано, задание не поставлено; в stdout папка | взять готовое, не ставить заново |
 | 5 | `add --wait`: `failed`, `dead`, `cancelled` или ждёт решения | см. ниже |
 | 6 | срок `--timeout` вышел, задание продолжает идти | см. ниже |
+| 7 | `doctor`: есть проверка с итогом `fail` | передать владельцу `detail` и `fix` этих проверок |
 
-**Код 3 (служба не запущена).** Сам службу не ставь и не запускай: это системная установка владельца. Скажи ему
-точно: «Служба media-transcribe не запущена. В папке проекта выполните `uv run media-transcribe install`, затем
-`media-transcribe status` — должно быть «очередь: работает». Если не помогло — журнал
-`~/Library/Logs/media-transcribe/service.log`, раздел «Если что-то не так» в docs/install.md». Не повторяй команду по кругу.
+**Код 3 (служба не запущена).** Сам службу не ставь и не запускай: это системная установка владельца. Выполни
+`media-transcribe doctor --json`: он только читает и службе не нужен. Передай владельцу итог — проверки с
+`status` `fail` (и `warn`, если они мешают задаче): `title`, `detail` и команду `fix` дословно. Обычно это «В папке
+проекта выполните `uv run media-transcribe install`, затем `media-transcribe status` — должно быть «очередь:
+работает»». Если не помогло — журнал `~/Library/Logs/media-transcribe/service.log`, раздел «Если что-то не так» в
+docs/install.md. Сам команды `fix` не выполняй и не повторяй `add` по кругу.
 
 **Код 5 (задание не дошло).** Выполни `media-transcribe show <номер> --json` (номер — в stdout/stderr `add`, иначе
 `status`) и смотри `job.state` и `job.error`:

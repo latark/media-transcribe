@@ -98,3 +98,9 @@ SwiftPM-пакет без `.xcodeproj` (swift-tools-version 6.2, режим Swif
 `openssl` + `security import -T /usr/bin/codesign`, 10 лет). Проверка: `security find-identity -p codesigning`.
 Другое имя — `MT_BAR_SIGN_IDENTITY`. После смены подписи приложение один раз попросит разрешения заново, а
 регистрацию автозапуска стоит проверить в «Системные настройки → Основные → Объекты входа».
+
+Эталон подписи: после подписи `bundle.sh` вызывает `scripts/requirement.sh`. Тот печатает `codesign -d -r-` и
+сверяет строку `designated` с файлом `~/Library/Application Support/media-transcribe/app-requirement.txt` (с
+`MT_HOME` — в нём). Первая сборка, подписанная сертификатом, записывает эталон. Требование изменилось или подпись
+ad-hoc — громкое «ВНИМАНИЕ» в stderr: разрешения могут сброситься. Сборку это не останавливает. Нарочная смена
+сертификата — удалить файл эталона. Установленное приложение с эталоном сверяет `media-transcribe doctor`.
