@@ -38,3 +38,8 @@ class MTError(MediaError):
         super().__init__(f"{code}: {message}")
         self.code = code
         self.message = message
+
+
+class StepInterrupted(Exception):
+    """Шаг прерван паузой или отменой задания (`ctx.cancelled()`). Не ошибка и не `MTError`: служба не пишет
+    попытку и не считает её в повторы — задание уже не в этом шаге, после `resume` шаг пойдёт заново."""

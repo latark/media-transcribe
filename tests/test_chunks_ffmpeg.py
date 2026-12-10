@@ -24,7 +24,7 @@ from media_transcribe.app.ports import JSON, Options, StepContext
 from media_transcribe.app.service import RetryPolicy, Service
 from media_transcribe.core import chunks
 from media_transcribe.core import errors as E
-from media_transcribe.core.errors import MTError
+from media_transcribe.core.errors import MTError, StepInterrupted
 from media_transcribe.core.states import State
 
 pytestmark = pytest.mark.skipif(not shutil.which("ffmpeg"), reason="нет ffmpeg")
@@ -101,9 +101,8 @@ def test_parse_silence_without_end() -> None:
 
 
 def test_cut_cancelled(paused: Path, tmp_path: Path) -> None:
-    with pytest.raises(MTError) as e:
+    with pytest.raises(StepInterrupted):  # пауза или отмена — не ошибка шага, попытка не пишется
         FfmpegAudio().cut(paused, 0.0, 3.5, tmp_path / "x.part", QuietCtx(cancelled=True))
-    assert e.value.code == E.INTERNAL
 
 
 # --- служба: куски от звука до корзины ---

@@ -17,7 +17,7 @@ from media_transcribe.adapters import ytdlp
 from media_transcribe.adapters.ffmpeg import ProbeError
 from media_transcribe.app.ports import JSON, Probe, StepContext
 from media_transcribe.core import errors as E
-from media_transcribe.core.errors import MediaError, MTError
+from media_transcribe.core.errors import MediaError, MTError, StepInterrupted
 
 YT = "https://www.youtube.com/watch?v=AbCdEfGhI_-"
 RUTUBE = "https://rutube.ru/video/0123456789abcdef0123456789abcdef/"
@@ -449,9 +449,9 @@ def test_tg_download_hears_cancel(tmp_path: Path) -> None:
     def run(cmd: list[str], c: StepContext, timeout: float) -> subprocess.CompletedProcess[str]:
         return fx.proc.run([str(script), *cmd[1:]], c, timeout=timeout)
 
-    with pytest.raises(MTError) as e:
+    with pytest.raises(StepInterrupted) as e:  # не ошибка шага: служба не пишет попытку
         fx.tg_download(TG, tmp_path / "w", ctx, run)
-    assert e.value.code == E.INTERNAL and "прерван" in e.value.message
+    assert "прерван" in str(e.value)
 
 
 # --- файл ---

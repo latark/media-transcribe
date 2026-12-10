@@ -40,6 +40,7 @@ from ..core import errors as E
 from ..core import jobkey
 from ..core.errors import MTError
 from . import ffmpeg, proc, subtitles, telegram, ytdlp
+from .common import YTDLP as YTDLP_CMD
 from .errors import translated
 
 YTDLP, TELEGRAM, FILE = "yt-dlp", "telegram", "file"
@@ -109,7 +110,7 @@ class SubtitleSource(Protocol):
 
 
 def probe_command(url: str, cookies: Path | None) -> list[str]:
-    cmd = ["yt-dlp", "--ignore-config", "--no-cache-dir", "--no-playlist", "--no-warnings", "--skip-download", "-J"]
+    cmd = [*YTDLP_CMD, "--ignore-config", "--no-cache-dir", "--no-playlist", "--no-warnings", "--skip-download", "-J"]
     return [*cmd, *subtitles.SLEEP, *(subtitles.cookies_args(cookies) if cookies else []), "--", url]
 
 
@@ -119,7 +120,7 @@ def audio_only(frames: str, keep_media: bool) -> bool:
 
 
 def fetch_command(url: str, dest_dir: Path, cookies: Path | None, *, audio: bool = False) -> list[str]:
-    cmd = ["yt-dlp", "--ignore-config", "--no-cache-dir", "--no-playlist", "--no-progress", "--no-warnings"]
+    cmd = [*YTDLP_CMD, "--ignore-config", "--no-cache-dir", "--no-playlist", "--no-progress", "--no-warnings"]
     cmd += ["-f", ytdlp.AUDIO_FORMAT if audio else ytdlp.VIDEO_FORMAT, "--merge-output-format", "mp4", *subtitles.SLEEP]
     cmd += ["-P", str(dest_dir), "-o", "media.%(ext)s"]
     return [*cmd, *(subtitles.cookies_args(cookies) if cookies else []), "--", url]

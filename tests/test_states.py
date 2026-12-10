@@ -31,10 +31,12 @@ def test_all_states_reachable_from_queued() -> None:
     assert _reachable(S.QUEUED) == set(State)
 
 
-def test_no_exit_from_done_and_cancelled() -> None:
+def test_no_exit_from_cancelled_and_done_only_to_redo() -> None:
+    """Из cancelled выхода нет; из done — только в cancelled: заново (`add` с `again`) освобождает ключ."""
     assert {S.DONE, S.CANCELLED} == FINAL
-    for s in FINAL:
-        assert TRANSITIONS[s] == frozenset()
+    assert TRANSITIONS[S.CANCELLED] == frozenset()
+    assert TRANSITIONS[S.DONE] == frozenset({S.CANCELLED})
+    assert transition(S.DONE, S.CANCELLED) is S.CANCELLED
 
 
 def test_every_live_state_can_finish() -> None:
@@ -47,6 +49,8 @@ def test_invalid_transition_raises() -> None:
     assert transition(S.QUEUED, S.PROBING) is S.PROBING
     with pytest.raises(TransitionError):
         transition(S.DONE, S.QUEUED)
+    with pytest.raises(TransitionError):
+        transition(S.DONE, S.PAUSED)
     with pytest.raises(TransitionError):
         transition(S.CANCELLED, S.QUEUED)
     with pytest.raises(TransitionError):

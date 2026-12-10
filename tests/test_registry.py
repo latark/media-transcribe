@@ -150,7 +150,7 @@ def test_backfill_from_done_jobs_and_folders_idempotent(tmp_path: Path) -> None:
     (env.paths.out_root / "битая").mkdir()
     (env.paths.out_root / "битая" / "meta.json").write_text("{", encoding="utf-8")
 
-    assert env.service.sync_registry() == 3
+    assert asyncio.run(env.service.sync_registry()) == 3
     job = env.job(job_id)
     from_job = env.store.registry_get(KEY)
     assert from_job is not None and from_job.out_dir == job.result_dir  # папку задания не дублирует
@@ -160,7 +160,7 @@ def test_backfill_from_done_jobs_and_folders_idempotent(tmp_path: Path) -> None:
     assert old is not None and old.title == "2025-01-01 старая" and old.duration == 1200.0
     assert old.done_at.startswith("2023-11-14T22:13:20")
     assert env.store.registry_get(registry.legacy_key("без meta")) is None
-    assert env.service.sync_registry() == 0  # повтор ничего не добавляет
+    assert asyncio.run(env.service.sync_registry()) == 0  # повтор ничего не добавляет
 
 
 def test_legacy_row_matches_only_by_title(tmp_path: Path) -> None:
@@ -197,7 +197,7 @@ def test_backfill_skips_folder_already_in_registry(tmp_path: Path) -> None:
     folder = env.paths.out_root / "папка"
     env.store.registry_put(_entry(folder, key="vk:-1_2"), replace=False)
     (folder / "meta.json").write_text(json.dumps({"title": LONG}), encoding="utf-8")
-    assert env.service.sync_registry() == 0
+    assert asyncio.run(env.service.sync_registry()) == 0
     assert env.store.registry_get(registry.legacy_key("папка")) is None
 
 
@@ -276,7 +276,7 @@ def test_add_without_check_keeps_old_behaviour(tmp_path: Path) -> None:
 def test_forget_keeps_registry(tmp_path: Path) -> None:
     env = Env(tmp_path)
     job_id = _done(env)
-    env.service.forget(job_id)
+    asyncio.run(env.service.forget(job_id))
     assert env.store.registry_get(KEY) is not None
     assert isinstance(_add(env), dict)
 

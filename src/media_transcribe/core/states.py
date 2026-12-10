@@ -45,6 +45,7 @@ STEPS: tuple[State, ...] = (
 
 # Состояния, из которых задание можно поставить на паузу или отменить: очередь и шаги.
 WORKING: frozenset[State] = frozenset({S.QUEUED, *STEPS})
+# Работа над заданием кончилась. Из done один переход — в cancelled (заново, `add` с `again`).
 FINAL: frozenset[State] = frozenset({S.DONE, S.CANCELLED})
 
 # Ход вперёд: следующий шаг или пропуск ненужных (субтитры найдены, кадров нет).
@@ -76,6 +77,9 @@ def _table() -> dict[State, frozenset[State]]:
     table[S.PAUSED] |= resumable | {S.CANCELLED}
     table[S.FAILED] |= set(STEPS) | {S.PAUSED, S.CANCELLED}
     table[S.DEAD] |= set(STEPS) | {S.CANCELLED}
+    # Заново (`add` с `again`, или с `check`, когда папки результата уже нет): готовое задание уходит в cancelled,
+    # ключ освобождается для нового. Это единственный выход из done; из cancelled выхода нет.
+    table[S.DONE] |= {S.CANCELLED}
     return {s: frozenset(d) for s, d in table.items()}
 
 

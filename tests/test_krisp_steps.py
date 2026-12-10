@@ -22,7 +22,7 @@ from media_transcribe.adapters.errors import to_mt
 from media_transcribe.adapters.ffmpeg import ProbeError
 from media_transcribe.adapters.krisp_steps import ImportJournal, KrispCleaner, KrispOps, KrispTranscriber
 from media_transcribe.core import errors as E
-from media_transcribe.core.errors import MediaError, MTError
+from media_transcribe.core.errors import MediaError, MTError, StepInterrupted
 
 ROOT = Path(__file__).resolve().parent.parent
 NAME = "mt: youtube:AbCdEfGhI_- (2026-12-04)"
@@ -151,15 +151,19 @@ class Kit:
         self.bridge = Bridge(self.fb)
         self.clock = Clock()
         self.puts: list[tuple[str, int]] = []
+        self.put_cancelled: list[Callable[[], bool]] = []
         self.tr = KrispTranscriber(
             self.journal, self.bridge, api=self.api, put=self.put, sleep=self.clock.sleep, clock=self.clock.now
         )
         self.cleaner = KrispCleaner(self.journal, self.bridge)
 
-    def put(self, url: str, path: Path, size: int, report: Callable[[int], None]) -> None:
+    def put(
+        self, url: str, path: Path, size: int, report: Callable[[int], None], cancelled: Callable[[], bool]
+    ) -> None:
         # журнал уже знает import_id: падение посреди PUT не потеряет встречу
         assert [e["event"] for e in self.journal.entries()][-2:] == ["intent", "import"]
         self.puts.append((url, size))
+        self.put_cancelled.append(cancelled)
         report(size)
 
     def events(self) -> list[str]:
@@ -328,9 +332,49 @@ def test_wait_backoff_and_cancel(kit: Kit) -> None:
     assert sum(kit.clock.slept) == 30 + 60
     assert max(kit.clock.slept) <= 1.0  # спит кусками и проверяет отмену
     kit.api.transcripts = [{"transcript": None}]
-    with pytest.raises(MTError) as e:
+    with pytest.raises(StepInterrupted):  # пауза или отмена — не ошибка шага: попытка не пишется
         kit.tr.wait(MID, Ctx(cancel_after=3))
-    assert e.value.code == E.INTERNAL
+
+
+def test_put_stops_reading_file_when_job_paused(tmp_path: Path) -> None:
+    """PUT в Krisp: задание поставили на паузу посреди загрузки — следующий кусок файла не читается,
+    `StepInterrupted` (а не ожидание конца гигабайта и не ошибка сети)."""
+    f = tmp_path / "audio.mp3"
+    f.write_bytes(b"x" * 10)
+    flag = {"stop": False}
+    seen: list[int] = []
+    with f.open("rb") as fh:
+        reader = krisp_steps._Reader(fh, seen.append, lambda: flag["stop"])  # pyright: ignore[reportPrivateUsage]
+        assert reader.read(4) == b"xxxx"
+        flag["stop"] = True
+        with pytest.raises(StepInterrupted):
+            reader.read(4)
+    assert seen == [4]
+
+
+def test_upload_gives_put_the_job_cancel_flag(kit: Kit, audio: Path) -> None:
+    """Загрузка в Krisp спрашивает об отмене само задание: PUT получает `ctx.cancelled`, а не вечное «нет»."""
+    kit.api.statuses = [{"status": "ready", "meeting_id": MID}]
+    ctx = Ctx(cancel_after=10**6)
+    kit.tr.upload(audio, NAME, "en", ctx)
+    [cancelled] = kit.put_cancelled
+    assert cancelled() is False
+    ctx.cancel_after = 0  # задание поставили на паузу посреди загрузки
+    assert cancelled() is True
+
+
+def test_put_file_passes_interruption_through(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`put_file` не превращает прерывание в ошибку сети: urlopen читает тело — `StepInterrupted` выходит как есть."""
+    f = tmp_path / "audio.mp3"
+    f.write_bytes(b"synthetic")
+
+    def urlopen(req: Any, **_kw: object) -> object:
+        req.data.read(1 << 20)
+        raise AssertionError("тело прочитано при отменённом задании")
+
+    monkeypatch.setattr(krisp_steps.urllib.request, "urlopen", urlopen)
+    with pytest.raises(StepInterrupted):
+        krisp_steps.put_file("https://s3.example/put", f, 9, lambda n: None, lambda: True)
 
 
 def test_wait_shape(kit: Kit) -> None:

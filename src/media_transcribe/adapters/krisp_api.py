@@ -91,13 +91,23 @@ class KrispError(MediaError):
         self.network = network
 
 
+KEY_TIMEOUT = 30  # `security` ждёт разблокировки Связки ключей без предела: без него шаг повис бы навсегда
+
+
 def _key() -> str:
-    r = subprocess.run(
-        ["security", "find-generic-password", "-s", KEYCHAIN_SERVICE, "-a", "token", "-w"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    try:
+        r = subprocess.run(
+            ["security", "find-generic-password", "-s", KEYCHAIN_SERVICE, "-a", "token", "-w"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=KEY_TIMEOUT,
+        )
+    except subprocess.TimeoutExpired:
+        # Связка заперта или ждёт ответа на окно доступа: нужен владелец (код NOT_LOGGED_IN — пауза очереди).
+        raise KrispError(
+            f"Связка ключей не отдала ключ Krisp за {KEY_TIMEOUT} с — откройте Связку ключей и разрешите доступ"
+        ) from None
     key = r.stdout.strip()
     if r.returncode != 0 or not key:
         raise KrispError(f"нет ключа Krisp в Связке ключей (служба {KEYCHAIN_SERVICE}) — см. docs/krisp-api.md")

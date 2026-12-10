@@ -58,8 +58,12 @@ app/          SwiftPM-пакет MediaTranscribeBar (строка меню).
 `tests/test_serve_e2e.py::test_real_ports_without_network_or_key`). Сайты-скачиватели (`sites.py`) служба не зовёт:
 это ручной путь владельца через `lib.download_via_site`. Внешние программы шага (yt-dlp, ffmpeg) идут через
 `adapters/proc.py` — своя группа процессов, отмена и пауза задания останавливают их (`SIGTERM` группе → 5 с →
-`SIGKILL`). Ошибки адаптеров переводятся в коды протокола (`adapters/errors.py`, `subtitles.failure`), `INTERNAL` —
-только когда код неизвестен.
+`SIGKILL`). Остановленный так шаг адаптер сообщает `StepInterrupted` (`core/errors.py`, не `MTError`): служба не
+пишет попытку и не переводит задание — после `resume` шаг идёт заново; так же ведут себя ожидание Krisp и PUT файла
+(чтение следующего куска проверяет паузу). Ошибки адаптеров переводятся в коды протокола (`adapters/errors.py`,
+`subtitles.failure`), `INTERNAL` — только когда код неизвестен; «No space left» и «Errno 28» в выводе yt-dlp и ffmpeg
+— `DISK_FULL`. У внешних программ без группы процессов — свой предел: `security` (ключ Krisp) — 30 с, ffprobe
+(`duration`, `has_video`) — 60 с.
 Границы проверяет import-linter: `core` ← `app` ← `adapters`/`cli`/`lib`.
 
 ## Задание
@@ -69,14 +73,22 @@ app/          SwiftPM-пакет MediaTranscribeBar (строка меню).
 заданий. Повторная ссылка возвращает существующее задание; отменённое не мешает поставить ссылку заново. Площадки —
 белый список `core/jobkey.py` плюс настройка `extra_hosts`; остальное — `NOT_ALLOWED`.
 
-Состояния (таблица переходов — `core/states.py`, тест: всё достижимо, из `done`/`cancelled` выхода нет):
+Состояния (таблица переходов — `core/states.py`, тест: всё достижимо, из `cancelled` выхода нет, из `done` —
+только в `cancelled`, когда запись переделывают: `add` с `again` или с `check`):
 
 ```
 queued → probing → subtitles → fetching → audio → frames → uploading → transcribing → words → verifying
        → cleaning → done
 любое рабочее → paused | failed(attempt) → (повтор того же шага) | dead
 любое, кроме done → cancelled
+done → cancelled (переделка: add --again, add с check)
 ```
+
+Смена состояния в службе — одна функция `Service._apply`: проверка перехода по таблице (`transition()`) и запись с
+ожидаемым состоянием (CAS: задание уже не в том состоянии — ничего не записано). Тест
+`tests/test_service_reliability.py::test_state_changes_only_in_apply` держит, что `state=` в `app/service.py` нет
+нигде больше. Строка попытки в `attempts` пишется только после удачной записи перехода: шаг, у которого задание
+за это время забрали паузой или отменой, попытку не получает.
 
 `paused`, `failed` и `dead` помнят свой шаг (поле `step`); `resume` и `retry` возвращают задание в начало этого
 шага, а не в начало очереди.
@@ -114,10 +126,14 @@ queued → probing → subtitles → fetching → audio → frames → uploading
 записи), `words.json`, `transcript.md`, `slides/`, `quality.json`, `*.log`.
 После проверки качества уборка копирует результат и удаляет `media.*`, `audio.mp3` и `audio_<n>.mp3`.
 Готовый результат копируется в `~/Documents/media-transcribe/<ГГГГ-ММ-ДД>_<название>/` (или в папку, которую
-передал вызывающий через библиотеку). Задание с `keep_media` (схема базы 3, столбец `jobs.keep_media`) добавляет в
+передал вызывающий через библиотеку). Папка с таким именем уже есть, а в её `meta.json` другой ключ `source` или
+`meta.json` нет вовсе (папку сделал владелец) — берётся первое свободное имя `… (2)`, `… (3)`; та же запись
+(`again`) пишет в свою папку поверх. `meta.json` с ключом уборка кладёт первым делом — повтор уборки после падения
+находит свою папку, а не заводит «(2)». Задание с `keep_media` (схема базы 3, столбец `jobs.keep_media`) добавляет в
 эту папку исходный файл записи `media.<расширение>`: уборка берёт его до удаления рабочих `media.*` (жёсткая ссылка,
 на другом томе — копия с подсчётом sha256 за тот же проход), а шаг скачивания идёт и тогда, когда расшифровка и кадры
-не нужны. `meta.json` в результате собирает уборка: сведения шага `probing` (`upload_date`, `channel` — только то,
+не нужны. Уборка упала после удаления рабочих `media.*`, но до `done` — повтор не уходит в `dead`: файл записи
+уже лежит в результате, его `sha256` берётся из прежнего `meta.json` своей папки. `meta.json` в результате собирает уборка: сведения шага `probing` (`upload_date`, `channel` — только то,
 что отдала площадка) плюс блок `source` и, с `keep_media`, `sha256` (формат — `docs/reference/protocol.md`).
 
 ## Реестр и дубли
@@ -231,8 +247,9 @@ queued → probing → subtitles → fetching → audio → frames → uploading
 - Место: сумма `storage_size` встреч (мост `krisp.list` — в мосте его ещё нет; официальный `/meetings` размера не
   отдаёт) → op `krisp_space`; лимит — настройка `krisp_limit_bytes` (по умолчанию 10 ГБ); меньше 15 % свободно —
   предупреждение после пробы. Мост открывает в Chrome владельца видимое окно и отвечает около 10 с, поэтому место
-  лежит в кэше `queue.krisp_space` (с полем `checked`): служба ходит в Krisp не чаще раза в 30 минут (цикл
-  `_prober`) и вне очереди — после пробы, после корзины и после выгрузки встречи. Операция `krisp_space` отдаёт кэш,
+  лежит в кэше `queue.krisp_space` (с полем `checked`): служба ходит в Krisp раз в 2 часа (`KRISP_SPACE_EVERY`,
+  цикл `_prober`, решение владельца 10.12 — как вход YouTube) и вне очереди — после пробы, после корзины и после
+  выгрузки встречи. Операция `krisp_space` отдаёт кэш любой давности, а без кэша — один замер на всех,
   `{"fresh": true}` обновляет принудительно; консоль (`krisp space`) обновляет всегда. Ошибка замера кэш не стирает.
 - `transcript.md` пишется на шаге `verifying` (`core/transcript.py`) и заново после переименования спикеров.
 - Браузер ручного пути (`adapters/sites.py`, `tools/krisp_*.py`) и порт демона CDP — из
@@ -265,7 +282,9 @@ Krisp не берёт длинные записи: 4 ч 06 мин отклоне
 
 ## YouTube и yt-dlp
 
-- yt-dlp ставится в окружение проекта (`yt-dlp[default]`), служба раз в сутки обновляет до nightly.
+- yt-dlp ставится в окружение проекта (`yt-dlp[default]`, версия — `uv.lock`), служба раз в сутки обновляет до
+  nightly. Запуск — модулем своего Python: `<python службы> -m yt_dlp …` (`adapters/common.YTDLP`), а не первым
+  `yt-dlp` из `PATH`: под launchd `PATH` другой, и там мог оказаться чужой, старый yt-dlp.
 - Публичные ролики — гостем. Cookies — только если гость получил «Sign in to confirm» или ролик закрытый:
   `--cookies <файл>`, где файл — Netscape `cookies.txt` из операции моста `youtube.cookies` (ADR 0006).
   **Службе папка Chrome закрыта:** под launchd macOS блокирует чтение `~/Library/Application Support/Google/Chrome`
@@ -406,6 +425,14 @@ LaunchAgent `com.latark.media-transcribe`: `ProcessType=Standard`, `LowPriorityI
 субтитры, скачивание) — 1, ffmpeg (звук, кадры) — 1, Krisp (загрузка, ожидание, слова, корзина) — 1; проверка
 качества — отдельно. Задание с `--now` идёт первым в очереди.
 ffmpeg — в своей группе процессов; отмена: `q` → ждать 5 с → `SIGTERM` группе → `SIGKILL`.
+
+**Исполнители не умирают молча.** Цикл каждого исполнителя и пробы (`Service._guarded`) ловит любой сбой вне шага:
+след — в `service.log`, пауза 2 с (`CRASH_PAUSE`), следующий проход. SQLite «database or disk is full» и `ENOSPC` —
+ещё и пауза очереди `DISK_FULL` с `alert critical`; записать причину в базу на полном диске нельзя — она держится в
+памяти службы до `resume`. Пять сбоев подряд (`CRASH_LIMIT`) — `ServiceBroken`: остальные исполнители
+останавливаются, `serve` выходит с кодом 1, и launchd (`KeepAlive Crashed/SuccessfulExit:false`) поднимает службу
+заново. Самоуборка встреч в пробе упала — проба живёт дальше. Сверка реестра при старте и `forget` (удаление
+папки) — в потоке, цикл службы не стоит.
 Режим энергосбережения — приложение шлёт `pause {reason:"power"}`, `thermalState ≥ serious` — `pause {reason:"thermal"}`, обратно — `resume`. Не с `fair`: эта ступень держится часами при любой нагрузке на Mac (09.12.2026 очередь простояла так весь вечер), а служба и так идёт с `Nice=10` и `LowPriorityIO`.
 Поллинга нет: статус Krisp — с нарастающим шагом 30 с → 5 мин.
 

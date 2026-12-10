@@ -23,6 +23,7 @@ from ..core import jobkey, retry
 from ..core import subtitles as core
 from ..core.errors import MTError
 from . import proc
+from .common import NO_SPACE, YTDLP
 
 SLEEP = ["--sleep-requests", "1", "--sleep-interval", "5", "--max-sleep-interval", "10"]
 SUB_LANGS = "ru.*,en.*"
@@ -66,7 +67,7 @@ def needs_login(output: str) -> bool:
 def command(url: str, out_dir: Path, auto: bool, cookies: Path | None) -> list[str]:
     """Команда одного захода. `--write-auto-subs` — только при `subs=auto`: иначе yt-dlp зря качал бы лишнюю дорожку."""
     cmd = [
-        "yt-dlp",
+        *YTDLP,
         "--ignore-config",
         "--no-cache-dir",
         "--no-playlist",
@@ -95,6 +96,8 @@ def command(url: str, out_dir: Path, auto: bool, cookies: Path | None) -> list[s
 def failure(output: str, cookies_used: bool) -> MTError:
     """Ошибка по выводу yt-dlp. После захода с cookies вход всё ещё нужен — `NOT_LOGGED_IN` (пауза очереди)."""
     tail = (output.strip().splitlines() or ["?"])[-1][:300]
+    if NO_SPACE.search(output):  # диск полон: повтор не поможет, пока место не освободят — пауза очереди
+        return MTError(E.DISK_FULL, f"yt-dlp: {tail}")
     if cookies_used and "sign in to confirm" in output.lower():
         return MTError(E.NOT_LOGGED_IN, f"{retry.YOUTUBE_NO_LOGIN} ({tail})")
     if _UNAVAILABLE.search(output):

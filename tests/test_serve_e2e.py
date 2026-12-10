@@ -1,6 +1,7 @@
 """Служба из настоящих адаптеров (`cli.real_ports`) от ссылки и от файла до `done` — на подделках внешнего мира.
 
-Подделки: программы `yt-dlp`, `ffprobe`, `ffmpeg`, `security` (ключ из Связки) — скрипты в PATH; HTTP Krisp —
+Подделки: `ffprobe`, `ffmpeg`, `security` (ключ из Связки) — скрипты в PATH, yt-dlp — пакет `yt_dlp` в PYTHONPATH
+(служба зовёт его модулем своего Python, `adapters/common.YTDLP`); HTTP Krisp —
 подмена `urllib.request.urlopen` (ответы по методу и адресу, проверка ключа в заголовке); мост — синтетический
 хост на unix-сокете `$BRIDGE_DIR/chrome.sock`. Служба — настоящий сокет и планировщик в отдельном потоке, CLI-клиент
 — настоящий. Сети, Krisp, cookies и браузера нет; записи, встречи и слова вымышленные.
@@ -111,10 +112,22 @@ SECURITY = HEAD + LOG + f"print({KEY!r})\n"
 
 
 def write_bin(d: Path) -> None:
-    for name, text in (("yt-dlp", YTDLP), ("ffprobe", FFPROBE), ("ffmpeg", FFMPEG), ("security", SECURITY)):
+    for name, text in (("ffprobe", FFPROBE), ("ffmpeg", FFMPEG), ("security", SECURITY)):
         p = d / name
         p.write_text(text, encoding="utf-8")
         p.chmod(0o755)
+
+
+def write_ytdlp(pylib: Path) -> None:
+    """Поддельный пакет `yt_dlp`: `python -m yt_dlp …` идёт в `__main__.py`, `sys.argv[0]` — путь к нему."""
+    pkg = pylib / "yt_dlp"
+    pkg.mkdir(parents=True)
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "__main__.py").write_text(YTDLP, encoding="utf-8")
+
+
+def is_ytdlp(argv: list[str]) -> bool:
+    return Path(argv[0]).parent.name == "yt_dlp"
 
 
 # --- подделка HTTP Krisp ---
@@ -269,7 +282,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[Path, Paths, FakeKr
     (root / "bin").mkdir()
     (root / "bridge").mkdir()
     write_bin(root / "bin")
+    write_ytdlp(root / "pylib")
     monkeypatch.setenv("PATH", f"{root / 'bin'}{os.pathsep}{os.environ.get('PATH', '')}")
+    monkeypatch.setenv("PYTHONPATH", str(root / "pylib"))
     monkeypatch.setenv("FAKE_LOG", str(root / "calls.jsonl"))
     monkeypatch.setenv("BRIDGE_DIR", str(root / "bridge"))
     monkeypatch.delenv("BRIDGE_BROWSER", raising=False)
@@ -333,7 +348,7 @@ def test_serve_youtube_and_file_to_done(world: tuple[Path, Paths, FakeKrisp]) ->
     assert not (out_f / "slides").exists()
     assert media.read_bytes() == b"synthetic audio file"  # исходник владельца цел
 
-    ytdlp_runs = [c for c in calls(root) if Path(c[0]).name == "yt-dlp"]
+    ytdlp_runs = [c for c in calls(root) if is_ytdlp(c)]
     assert all(c[-1] == YT for c in ytdlp_runs)
     assert sum("-J" in c for c in ytdlp_runs) == 1
     assert sum("--write-subs" in c for c in ytdlp_runs) == 1

@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "Видео и звук по ссылке → расшифровка со временем слов (Krisp) и кадры; служба, CLI, строка меню"
 requires-python = ">=3.12"
 dependencies = [
-  "yt-dlp[default]>=2026.8.19",
+  "yt-dlp[default]>=2026.12.6",
   "pyyaml>=6.0",  # people.yaml вызывающего в rutube_mirror
   "pillow>=13.0.0",  # кадры слайдов (adapters/slide_frames.py)
   "numpy>=2.5.4",

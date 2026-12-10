@@ -28,7 +28,7 @@ import shutil
 import threading
 import time
 import traceback
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -93,9 +93,10 @@ KRISP_PROBE_EVERY = 24 * 3600.0
 KRISP_PROBE_SETTING = "krisp_probe_meeting"
 KRISP_LIMIT_SETTING = "krisp_limit_bytes"
 # Место в Krisp — кэш в `queue.krisp_space`: мост открывает в Chrome окно и отвечает около 10 с, поэтому в Krisp
-# ходим не чаще раза в полчаса (и вне очереди — после пробы, корзины и выгрузки).
+# ходим по плану раз в 2 часа, как к YouTube (владелец, 10.12), и вне плана — после пробы, корзины и выгрузки.
+# Операция `krisp_space` без `fresh` отдаёт кэш любой давности и в Krisp не ходит.
 KRISP_SPACE_KEY = "krisp_space"
-KRISP_SPACE_EVERY = 30 * 60.0
+KRISP_SPACE_EVERY = 2 * 60 * 60.0
 # Вход в YouTube — кэш в `queue.youtube` {logged_in, reason, checked}: спрашиваем мост не чаще раза в 2 часа, а ещё
 # после отказа «нет входа», после захода yt-dlp с cookies и по явной операции `youtube_login` (ADR 0006).
 YOUTUBE_KEY = "youtube"
@@ -115,8 +116,16 @@ PROBE_CLEARS = frozenset({E.SHAPE, E.NOT_LOGGED_IN, E.NO_BRIDGE, *retry.BRIDGE_P
 # Пауза задания из-за похожей записи в реестре: ждёт решения владельца (операция `decide`).
 DUPLICATE_REASON = "duplicate"
 DUPLICATE_LABEL = "Похоже, уже расшифровано"
+# Исполнитель ресурса и проба не умирают от сбоя (база, файлы, ошибка в коде службы): запись в журнал и пауза
+# `CRASH_PAUSE`; `CRASH_LIMIT` сбоев подряд — служба выходит с кодом 1, launchd её перезапустит (ServiceBroken).
+CRASH_PAUSE = 2.0
+CRASH_LIMIT = 5
 
 type Listener = Callable[[str, JSON], None]
+
+
+class ServiceBroken(RuntimeError):
+    """Исполнитель или проба упали `CRASH_LIMIT` раз подряд: служба останавливается, `serve` выходит с кодом 1."""
 
 
 class AlreadyDone(Exception):
@@ -227,6 +236,10 @@ class Service:
         self._yt_checking = False  # идёт `youtube_login`
         self._yt_busy: str | None = None  # `queue.youtube.busy`: "checking" | "launching" | None
         self._loop: asyncio.AbstractEventLoop | None = None
+        self._crash_pause = CRASH_PAUSE  # тесты ставят меньше
+        self._crash_limit = CRASH_LIMIT
+        # Причины паузы, которые не удалось записать в базу (диск полон): действуют до перезапуска или `resume`.
+        self._mem_pause: set[str] = set()
         if ports.youtube is not None:
             ports.youtube.observe(self._youtube_seen)
             ports.youtube.observe_launch(self._youtube_launching)
@@ -348,11 +361,11 @@ class Service:
                     raise AlreadyDone(view)
         job, existing = self.store.add(new, self._iso())
         # Заново: готовое задание уходит в cancelled (результат в папке вывода остаётся), ключ свободен.
-        # Незаконченное не трогаем: переход из done база проверяет сама (update с ожидаемым состоянием).
+        # Незаконченное не трогаем. Переход done → cancelled — по таблице (`_apply`), запись — с ожидаемым состоянием.
         # С `check` готовое задание дошло сюда, только если его папки результата уже нет: делаем заново без флага.
         redo = opts.again or opts.check
-        if existing and redo and self.store.update(job.id, S.DONE, self._iso(), state=S.CANCELLED):
-            self._job_changed(self._job(job.id))
+        if existing and redo and job.state is S.DONE and (gone := self._apply(job, S.DONE, S.CANCELLED)):
+            self._job_changed(gone)
             job, existing = self.store.add(new, self._iso())
         if not existing:
             self._job_changed(job)
@@ -400,23 +413,18 @@ class Service:
         if job is not None and job.state is S.DONE:
             self.store.registry_put(self._registry_entry(job), replace=True)
 
-    def sync_registry(self) -> int:
+    async def sync_registry(self) -> int:
         """Заполнение реестра задним числом, при старте службы: готовые задания базы, затем папки результатов
         (`<out_root>/*/meta.json`). Прежние строки не меняются, повтор ничего не добавляет. Ключ папки — из блока
         `source` (`<kind>:<id>`); без него (результаты до 09.12.2026) — `legacy:<имя папки>`: такая строка
-        участвует только в сверке по названию. Возвращает, сколько строк добавлено."""
-        added = 0
-        for job in self.store.in_states((S.DONE,)):
-            added += self.store.registry_put(self._registry_entry(job), replace=False)
+        участвует только в сверке по названию. Возвращает, сколько строк добавлено. Файлы читаются в потоке
+        (папок результатов бывают сотни), база — в цикле: соединение SQLite живёт в его потоке."""
+        done = self.store.in_states((S.DONE,))
+        entries = await asyncio.to_thread(lambda: [self._registry_entry(job) for job in done])
+        added = sum(self.store.registry_put(e, replace=False) for e in entries)
         known = self.store.registry_out_dirs()
-        root = self.paths.out_root
-        folders = sorted(p for p in root.iterdir() if p.is_dir()) if root.is_dir() else []
-        for d in folders:
-            if str(d) in known:
-                continue
-            entry = _folder_entry(d)
-            if entry is not None:
-                added += self.store.registry_put(entry, replace=False)
+        for entry in await asyncio.to_thread(_folder_entries, self.paths.out_root, known):
+            added += self.store.registry_put(entry, replace=False)
         return added
 
     def _similar(self, job: Job) -> JSON | None:
@@ -570,9 +578,10 @@ class Service:
             return job.id
         return None
 
-    def forget(self, job_id: int) -> None:
+    async def forget(self, job_id: int) -> None:
         """Убирает завершённое задание (done, cancelled, dead) из списка и базы. Папка результата остаётся.
-        Рабочая папка задания (`jobs/<id>`) уходит, если в ней нет неубранных встреч Krisp; с ними — отказ."""
+        Рабочая папка задания (`jobs/<id>`) уходит, если в ней нет неубранных встреч Krisp; с ними — отказ.
+        Папку удаляет поток: в ней бывают гигабайты кадров, цикл службы ждать не должен."""
         job = self._job(job_id)
         if job.state not in (S.DONE, S.CANCELLED, S.DEAD) or job_id in self._running:
             raise MTError(
@@ -585,7 +594,7 @@ class Service:
             raise MTError(E.INTERNAL, f"задание {job_id} изменилось одновременно с запросом, повторите")
         self._durations.pop(job_id, None)
         self._trash_retry_at.pop(job_id, None)
-        shutil.rmtree(d, True)
+        await asyncio.to_thread(shutil.rmtree, d, True)
         self._emit("job.removed", {"id": job_id})
         self._emit("queue.updated", self.queue_view())
 
@@ -660,23 +669,28 @@ class Service:
         return cached
 
     async def krisp_space(self, fresh: bool = False) -> JSON:
-        """Операция `krisp_space`: занятое место в Krisp — из кэша (`checked` — когда замерено). Идёт в Krisp
-        сама, только если кэша нет или просят `fresh`: мост открывает окно в Chrome и отвечает около 10 с."""
+        """Операция `krisp_space`: занятое место в Krisp — из кэша любой давности (`checked` — когда замерено;
+        план обновления — раз в `KRISP_SPACE_EVERY` и после своих загрузок и корзины). Идёт в Krisp сама, только
+        если кэша нет (один замер на всех, кто спросил одновременно) или просят `fresh`: мост открывает окно в
+        Chrome и отвечает около 10 с."""
         if self.ports.krisp is None:
             raise MTError(E.UNSUPPORTED, "место в Krisp: адаптер не подключён")
         cache = None if fresh else self._space_cache()
         if cache is not None:
             return cache
-        return await self._space_refresh()
+        return await self._space_refresh(only_missing=not fresh)
 
-    async def _space_refresh(self) -> JSON:
-        """Замер места в Krisp (в потоке) и запись кэша; ошибку отдаём вызывающему, старый кэш не трогаем."""
+    async def _space_refresh(self, *, only_missing: bool = False) -> JSON:
+        """Замер места в Krisp (в потоке) и запись кэша; ошибку отдаём вызывающему, старый кэш не трогаем.
+        `only_missing` — замер, только если кэш так и не появился, пока ждали чужой замер."""
         ops = self.ports.krisp
         if ops is None:
             raise MTError(E.UNSUPPORTED, "место в Krisp: адаптер не подключён")
         if self._space_lock is None:
             self._space_lock = asyncio.Lock()
         async with self._space_lock:
+            if only_missing and (cache := self._space_cache()) is not None:
+                return cache
             self._space_attempt = self._clock()
             limit = self._krisp_limit()
             space = await asyncio.to_thread(ops.space, limit)
@@ -685,7 +699,7 @@ class Service:
         return self._space_cache() or cached
 
     def _space_due(self) -> float:
-        """Сколько секунд до планового замера (0 — пора): кэш старше получаса или его нет."""
+        """Сколько секунд до планового замера (0 — пора): кэш старше `KRISP_SPACE_EVERY` или его нет."""
         cache = self.store.queue_get(KRISP_SPACE_KEY)
         raw = cast(JSON, cache).get("checked") if isinstance(cache, dict) else None
         last = max(self._space_attempt, _ts(raw) if isinstance(raw, str) else 0.0)
@@ -885,26 +899,50 @@ class Service:
     async def _prober(self) -> None:
         """Проба раз в сутки и самоуборка встреч старых заданий, пока служба работает (без адаптера — только уборка)."""
         self._loop = asyncio.get_running_loop()
-        while True:
+        await self._guarded("проба", self._probe_once)
+
+    async def _probe_once(self) -> None:
+        """Один проход пробы вместе с ожиданием следующего."""
+        try:
             await self.trash_stale()  # самоуборка dead и cancelled: одно задание за проход (раз в `_IDLE_WAKE` и реже)
-            if self.ports.youtube is not None and self._youtube_due() <= 0:
-                with contextlib.suppress(Exception):  # `youtube_login` сам превращает сбой моста в `null` и причину
-                    await self.youtube_login()
-            if self.ports.krisp is None:
-                await asyncio.sleep(_IDLE_WAKE)
-                continue
-            if self._space_due() <= 0:
-                with contextlib.suppress(Exception):  # мост недоступен — кэш остаётся, следующая попытка через полчаса
-                    await self._space_refresh()
-            wait = self._probe_due()
-            if wait > 0:
-                await asyncio.sleep(min(wait, _IDLE_WAKE))
-                continue
-            state = await self.krisp_probe()
-            if state.get("last_probe") is None:
-                # Тестовой встречи нет: проба пропущена, `last_probe` пуст и «пора» осталось бы навсегда — без этой
-                # паузы цикл крутился бы вхолостую. Задали встречу (`krisp_probe`) — проба идёт сразу там.
-                await asyncio.sleep(_IDLE_WAKE)
+        except Exception:  # уборка не держит пробу: следующая попытка — в следующий проход
+            _log_crash("самоуборка встреч")
+        if self.ports.youtube is not None and self._youtube_due() <= 0:
+            with contextlib.suppress(Exception):  # `youtube_login` сам превращает сбой моста в `null` и причину
+                await self.youtube_login()
+        if self.ports.krisp is None:
+            await asyncio.sleep(_IDLE_WAKE)
+            return
+        if self._space_due() <= 0:
+            with contextlib.suppress(Exception):  # мост недоступен — кэш остаётся, следующая попытка по плану
+                await self._space_refresh()
+        wait = self._probe_due()
+        if wait > 0:
+            await asyncio.sleep(min(wait, _IDLE_WAKE))
+            return
+        state = await self.krisp_probe()
+        if state.get("last_probe") is None:
+            # Тестовой встречи нет: проба пропущена, `last_probe` пуст и «пора» осталось бы навсегда — без этой
+            # паузы цикл крутился бы вхолостую. Задали встречу (`krisp_probe`) — проба идёт сразу там.
+            await asyncio.sleep(_IDLE_WAKE)
+
+    async def _guarded(self, name: str, once: Callable[[], Awaitable[None]]) -> None:
+        """Бесконечный цикл `once`, который не умирает от сбоя: журнал, для «диск полон» — пауза очереди, затем
+        пауза `_crash_pause`. Удачный проход обнуляет счёт; `_crash_limit` сбоев подряд — `ServiceBroken`."""
+        fails = 0
+        while True:
+            try:
+                await once()
+            except Exception as exc:
+                fails += 1
+                _log_crash(f"{name}: сбой {fails} из {self._crash_limit} подряд")
+                if _disk_full(exc):
+                    self._pause_for(MTError(E.DISK_FULL, _short(exc)))
+                if fails >= self._crash_limit:
+                    raise ServiceBroken(f"{name}: {fails} сбоев подряд, последний — {_short(exc)}") from exc
+                await asyncio.sleep(self._crash_pause)
+            else:
+                fails = 0
 
     # --- планировщик ---
 
@@ -921,23 +959,28 @@ class Service:
                     p.unlink(missing_ok=True)
 
     async def run(self, stop: asyncio.Event) -> None:
-        """Рабочий режим: по исполнителю на ресурс, пока не придёт `stop`."""
+        """Рабочий режим: по исполнителю на ресурс, пока не придёт `stop`. Исполнитель или проба сдались
+        (`ServiceBroken`) — остальные останавливаются, исключение уходит наружу: `serve` выходит с кодом 1."""
         self.recover()
         try:
-            self.sync_registry()
+            await self.sync_registry()
         except Exception:  # реестр не держит службу: без заполнения задним числом сверяются новые записи
             traceback.print_exc()
         # Один исполнитель на ресурс — это и есть «одно тяжёлое действие за раз» на каждом ресурсе.
         workers = [asyncio.create_task(self._worker(r)) for r in RESOURCES]
         workers.append(asyncio.create_task(self._prober()))
+        stopped = asyncio.create_task(stop.wait())
         try:
-            await stop.wait()
+            await asyncio.wait([stopped, *workers], return_when=asyncio.FIRST_COMPLETED)
         finally:
             for run in self._running.values():
                 run.stop.set()
-            for w in workers:
-                w.cancel()
-            await asyncio.gather(*workers, return_exceptions=True)
+            for t in (stopped, *workers):
+                t.cancel()
+            await asyncio.gather(stopped, *workers, return_exceptions=True)
+        for w in workers:
+            if not w.cancelled() and (exc := w.exception()) is not None:
+                raise exc
 
     async def drain(self, max_steps: int | None = None) -> int:
         """Шаги по одному, пока есть что делать (или `max_steps`); для тестов и разового прогона."""
@@ -956,14 +999,17 @@ class Service:
         return done
 
     async def _worker(self, resource: str) -> None:
-        while True:
-            wake = self._wake_event()
-            picked = self._pick(resource)
-            if picked is None:
-                with contextlib.suppress(TimeoutError):
-                    await asyncio.wait_for(wake.wait(), self._retry_wait() or _IDLE_WAKE)
-                continue
-            await self._execute(*picked)
+        await self._guarded(f"исполнитель {resource}", lambda: self._work_once(resource))
+
+    async def _work_once(self, resource: str) -> None:
+        """Один шаг ресурса или ожидание работы."""
+        wake = self._wake_event()
+        picked = self._pick(resource)
+        if picked is None:
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(wake.wait(), self._retry_wait() or _IDLE_WAKE)
+            return
+        await self._execute(*picked)
 
     def _wake_event(self) -> asyncio.Event:
         if self._wake is None:
@@ -1030,13 +1076,18 @@ class Service:
         started = self._iso()
         try:
             outcome = await asyncio.to_thread(self._run_step, job, step, run)
-        except MTError as err:
-            self._fail(job, step, started, err, None)
-        except OSError as exc:
-            code = E.DISK_FULL if exc.errno == errno.ENOSPC else E.INTERNAL
-            self._fail(job, step, started, MTError(code, str(exc)), traceback.format_exc())
         except Exception as exc:
-            self._fail(job, step, started, MTError(E.INTERNAL, repr(exc)), traceback.format_exc())
+            if run.stop.is_set():
+                # Шаг остановлен паузой или отменой (`StepInterrupted` или своя ошибка адаптера, как у ffmpeg кадров):
+                # ни попытки, ни перехода. После pause → resume задание снова в этом шаге, и CAS по шагу прошёл бы —
+                # попытка засчитала бы прерванный шаг. `StepInterrupted` без паузы — сбой адаптера, ниже как INTERNAL.
+                pass
+            elif isinstance(exc, MTError):
+                self._fail(job, step, started, exc, None)
+            else:
+                code = E.DISK_FULL if _disk_full(exc) else E.INTERNAL
+                text = str(exc) if isinstance(exc, OSError) or code == E.DISK_FULL else repr(exc)
+                self._fail(job, step, started, MTError(code, text), traceback.format_exc())
         else:
             self._succeed(job, step, started, outcome)
         finally:
@@ -1053,7 +1104,6 @@ class Service:
                 self._job_changed(current)
 
     def _succeed(self, job: Job, step: State, started: str, outcome: _Outcome) -> None:
-        self.store.add_attempt(Attempt(job.id, step, job.attempt + 1, started, self._iso(), True, None, None, None))
         fields: dict[str, object] = {"attempt": 0, "error_code": None, "error_message": None}
         if outcome.title:
             fields["title"] = outcome.title
@@ -1065,38 +1115,55 @@ class Service:
         if similar is not None:
             # Похоже на уже расшифрованное: ждём решения владельца, шаг — следующий после сведений.
             fields.update(pause_reason=DUPLICATE_REASON, duplicate=similar)
-            if self.store.update(job.id, step, self._iso(), **fields, step=outcome.next, state=S.PAUSED):
+            if self._apply(job, step, S.PAUSED, **fields, step=outcome.next):
+                self._attempt(job, step, started, None)
                 more = f" (и ещё {similar['count'] - 1})" if similar["count"] > 1 else ""
                 body = f"{similar['title']}, {_day(str(similar['done_at']))}{more}"
                 self._alert("warning", E.DUPLICATE, "Похоже, уже расшифровано", body, job.id)
             return
         # Паузу или отмену во время шага не перетираем: файл шага остался, шаг при возврате пропустится.
-        done = self.store.update(job.id, step, self._iso(), **fields, step=outcome.next, state=outcome.next)
-        if done is not None and done.state is S.DONE:
+        done = self._apply(job, step, outcome.next, **fields, step=outcome.next)
+        if done is None:
+            return
+        self._attempt(job, step, started, None)
+        if done.state is S.DONE:
             self._record_done(job.id)
 
     def _fail(self, job: Job, step: State, started: str, err: MTError, output: str | None) -> None:
+        """Ошибка шага. Попытка пишется только после удачной записи перехода: задание, которое за время шага
+        поставили на паузу или отменили, попытку не получает."""
         attempt = job.attempt + 1
-        self.store.add_attempt(
-            Attempt(job.id, step, attempt, started, self._iso(), False, err.code, err.message, output)
-        )
         kind = retry.classify(err.code)
         common: dict[str, object] = {"error_code": err.code, "error_message": err.message}
         if kind is retry.Kind.SYSTEM:
             # Шаг не засчитан: после снятия паузы задание продолжит этот же шаг.
-            if self.store.update(job.id, step, self._iso(), **common):
-                self._set_pause(add={err.code})
-                self._alert("critical", err.code, "Расшифровка на паузе", err.message, job.id)
+            if self._apply(job, step, None, **common):
+                self._attempt(job, step, started, err, output, attempt=attempt)
+                self._pause_for(err, job.id)
             return
         if kind is retry.Kind.PERMANENT or retry.exhausted(attempt, self._policy.max_attempts):
-            if self.store.update(job.id, step, self._iso(), **common, attempt=attempt, state=S.DEAD):
+            if self._apply(job, step, S.DEAD, **common, attempt=attempt):
+                self._attempt(job, step, started, err, output, attempt=attempt)
                 self._alert("warning", err.code, "Не получилось", f"{job.title}: {err.message}", job.id)
             return
         wait = retry.delay(attempt, self._rand, base=self._policy.base, cap=self._policy.cap)
-        self.store.update(
-            job.id, step, self._iso(), **common, attempt=attempt, next_try_at=self._iso(self._clock() + wait),
-            state=S.FAILED,
-        )  # fmt: skip
+        nxt = self._iso(self._clock() + wait)
+        if self._apply(job, step, S.FAILED, **common, attempt=attempt, next_try_at=nxt):
+            self._attempt(job, step, started, err, output, attempt=attempt)
+
+    def _attempt(  # noqa: PLR0913 — поля строки попытки, номер — только по имени
+        self, job: Job, step: State, started: str, err: MTError | None, output: str | None = None, *,
+        attempt: int | None = None,
+    ) -> None:  # fmt: skip
+        """Строка попытки шага: удача (`err` None) или ошибка с выводом."""
+        n = job.attempt + 1 if attempt is None else attempt
+        code, message = (err.code, err.message) if err is not None else (None, None)
+        self.store.add_attempt(Attempt(job.id, step, n, started, self._iso(), err is None, code, message, output))
+
+    def _pause_for(self, err: MTError, job_id: int | None = None) -> None:
+        """Системная ошибка: вся очередь на паузе с причиной — кодом ошибки — и `alert critical`."""
+        self._set_pause(add={err.code})
+        self._alert("critical", err.code, "Расшифровка на паузе", err.message, job_id)
 
     # --- шаги (в потоке) ---
 
@@ -1277,15 +1344,26 @@ class Service:
                 self.ports.cleaner.trash(str(m["meeting_id"]), seconds, ctx)
                 m["trashed"] = True
                 _write_meetings(d, total, meetings)  # каждая встреча — сразу: повтор не зовёт корзину заново
-        out = Path(job.out) if job.out else self.paths.out_root / jobkey.result_folder_name(job.created[:10], job.title)
+        out = Path(job.out) if job.out else self._result_dir(job)
         out.mkdir(parents=True, exist_ok=True)
+        # `meta.json` с ключом — сразу: папка занята этим заданием, повтор уборки после сбоя придёт в неё же, а не
+        # в «(2)». Хеш оставленного файла — из прошлого прохода, пока файл не положен заново.
+        kept_sha = _own_sha(out, job.key) if job.keep_media else None
+        _write_json(out / "meta.json", _result_meta(job, d, kept_sha))
         for name in ("words.json", "transcript.md", "quality.json"):
             if (d / name).is_file():
                 shutil.copy2(d / name, out / name)
-        # Исходный файл записи — до удаления media.* ниже; хеш нужен для meta.json.
-        known = job.key.removeprefix("file:") if job.key.startswith("file:") else None  # sha256 уже посчитан при add
-        sha = _keep_media(_need_media(d), out, known) if job.keep_media else None
-        _write_json(out / "meta.json", _result_meta(job, d, sha))
+        if job.keep_media:
+            # Исходный файл записи — до удаления media.* ниже. Рабочего media.* уже нет, а в результате он есть
+            # вместе с хешем — прошлый проход успел его положить и упал после удаления: копировать нечего.
+            src = _media(d)
+            if src is not None:
+                # sha256 файла уже посчитан при add
+                known = job.key.removeprefix("file:") if job.key.startswith("file:") else None
+                kept_sha = _keep_media(src, out, known)
+            elif kept_sha is None or not any(p.is_file() for p in out.glob("media.*")):
+                raise MTError(E.INTERNAL, "нет скачанной записи media.*")
+            _write_json(out / "meta.json", _result_meta(job, d, kept_sha))
         if (d / "slides").is_dir():
             shutil.copytree(d / "slides", out / "slides", dirs_exist_ok=True)
         # Медиа больше не нужно: качество проверено, результат скопирован (решение 29.11).
@@ -1293,6 +1371,18 @@ class Service:
             if f.is_file():
                 f.unlink()
         return out
+
+    def _result_dir(self, job: Job) -> Path:
+        """Папка результата `<out_root>/<дата>_<название>`. Занята другой записью (в `meta.json` другой ключ
+        `source` или `meta.json` нет) — первое свободное имя с « (2)», « (3)»…; своя (тот же ключ, `again`) —
+        она же, результат перезаписывается."""
+        base = jobkey.result_folder_name(job.created[:10], job.title)
+        n = 1
+        while True:
+            out = self.paths.out_root / (base if n == 1 else f"{base} ({n})")
+            if not out.exists() or _folder_key(out) == job.key:
+                return out
+            n += 1
 
     # --- служебное ---
 
@@ -1303,24 +1393,40 @@ class Service:
         return job
 
     def _move(self, job: Job, dst: State, **fields: object) -> Job:
-        """Переход по таблице: состояние и шаг (у рабочих состояний шаг = состояние)."""
-        transition(job.state, dst)
+        """Переход команды клиента или планировщика: состояние и шаг (у рабочих состояний шаг = состояние).
+        Задание успело измениться — `INTERNAL` «повторите»."""
         if dst not in (S.PAUSED, S.FAILED, S.DEAD) and dst not in FINAL:
             fields["step"] = dst
-        updated = self.store.update(job.id, job.state, self._iso(), **fields, state=dst)
+        updated = self._apply(job, job.state, dst, **fields)
         if updated is None:
             raise MTError(E.INTERNAL, f"задание {job.id} изменилось одновременно с запросом, повторите")
         return updated
 
+    def _apply(self, job: Job, expect: State, dst: State | None, **fields: object) -> Job | None:
+        """Единственное место, где меняется состояние задания: проверка перехода `expect → dst` по таблице
+        (`core/states.py`, недопустимый — `TransitionError`) и запись с ожидаемым состоянием (CAS): задание уже не в
+        `expect` — None, ничего не записано. `dst` None — только поля, состояние прежнее."""
+        if dst is None:
+            return self.store.update(job.id, expect, self._iso(), **fields)
+        transition(expect, dst)
+        return self.store.update(job.id, expect, self._iso(), **fields, state=dst)
+
     def _pause_reasons(self) -> set[str]:
         raw = self.store.queue_get("pause_reasons")
-        return {str(r) for r in cast(list[object], raw)} if isinstance(raw, list) else set()
+        stored: set[str] = {str(r) for r in cast(list[object], raw)} if isinstance(raw, list) else set()
+        return stored | self._mem_pause
 
     def _set_pause(self, *, add: set[str] | None = None, remove: set[str] | None = None) -> None:
+        """Причины паузы очереди. Не вышло записать в базу (диск полон) — причина держится в памяти службы."""
         before = self._pause_reasons()
         after = (before | (add or set())) - (remove or set())
+        self._mem_pause -= remove or set()
         if after != before:
-            self.store.queue_set("pause_reasons", sorted(after))
+            try:
+                self.store.queue_set("pause_reasons", sorted(after))
+            except Exception:
+                _log_crash("пауза очереди не записана в базу — держу её в памяти")
+                self._mem_pause |= add or set()
         self._emit("queue.updated", self.queue_view())
         self._notify()
 
@@ -1394,6 +1500,12 @@ def _day(iso: str) -> str:
         return iso
 
 
+def _folder_entries(root: Path, known: set[str]) -> list[RegistryEntry]:
+    """Строки реестра из папок результатов `root`, кроме уже известных (`known` — пути); вызывать в потоке."""
+    folders = sorted(p for p in root.iterdir() if p.is_dir()) if root.is_dir() else []
+    return [e for d in folders if str(d) not in known and (e := _folder_entry(d)) is not None]
+
+
 def _folder_entry(d: Path) -> RegistryEntry | None:
     """Строка реестра из папки результата (`meta.json`): ключ — из блока `source`, без него — `legacy:<папка>`;
     дата — время `meta.json`. Нет `meta.json` или он не читается — None."""
@@ -1420,6 +1532,29 @@ def _folder_entry(d: Path) -> RegistryEntry | None:
         source_url=url if isinstance(url, str) and url else None,
         lang=lang if isinstance(lang, str) and lang else None,
     )
+
+
+def _folder_key(d: Path) -> str | None:
+    """Ключ записи папки результата из блока `source` её `meta.json` (`<kind>:<id>`); нет или не читается — None."""
+    try:
+        meta = _read_json(d / "meta.json")
+    except (OSError, ValueError, MTError):
+        return None
+    raw = meta.get("source")
+    source = cast(JSON, raw) if isinstance(raw, dict) else {}
+    kind, ident = source.get("kind"), source.get("id")
+    return f"{kind}:{ident}" if isinstance(kind, str) and kind and isinstance(ident, str) and ident else None
+
+
+def _own_sha(out: Path, key: str) -> str | None:
+    """`sha256` оставленного файла записи из `meta.json` папки результата, если папка этого же ключа."""
+    if _folder_key(out) != key:
+        return None
+    try:
+        sha = _read_json(out / "meta.json").get("sha256")
+    except (OSError, ValueError, MTError):
+        return None
+    return sha if isinstance(sha, str) and sha else None
 
 
 def _keep_media(src: Path, out: Path, known_sha: str | None = None) -> str:
@@ -1497,6 +1632,26 @@ def _space_text(space: JSON) -> str:
     if isinstance(used, int) and isinstance(limit, int) and limit > 0:
         return f"Занято {used / 1e9:.1f} из {limit / 1e9:.0f} ГБ: уберите старые встречи из Krisp."
     return "Места почти нет: уберите старые встречи из Krisp."
+
+
+def _log_crash(what: str) -> None:
+    """Сбой цикла службы — в журнал (`service.log` под launchd): что упало и полный след текущего исключения."""
+    print(f"[{datetime.now():%H:%M:%S}] сбой: {what}", flush=True)
+    traceback.print_exc()
+
+
+def _disk_full(exc: BaseException) -> bool:
+    """Нет места на диске: `OSError` ENOSPC или SQLite «database or disk is full» (`SQLITE_FULL`). Без импорта
+    sqlite3 — `app` с базой напрямую не работает: имя кода SQLite и текст есть у самого исключения."""
+    if isinstance(exc, OSError) and exc.errno == errno.ENOSPC:
+        return True
+    name = getattr(exc, "sqlite_errorname", None)
+    return name == "SQLITE_FULL" or "disk is full" in str(exc).lower()
+
+
+def _short(exc: BaseException) -> str:
+    """Короткий текст исключения для журнала и уведомления: класс и сообщение, до 300 знаков."""
+    return f"{type(exc).__name__}: {exc}"[:300]
 
 
 def _ts(iso: str) -> float:
