@@ -51,8 +51,13 @@ class Fetcher(Protocol):
         """Готовые субтитры площадки в формате `words.json` (engine="subtitles") или None, если их нет."""
         ...
 
-    def fetch(self, source: str, dest_dir: Path, ctx: StepContext) -> Path:
-        """Скачивает запись в пустую папку `dest_dir` и возвращает путь к файлу `media.<расширение>` в ней."""
+    def fetch(
+        self, source: str, dest_dir: Path, ctx: StepContext, frames: str = "slides", keep_media: bool = True
+    ) -> Path:
+        """Скачивает запись в пустую папку `dest_dir` и возвращает путь к файлу `media.<расширение>` в ней.
+
+        `frames` — режим кадров задания, `keep_media` — класть ли исходник в результат: `frames == "none"` без
+        `keep_media` — видео не нужно, площадка отдаёт только звук (`fetchers.audio_only`)."""
         ...
 
 

@@ -74,6 +74,7 @@ class Fakes:
         self.uploaded: list[str] = []
         self.languages: list[str] = []  # язык каждой загрузки
         self.trashed: list[str] = []
+        self.fetch_args: list[tuple[str, bool]] = []  # (режим кадров, keep_media) каждого скачивания
         self.trash_seconds: list[float | None] = []  # длина куска, переданная уборке
         self._lock = threading.Lock()
         self._active: Counter[str] = Counter()
@@ -122,11 +123,14 @@ class FakeFetcher:
         self.f.hit("subtitles")
         return self.f.subs
 
-    def fetch(self, source: str, dest_dir: Path, ctx: StepContext) -> Path:
+    def fetch(
+        self, source: str, dest_dir: Path, ctx: StepContext, frames: str = "slides", keep_media: bool = True
+    ) -> Path:
         ctx.progress(0.5, "Скачиваю: половина")
         out = dest_dir / "media.mp4"
         out.write_bytes(b"synthetic media")
         self.f.hit("fetch")
+        self.f.fetch_args.append((frames, keep_media))
         ctx.progress(1.0)
         return out
 

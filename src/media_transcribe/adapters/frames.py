@@ -6,7 +6,13 @@
 - slides, describe (`Plan.detect`): один проход ffmpeg, кадр в секунду в две ветки — ч/б проба в stdout
   (`core.SlideDetector` решает, новый ли слайд) и jpg в `_work`; кадры не-слайдов удаляются по ходу.
   describe ещё отбрасывает кадр, текст которого почти тот же, что у предыдущего (`core.same_text`).
-- screen: `select` по сцене ffmpeg, затем dHash; interval: кадр каждые N с.
+- screen — то же, что slides (`SlideDetector`): запись экрана меняет текст на одном фоне, оценка сцены ffmpeg и
+  dHash этого не видят (замеры 10.12: 0,006–0,008 и 0–1);
+- interval: кадр каждые N с.
+
+Разбор видео — `-skip_frame noref -threads 4` перед `-i`: декодер пропускает кадры, на которые никто не
+ссылается (B-кадры), и работает в 4 потока. Проба (кадр в секунду) и jpg от этого не меняются: сверено на
+синтетике 5 мин 1080p с `-bf 2` (байты проб те же, CPU 26 → 18 с).
 """
 
 import importlib
@@ -27,11 +33,14 @@ from ..app.ports import StepContext
 from ..core import errors as E
 from ..core import frames as core
 from ..core.errors import MTError
+from . import ffmpeg
 
 _PTS = re.compile(r"pts_time:\s*(-?[\d.]+)")
 GRACE = 5.0  # отмена: `q` → 5 с → SIGTERM группе → SIGKILL (docs/architecture.md, «Нагрузка»)
 TIMEOUT = 6 * 3600
 _HEAD = ["ffmpeg", "-nostdin", "-nostats", "-hide_banner", "-loglevel", "info"]
+_DECODE = ["-skip_frame", "noref", "-threads", "4"]  # опции входа: стоят перед `-i`
+PROGRESS_EVERY = 5.0  # с: как часто detect сообщает ход шага
 
 type Ocr = Callable[[Path], str]
 
@@ -100,9 +109,22 @@ def _times(log: Path) -> list[float]:
 
 
 def cut(media: Path, work: Path, plan: core.Plan, ctx: StepContext) -> list[tuple[float, Path]]:
-    """screen, interval: ffmpeg → `work/f_00001.jpg…` и время каждого кадра, по порядку."""
+    """interval (план без `detect`): ffmpeg → `work/f_00001.jpg…` и время каждого кадра, по порядку."""
     log = work / "ffmpeg.log"
-    cmd = [*_HEAD, "-i", str(media), "-an", "-sn", "-vf", core.video_filter(plan), "-fps_mode", "vfr", "-q:v", "4"]
+    cmd = [
+        *_HEAD,
+        *_DECODE,
+        "-i",
+        str(media),
+        "-an",
+        "-sn",
+        "-vf",
+        core.video_filter(plan),
+        "-fps_mode",
+        "vfr",
+        "-q:v",
+        "4",
+    ]
     cmd += ["-y", str(work / "f_%05d.jpg")]
     _run_ffmpeg(cmd, log, ctx)
     times = _times(log)
@@ -113,9 +135,13 @@ def cut(media: Path, work: Path, plan: core.Plan, ctx: StepContext) -> list[tupl
 
 
 def detect(media: Path, work: Path, ctx: StepContext) -> list[tuple[float, Path]]:
-    """slides, describe: кадр в секунду, `core.SlideDetector` на пробах → кадры новых слайдов и их время."""
+    """slides, screen, describe: кадр в секунду, `core.SlideDetector` на пробах → кадры новых слайдов и их время.
+
+    Ход шага — `ctx.progress(проб / длительность)` раз в `PROGRESS_EVERY` с; длительность неизвестна — без доли."""
     log = work / "ffmpeg.log"
-    cmd = [*_HEAD, "-i", str(media), "-an", "-sn", "-filter_complex", core.detect_filter()]
+    total = ffmpeg.duration(media) or 0.0
+    next_report = time.monotonic() + PROGRESS_EVERY
+    cmd = [*_HEAD, *_DECODE, "-i", str(media), "-an", "-sn", "-filter_complex", core.detect_filter()]
     cmd += ["-map", "[probe]", "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "gray", "pipe:1"]
     cmd += ["-map", "[jpg]", "-fps_mode", "passthrough", "-q:v", "4", "-y", str(work / "f_%05d.jpg")]
     size = core.PROBE_WIDTH * core.PROBE_HEIGHT
@@ -146,6 +172,9 @@ def detect(media: Path, work: Path, ctx: StepContext) -> list[tuple[float, Path]
             frame = np.frombuffer(buf, dtype=np.uint8).reshape(core.PROBE_HEIGHT, core.PROBE_WIDTH)
             seen += 1
             settle(detector.push(frame), max(0, seen - core.LIVE_WINDOW))
+            if total > 0 and time.monotonic() >= next_report:
+                ctx.progress(seen / core.PROBE_FPS / total, "Кадры: нарезаю")
+                next_report = time.monotonic() + PROGRESS_EVERY
         proc.wait()
     _check_exit(proc, log)
     settle(detector.finish(), seen)

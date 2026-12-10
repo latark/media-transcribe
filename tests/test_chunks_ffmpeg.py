@@ -116,7 +116,9 @@ class FileFetcher(FakeFetcher):
         super().__init__(f)
         self.src = src
 
-    def fetch(self, source: str, dest_dir: Path, ctx: StepContext) -> Path:
+    def fetch(
+        self, source: str, dest_dir: Path, ctx: StepContext, frames: str = "slides", keep_media: bool = True
+    ) -> Path:
         out = dest_dir / "media.mp3"
         shutil.copyfile(self.src, out)
         self.f.hit("fetch")

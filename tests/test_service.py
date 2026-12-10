@@ -16,7 +16,7 @@ from media_transcribe.adapters.fetchers import LocalMedia
 from media_transcribe.adapters.store import SQLiteStore
 from media_transcribe.app.paths import Paths
 from media_transcribe.app.ports import JSON, Job, Options, Probe, StepContext
-from media_transcribe.app.service import RetryPolicy, Service
+from media_transcribe.app.service import RetryPolicy, Service, _Run  # pyright: ignore[reportPrivateUsage]
 from media_transcribe.core import errors as E
 from media_transcribe.core.errors import MTError
 from media_transcribe.core.states import STEPS, State
@@ -787,7 +787,9 @@ class _LocalFetcher:
     def subtitles(self, source: str, auto: bool, ctx: StepContext) -> JSON | None:
         return None
 
-    def fetch(self, source: str, dest_dir: Path, ctx: StepContext) -> Path:
+    def fetch(
+        self, source: str, dest_dir: Path, ctx: StepContext, frames: str = "slides", keep_media: bool = True
+    ) -> Path:
         return self.local.fetch(source, dest_dir, ctx)
 
 
@@ -847,3 +849,59 @@ def test_keep_media_survives_service_restart(tmp_path: Path) -> None:
     second = Env(tmp_path)
     assert second.job(job.id).keep_media is True
     assert (_done_out(second, job) / "media.mp4").is_file()
+
+
+# --- скачивание знает про кадры и keep_media; ход шага; sha256 файла ---
+
+
+@pytest.mark.parametrize(
+    ("frames", "keep_media"),
+    [("none", False), ("none", True), ("screen", False), ("slides", False)],  # none без keep_media — звук
+)
+def test_fetch_gets_frames_mode_and_keep_media(tmp_path: Path, frames: str, keep_media: bool) -> None:
+    env = Env(tmp_path)
+    _done_out(env, env.add(frames=frames, keep_media=keep_media))
+    assert env.fakes.fetch_args == [(frames, keep_media)]
+
+
+def test_progress_with_same_label_is_throttled_per_job(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    env = Env(tmp_path)
+    job = env.add()
+    now = [100.0]
+    monkeypatch.setattr("media_transcribe.app.service.time.monotonic", lambda: now[0])
+    loop = asyncio.new_event_loop()
+    step = env.service._on_progress  # pyright: ignore[reportPrivateUsage]
+    env.service._running[job.id] = _Run(job.id, S.FRAMES, loop, step)  # pyright: ignore[reportPrivateUsage]
+
+    def sent() -> int:
+        return sum(1 for e, _ in env.events if e == "job.updated")
+
+    base = sent()
+    step(job.id, 0.1, "Кадры: нарезаю")
+    step(job.id, 0.2, "Кадры: нарезаю")  # та же подпись, меньше секунды — не рассылается
+    now[0] += 0.5
+    step(job.id, 0.3, "Кадры: нарезаю")
+    assert sent() - base == 1
+    assert env.service._running[job.id].fraction == 0.3  # pyright: ignore[reportPrivateUsage]  # состояние — всегда
+    step(job.id, 0.4, "Кадры: сравниваю")  # новая подпись — сразу
+    assert sent() - base == 2
+    now[0] += 1.0
+    step(job.id, 0.5, "Кадры: сравниваю")  # секунда прошла
+    assert sent() - base == 3
+    loop.close()
+
+
+def test_keep_media_for_file_does_not_hash_again(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    f = tmp_path / "rec.mp4"
+    f.write_bytes(b"local recording bytes")
+    sha = hashlib.sha256(b"local recording bytes").hexdigest()
+    env = Env(tmp_path)
+    env.service.ports = replace(env.fakes.ports, fetcher=_LocalFetcher())
+    job = env.add(str(f), keep_media=True, frames="none")  # sha256 считается здесь, один раз
+    assert job.key == f"file:{sha}"
+
+    def boom(path: Path) -> str:
+        raise AssertionError(f"sha256 посчитан второй раз: {path}")
+
+    monkeypatch.setattr("media_transcribe.app.service._sha256", boom)
+    assert _meta(_done_out(env, job))["sha256"] == sha
