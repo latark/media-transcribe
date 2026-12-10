@@ -1,6 +1,7 @@
 """Команда `media-transcribe` (docs/architecture.md, «CLI»).
 
-Всё, кроме `serve`, `install`, `uninstall` и `doctor`, идёт в службу через сокет (ADR 0004: пишет только служба).
+Всё, кроме `serve`, `install`, `uninstall` (с `--dry-run`, `--purge` — adapters/purge.py) и `doctor`, идёт в
+службу через сокет (ADR 0004: пишет только служба).
 Коды выхода: 0 — готово, 1 — служба ответила ошибкой, 2 — неверные аргументы, 3 — служба не запущена,
 4 — `add`: запись уже расшифрована (реестр), задание не поставлено; заново — `add --again`,
 5 — `add --wait`: задание не дошло до готовности (failed, dead, cancelled или ждёт решения `decide`),
@@ -25,7 +26,7 @@ from pathlib import Path
 from typing import NoReturn, cast
 
 from . import __version__
-from .adapters import doctor, fetchers, krisp_probe, krisp_steps, launchagent
+from .adapters import doctor, fetchers, krisp_probe, krisp_steps, launchagent, purge
 from .adapters.audio import FfmpegAudio
 from .adapters.bridge import Bridge
 from .adapters.chrome_profile import ChromeProfileLauncher
@@ -181,7 +182,20 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 — по стр�
 
     sub.add_parser("serve", help="служба (её запускает launchd)")
     sub.add_parser("install", help="поставить LaunchAgent")
-    sub.add_parser("uninstall", help="убрать LaunchAgent")
+    un = sub.add_parser(
+        "uninstall",
+        help="убрать LaunchAgent; с --purge — и всё остальное, с --dry-run — показать, что уберёт",
+        description="Без флагов убирает только службу (LaunchAgent). --purge убирает ещё приложение в ~/Applications, "
+        "корень службы (MT_HOME), журнал, команду uv tool и ссылку навыка. Никогда не трогает папку результатов "
+        "(MT_OUT), сертификат подписи и ключ Krisp: как убрать их вручную, команда печатает.",
+    )
+    un.add_argument("--dry-run", action="store_true", help="напечатать, что убрал бы --purge, и что из этого есть; "
+                    "ничего не трогать")  # fmt: skip
+    un.add_argument("--purge", action="store_true", help="убрать службу, приложение, корень службы, журнал, uv tool "
+                    "и ссылку навыка; без терминала нужен --yes")  # fmt: skip
+    un.add_argument(
+        "--yes", action="store_true", help="с --purge: не спрашивать подтверждения (обязателен без терминала)"
+    )
     return p
 
 
@@ -196,6 +210,8 @@ def main(argv: list[str] | None = None) -> int:  # noqa: PLR0911 — по вых
     cmd: str = args.cmd
     if cmd == "serve":
         return run_serve(paths, real_ports(paths))
+    if cmd == "uninstall" and (args.dry_run or args.purge):
+        return purge.run_purge(paths, dry_run=args.dry_run, yes=args.yes)
     if cmd in ("install", "uninstall"):
         return _launch(cmd, paths)
     if cmd == "doctor":

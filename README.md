@@ -19,7 +19,14 @@
 
 ```bash
 git clone https://github.com/latark/media-transcribe && cd media-transcribe
-brew install ffmpeg tesseract tesseract-lang deno
+make bootstrap                      # программы из Brewfile, uv sync, служба, приложение, команда, навык, проверка
+```
+
+Без приложения в строке меню (нет Xcode Command Line Tools) — `make bootstrap ARGS=--no-app`. Каждый шаг можно
+повторять: сделанное пропускается, а в конце видно, что осталось. По шагам, вручную:
+
+```bash
+brew bundle --file Brewfile         # или: brew install ffmpeg tesseract tesseract-lang deno
 uv sync
 uv run media-transcribe install     # служба: LaunchAgent, стартует при входе в систему
 uv run media-transcribe status      # ожидается: «очередь: работает; выполняется 0, ждёт 0»
@@ -43,7 +50,7 @@ uv run media-transcribe add "https://www.youtube.com/watch?v=<id>" --wait
 
 - [docs/usage.md](docs/usage.md) — как пользоваться: ссылки и файлы, язык, кадры, дубли, спикеры, пауза, агенты,
   коды выхода;
-- [docs/install.md](docs/install.md) — установка, обновление, удаление, «если что-то не так»;
+- [docs/install.md](docs/install.md) — установка, обновление, удаление (`uninstall --dry-run`, `--purge`), «если что-то не так»;
 - [docs/reference/cli.md](docs/reference/cli.md) — справка по всем командам (создаётся из кода);
 - [docs/improvements.md](docs/improvements.md) — что можно улучшить;
 - [docs/architecture.md](docs/architecture.md) — устройство; [docs/reference/protocol.md](docs/reference/protocol.md) —
