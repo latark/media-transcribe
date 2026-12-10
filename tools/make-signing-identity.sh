@@ -10,7 +10,7 @@ NAME="media-transcribe dev"
 KEYCHAIN="$HOME/Library/Keychains/login.keychain-db"
 
 if security find-identity -p codesigning 2>/dev/null | grep -q "\"$NAME\""; then
-  echo "Сертификат «$NAME» уже есть в связке — ничего не делаю."
+  echo "Сертификат «${NAME}» уже есть в связке — ничего не делаю."
   exit 0
 fi
 
@@ -38,5 +38,5 @@ CNF
   -out "$WORK/id.p12" -passout "pass:$PASS" -name "$NAME"
 
 security import "$WORK/id.p12" -k "$KEYCHAIN" -P "$PASS" -T /usr/bin/codesign
-echo "Готово: сертификат «$NAME» в связке login. Проверка: security find-identity -p codesigning"
+echo "Готово: сертификат «${NAME}» в связке login. Проверка: security find-identity -p codesigning"
 echo "Если codesign спросит пароль связки при первой сборке — «Всегда разрешать»."
