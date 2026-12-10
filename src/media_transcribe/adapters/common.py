@@ -5,37 +5,66 @@
 без окружения проекта.
 """
 
-import os
+import logging
 import re
 import ssl
 import sys
 import urllib.error
 from collections.abc import Callable
 from datetime import datetime
+from pathlib import Path
 
 type Log = Callable[[str], object]
 
 CAFILE = "/etc/ssl/cert.pem"
 REASON_MAX = 200
-_LINK = re.compile(r"[a-z][a-z0-9+.-]*://\S+", re.I)
+_LINK = re.compile(r"[a-z][a-z0-9+.-]*://\S+", re.IGNORECASE)
 
 # yt-dlp — модулем из окружения службы, а не первым `yt-dlp` в PATH: под launchd PATH другой, а версия из
 # `uv.lock` (её обновляет `uv lock --upgrade-package yt-dlp`) — та, с которой служба проверена. Без `-P` Python:
 # у yt-dlp свой `-P <папка>`, и один флаг дважды в команде путал бы её разбор (подделки в тестах ищут `-P`).
 YTDLP: tuple[str, ...] = (sys.executable, "-m", "yt_dlp")
 # Диск полон: «No space left on device», «[Errno 28]» в выводе программы (yt-dlp, ffmpeg) — `DISK_FULL`, пауза очереди.
-NO_SPACE = re.compile(r"no space left|errno 28", re.I)
+NO_SPACE = re.compile(r"no space left|errno 28", re.IGNORECASE)
 
 
-def log(msg: str) -> None:
-    """Строка журнала `[ЧЧ:ММ:СС] текст` — как `log()` в expert-corpus/add.py."""
-    print(f"[{datetime.now():%H:%M:%S}] {msg}", flush=True)
+class _StdoutHandler(logging.Handler):
+    """Пишет в `sys.stdout` на момент записи (а не на момент создания): под тестами и перенаправлением поток
+    подменяют, как у `logging.lastResort`. Каждая строка сбрасывается сразу (служба под launchd пишет в файл)."""
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            print(self.format(record), file=sys.stdout, flush=True)
+        except Exception:  # журнал не должен ронять службу; ошибку разбирает `logging`
+            self.handleError(record)
+
+
+class _Format(logging.Formatter):
+    """`[ЧЧ:ММ:СС] текст`, время — местное с поясом (`astimezone`), как строка журнала expert-corpus/add.py."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        stamp = datetime.fromtimestamp(record.created).astimezone()
+        return f"[{stamp:%H:%M:%S}] {record.getMessage()}"
+
+
+_logger = logging.getLogger(__name__)
+_logger.setLevel(logging.INFO)
+_logger.propagate = False
+if not _logger.handlers:
+    _handler = _StdoutHandler()
+    _handler.setFormatter(_Format())
+    _logger.addHandler(_handler)
+
+
+def log(msg: str, level: int = logging.INFO) -> None:
+    """Строка журнала `[ЧЧ:ММ:СС] текст` в stdout; `level` — уровень `logging` (по умолчанию INFO)."""
+    _logger.log(level, "%s", msg)
 
 
 def ssl_context() -> ssl.SSLContext:
     """python.org-сборка Python не видит системные сертификаты: берём /etc/ssl/cert.pem, если он есть
     (на Linux его нет — тогда сертификаты по умолчанию)."""
-    return ssl.create_default_context(cafile=CAFILE if os.path.exists(CAFILE) else None)
+    return ssl.create_default_context(cafile=CAFILE if Path(CAFILE).exists() else None)
 
 
 def net_reason(exc: BaseException) -> str:

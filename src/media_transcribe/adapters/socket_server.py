@@ -10,11 +10,11 @@
 import asyncio
 import contextlib
 import json
+import logging
 import os
 import socket
 import traceback
 from collections.abc import Awaitable, Callable
-from datetime import datetime
 from pathlib import Path
 from typing import Any, cast
 
@@ -25,6 +25,7 @@ from ..app.service import AlreadyDone, Service
 from ..core import errors as E
 from ..core import protocol
 from ..core.errors import MTError
+from .common import log
 
 LINE_LIMIT = 1 << 20
 QUEUE_LIMIT = 1000
@@ -109,7 +110,7 @@ class Server:
             while not pump.done():
                 try:
                     line = await reader.readline()
-                except (ValueError, asyncio.LimitOverrunError):
+                except ValueError, asyncio.LimitOverrunError:
                     conn.send(_error(None, E.BAD_REQUEST, f"строка длиннее {LINE_LIMIT} байт"))
                     break
                 if not line:
@@ -131,7 +132,7 @@ class Server:
         """Обрабатывает строку; False — закрыть соединение."""
         try:
             msg = json.loads(line)
-        except (UnicodeDecodeError, json.JSONDecodeError):
+        except UnicodeDecodeError, json.JSONDecodeError:
             conn.send(_error(None, E.BAD_REQUEST, "строка — не JSON"))
             return True
         if not isinstance(msg, dict):
@@ -193,7 +194,7 @@ def hello_result() -> JSON:
 
 
 def _log_internal(op: str) -> None:
-    print(f"[{datetime.now():%H:%M:%S}] сбой операции {op}:", flush=True)
+    log(f"сбой операции {op}:", logging.ERROR)
     traceback.print_exc()
 
 
