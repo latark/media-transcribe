@@ -1,6 +1,7 @@
 """Настоящий unix-сокет во временной папке: hello, add, дубль, subscribe, ошибки, права."""
 
 import asyncio
+import contextlib
 import json
 import shutil
 import stat
@@ -72,6 +73,7 @@ async def running(
     try:
         yield paths, service
     finally:
+        await _close_conns()
         stop.set()
         if task:
             await task
@@ -79,9 +81,23 @@ async def running(
         store.close()
 
 
+_open_conns: list[Conn] = []
+
+
+async def _close_conns() -> None:
+    """Клиентские соединения теста закрываются при выходе из `running` (иначе ResourceWarning «unclosed»)."""
+    while _open_conns:
+        writer = _open_conns.pop().writer
+        writer.close()
+        with contextlib.suppress(OSError):
+            await writer.wait_closed()
+
+
 async def connect(paths: Paths) -> Conn:
     reader, writer = await asyncio.open_unix_connection(str(paths.socket))
-    return Conn(reader, writer)
+    conn = Conn(reader, writer)
+    _open_conns.append(conn)
+    return conn
 
 
 def test_hello_add_duplicate_subscribe(short_root: Path) -> None:

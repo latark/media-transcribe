@@ -134,7 +134,7 @@ def is_ytdlp(argv: list[str]) -> bool:
 
 
 class Resp(io.BytesIO):
-    def __enter__(self) -> "Resp":
+    def __enter__(self) -> Resp:
         return self
 
     def __exit__(self, *exc: object) -> None:
@@ -264,7 +264,7 @@ class Running:
             self.error = exc
             self.ready.set()
 
-    def __enter__(self) -> "Running":
+    def __enter__(self) -> Running:
         self.thread.start()
         assert self.ready.wait(10)
         assert self.error is None, self.error
@@ -274,6 +274,8 @@ class Running:
         if self.stop is not None:
             self.loop.call_soon_threadsafe(self.stop.set)
         self.thread.join(15)
+        if not self.thread.is_alive():
+            self.loop.close()
 
 
 @pytest.fixture

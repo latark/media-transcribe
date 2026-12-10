@@ -25,6 +25,13 @@ def test_schema_and_wal(tmp_path: Path) -> None:
     SQLiteStore(tmp_path / "q.sqlite3").close()
 
 
+def test_context_manager_closes_connection(tmp_path: Path) -> None:
+    with SQLiteStore(tmp_path / "q.sqlite3") as store:
+        assert store.schema_version() == SCHEMA_VERSION
+    with pytest.raises(sqlite3.ProgrammingError):
+        store.schema_version()
+
+
 def test_newer_schema_refused(tmp_path: Path) -> None:
     db = sqlite3.connect(tmp_path / "q.sqlite3")
     db.execute(f"PRAGMA user_version={SCHEMA_VERSION + 1}")

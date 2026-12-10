@@ -28,25 +28,35 @@ dev = [
   "ruff>=0.17.3",
   "import-linter>=2.3",
   "types-pyyaml>=6.0",
+  "pytest-timeout>=2.4",
+  "pytest-cov>=7.0",
 ]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+addopts = ["-ra", "--strict-markers", "--strict-config"]
+filterwarnings = ["error"]
+timeout = 120
 
+# tools/ в проверке, но два скрипта (krisp_trash, krisp_words) перенесены из expert-corpus как есть и разбирают
+# нетипизированный JSON страницы Krisp: у них `# pyright: basic` в шапке, строгий режим — только для остального
 [tool.pyright]
-pythonVersion = "3.12"
+pythonVersion = "3.14"
 typeCheckingMode = "strict"
-include = ["src", "tests"]
+include = ["src", "tests", "tools"]
 venvPath = "."
 venv = ".venv"
 
 [tool.ruff]
 line-length = 120
-target-version = "py312"
+target-version = "py314"
 
 [tool.ruff.lint]
-select = ["E", "F", "B", "I", "UP", "SIM", "PL", "RUF", "S"]
-ignore = ["RUF001", "RUF002", "RUF003", "PLR2004"]
+select = ["E", "F", "B", "I", "UP", "SIM", "PL", "RUF", "S", "DTZ", "PTH", "ASYNC", "PERF", "C4", "PIE", "FURB", "LOG", "G", "TRY301", "C90"]
+ignore = ["RUF001", "RUF002", "RUF003", "PLR2004", "TRY003", "EM"]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 15
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101", "PLR2004", "S603", "S607"]

@@ -7,6 +7,7 @@
 import importlib.util
 import io
 import urllib.error
+from collections.abc import Iterator
 from email.message import Message
 from pathlib import Path
 from typing import NoReturn
@@ -28,8 +29,21 @@ def _home_with_token(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, text: str 
         (d / "token").write_text(text)
 
 
+_errors: list[urllib.error.HTTPError] = []
+
+
+@pytest.fixture(autouse=True)
+def _close_http_errors() -> Iterator[None]:
+    """`HTTPError` держит временный файл: закрываем созданные тестом (иначе ResourceWarning)."""
+    yield
+    while _errors:
+        _errors.pop().close()
+
+
 def _http(code: int) -> urllib.error.HTTPError:
-    return urllib.error.HTTPError("http://127.0.0.1:9333/health", code, "x", Message(), io.BytesIO(b""))
+    err = urllib.error.HTTPError("http://127.0.0.1:9333/health", code, "x", Message(), io.BytesIO(b""))
+    _errors.append(err)
+    return err
 
 
 def _http_401(*_a: object, **_k: object) -> NoReturn:
@@ -91,3 +105,23 @@ def test_tools_exit_with_message(name: str, tmp_path: Path, monkeypatch: pytest.
     with pytest.raises(SystemExit, match="отклонил пароль") as e:
         mod.call("/health")
     assert SECRET not in str(e.value)
+
+
+class _Tab:
+    def close_popups(self) -> None:
+        return None
+
+
+def test_wait_file_start_deadline_uses_monotonic_clock(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Предел «загрузка не началась» считается по `time.monotonic()`: перевод системных часов его не сдвигает.
+    Часы `time.time()` стоят на месте — по ним предел не наступил бы никогда."""
+    now = [1000.0]
+
+    def sleep(seconds: float) -> None:
+        now[0] += seconds
+
+    monkeypatch.setattr(sites.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(sites.time, "time", lambda: 5.0)
+    monkeypatch.setattr(sites.time, "sleep", sleep)
+    with pytest.raises(sites.SiteError, match="загрузка не началась за 20 с"):
+        sites._wait_file(tmp_path, _Tab(), 0.0, 60, "site", start_sec=20)  # pyright: ignore[reportPrivateUsage,reportArgumentType]
