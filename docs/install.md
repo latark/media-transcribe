@@ -1,0 +1,336 @@
+# Установка, обновление, удаление
+
+Установка по шагам: у каждого шага есть проверка и ожидаемый вывод. Не прошла проверка — дальше не идите, смотрите
+[«Если что-то не так»](#если-что-то-не-так). Пометка «не проверено» значит, что утверждение не прогонялось на живой
+системе. Как пользоваться после установки — [usage.md](usage.md).
+
+Что нужно сразу, а что позже:
+
+| Шаг | Нужен для | Без него |
+|---|---|---|
+| 1–3 | службы и команды | ничего не работает |
+| 4 | расшифровки в Krisp | субтитры площадки возьмутся, но речь без субтитров не расшифруется |
+| 5 | слов со временем, места в Krisp, уборки встреч | Krisp не работает: время слов берётся только через мост |
+| 6 | YouTube-роликов, где нужен вход | открытые ролики идут как гость |
+| 7 | ссылок `t.me/…` | Telegram не работает, остальное да |
+| 8 | приложения в строке меню | всё работает из консоли |
+| 9–11 | проверки Krisp, команды и навыка для агентов | — |
+
+## 0. Mac
+
+```bash
+sw_vers -productVersion     # 15.0 или выше
+uname -m                    # arm64
+```
+
+macOS 15 — минимум приложения (`LSMinimumSystemVersion`). Apple Silicon: у службы `PATH` с `/opt/homebrew/bin`
+(`/usr/local/bin` тоже есть, но Intel не проверялся).
+
+## 1. Программы Homebrew
+
+```bash
+brew install ffmpeg tesseract tesseract-lang deno
+```
+
+Проверка:
+
+```bash
+ffmpeg -version | head -1          # ffmpeg version …
+ffprobe -version | head -1         # ffprobe version …
+tesseract --list-langs | grep -x -e rus -e eng     # rus и eng — две строки
+deno --version | head -1           # deno …
+```
+
+Зачем: `ffmpeg`/`ffprobe` — звук и кадры; `tesseract` с языком `rus` — текст на кадрах (режим `--frames describe`;
+одного `tesseract` без `tesseract-lang` мало: русского языка в нём нет); `deno` — по умолчанию yt-dlp запускает с
+ним проверки YouTube (в коде проекта `deno` не вызывается, потребность yt-dlp — не проверено).
+Служба берёт программы из `/opt/homebrew/bin` — не из вашего `PATH`.
+
+## 2. Python и код
+
+```bash
+brew install uv                    # или https://docs.astral.sh/uv/ ; проверка: uv --version
+git clone https://github.com/latark/media-transcribe && cd media-transcribe
+uv sync
+uv run media-transcribe --version  # 0.1.0
+```
+
+`uv sync` сам ставит Python 3.14 (файл `.python-version`) и зависимости в `.venv/` проекта (в том числе yt-dlp).
+Дальше все команды — из папки проекта через `uv run`; без `uv run` — после шага 10.
+
+## 3. Служба
+
+```bash
+uv run media-transcribe install
+uv run media-transcribe status
+```
+
+Ожидаемо: `служба поставлена: ~/Library/LaunchAgents/com.latark.media-transcribe.plist`, затем
+`очередь: работает; выполняется 0, ждёт 0`. Служба стартует при входе в систему и поднимается после падения.
+
+```bash
+launchctl print gui/$(id -u)/com.latark.media-transcribe | grep -E "state|program ="
+# state = running
+# program = <папка проекта>/.venv/bin/python
+```
+
+`install` — из папки проекта: в plist записывается python из `.venv` проекта. Журнал —
+`~/Library/Logs/media-transcribe/service.log`. Без launchd, в одном окне: `uv run media-transcribe serve`.
+
+## 4. Ключ Krisp
+
+Ключ создаёт владелец аккаунта: Krisp → Settings → Integrations → Developer Tools → API → Create, право Write.
+Лежит в Связке ключей, служба `expert-corpus-krisp`, учётная запись `token` (общая с проектом expert-corpus).
+
+```bash
+security add-generic-password -U -s expert-corpus-krisp -a token -w   # без значения: ключ спросит скрыто, дважды
+```
+
+Проверка без вывода самого ключа:
+
+```bash
+security find-generic-password -s expert-corpus-krisp -a token >/dev/null && echo есть     # есть
+```
+
+Что ключ рабочий, покажет проба Krisp (шаг ниже). При первом чтении ключа служба может вызвать окно Связки —
+«Всегда разрешать» (не проверено на чистой Связке). Ключ на экран, в чаты и репозиторий не выводить; `-w "ключ"`
+в командной строке не писать — его видно в списке процессов.
+Подробности API — [krisp-api.md](krisp-api.md).
+
+## 5. Мост (browser-bridge) и вход в Krisp
+
+Мост — расширение в вашем Chrome и хост native messaging. Через него служба берёт слова со временем, смотрит место в
+Krisp и убирает свои тестовые и рабочие встречи. Установка — в README проекта browser-bridge (`scripts/install.sh`,
+затем расширение загружается руками один раз). Войдите в Krisp (app.krisp.ai) в том профиле Chrome, где стоит мост.
+
+```bash
+<папка browser-bridge>/bin/bridge status
+# chrome […]: работает (хост …, профиль …; модули: krisp, …; держит chrome.sock)
+```
+
+В строке должен быть модуль `krisp`. Нет строки или `NO_BRIDGE` — Chrome закрыт или расширение не загружено.
+Папку Chrome служба не читает никогда (ADR [0003](adr/0003-bridge-not-cdp.md), [0006](adr/0006-youtube-cookies-chrome-profile.md)).
+
+## 6. Профиль Chrome для YouTube
+
+Отдельный профиль Chrome со входом в аккаунт YouTube (ADR [0006](adr/0006-youtube-cookies-chrome-profile.md)). В нём
+тоже стоит расширение «Мост», а модуль привязан по почте профиля:
+
+```bash
+<папка browser-bridge>/bin/bridge bind youtube <почта профиля>
+<папка browser-bridge>/bin/bridge status
+# chrome [youtube / <почта>]: работает (…; модули: youtube)
+```
+
+Привязка записывается в `~/.config/browser-bridge/profiles.json`. Служба сама открывает профиль без окна
+(`open -g -na "Google Chrome" --args --profile-email=… --no-startup-window`), если он закрыт, а сам Chrome запущен.
+Проверка входа: поле `queue.youtube` в `uv run media-transcribe status --json` и строка «YouTube» в окне приложения
+(приложение сейчас пишет «вход не проверяется» — проверку делает служба раз в 2 часа и при отказе).
+
+## 7. Telegram (по желанию)
+
+Ссылки `t.me/<канал>/<номер>` качает tg-read — отдельный проект на этом Mac;
+служба ждёт его файл по пути `~/projects/other/tg-read/tg_read.py`.
+
+```bash
+test -x ~/projects/other/tg-read/tg_read.py && echo есть    # есть
+```
+
+Вход в Telegram настраивается в самом tg-read (его README); здесь проверка только наличия файла. Не установлен —
+задание с `t.me` упадёт с ошибкой шага, остальное работает.
+
+## 8. Сертификат подписи и приложение в строке меню
+
+Нужны Xcode Command Line Tools (`swift --version` — Swift 6.2 или новее).
+
+```bash
+tools/make-signing-identity.sh
+security find-identity -p codesigning | grep "media-transcribe dev"    # одна строка с хешем
+```
+
+Скрипт создаёт самоподписанный сертификат «media-transcribe dev» в связке login (10 лет), повторный запуск ничего не
+делает. Нужен, чтобы подпись приложения не менялась при каждой пересборке: иначе macOS забывает разрешения
+(уведомления) и регистрацию автозапуска. **Сертификат не пересоздавайте** без нужды: у нового хеш другой.
+
+```bash
+app/scripts/bundle.sh              # около минуты; в конце «Подпись: сертификат «media-transcribe dev»» и «Собрано: …»
+codesign --verify --deep --strict --verbose=2 app/build/MediaTranscribeBar.app    # valid on disk
+mkdir -p ~/Applications
+ditto app/build/MediaTranscribeBar.app ~/Applications/MediaTranscribeBar.app
+open ~/Applications/MediaTranscribeBar.app
+```
+
+Приложение держите именно в `~/Applications`: агент автозапуска указывает на тот экземпляр, который его зарегистрировал.
+При первом запуске приложение регистрирует себя в автозапуске и просит разрешение на уведомления — разрешите. Если
+в «Системные настройки → Основные → Объекты входа» оно «требует одобрения», включите его там.
+
+Проверка: в строке меню значок «звуковая волна»; открыв его, вы видите «Krisp работает …» и поле «Добавить». Надпись
+«Служба не запущена» — вернитесь к шагу 3.
+Подпись — запомните эталон, он понадобится при сбоях:
+
+```bash
+codesign -d -r- ~/Applications/MediaTranscribeBar.app 2>&1 | grep designated
+# designated => identifier "com.latark.media-transcribe.bar" and certificate leaf = H"<хеш>"
+```
+
+Карантин: `xattr ~/Applications/MediaTranscribeBar.app` — пусто (приложение собрано локально, Gatekeeper не
+вмешивается; проверено на одном Mac, 11.12.2026).
+
+## 9. Проба Krisp
+
+Один раз: создаёт тестовую встречу «mt: probe (не удалять)» (синтетическая русская речь, `say -v Milena`, ~25 с) и
+проверяет всю цепочку — ключ, загрузку, мост.
+
+```bash
+uv run media-transcribe krisp probe --create     # до нескольких минут; в конце «проба Krisp: в порядке (…)»
+uv run media-transcribe krisp space              # Krisp: занято X ГБ из 10 ГБ, встреч N
+```
+
+Голос Milena должен быть установлен (Системные настройки → Универсальный доступ → Речь → Системный голос → Milena;
+не проверено на чистой системе). Дальше служба сама повторяет пробу раз в сутки. Встречу не удаляйте.
+
+## 10. Команда для агентов
+
+Чтобы `media-transcribe` работала из любой папки и в сессиях агентов:
+
+```bash
+uv tool install -e .               # ссылка на исходники: правки кода видны сразу
+media-transcribe --version         # 0.1.0
+which media-transcribe             # ~/.local/bin/media-transcribe
+```
+
+Команда не найдена — `uv tool update-shell`, затем новое окно терминала. Это только клиент: служба ставится из
+папки проекта (шаг 3), а не из этой копии. Вариант копией: `uv tool install --from . media-transcribe`
+(обновлять: `uv tool upgrade media-transcribe`).
+
+## 11. Навык для агентов Claude Code
+
+```bash
+mkdir -p ~/.claude/skills
+ln -s "$PWD/skills/media-transcribe" ~/.claude/skills/media-transcribe
+ls -l ~/.claude/skills/media-transcribe/SKILL.md       # файл виден по ссылке
+```
+
+После этого агент сам зовёт `media-transcribe`, когда просят расшифровать видео. Правила — [usage.md](usage.md#для-агентов).
+
+## Обновление
+
+```bash
+git pull
+uv sync
+uv run media-transcribe install      # перезапускает службу на новом коде
+uv run media-transcribe status
+```
+
+Что ещё и когда:
+
+- **Приложение** — когда менялась папка `app/` или протокол ([reference/protocol.md](reference/protocol.md)); признак —
+  экран «Версии не совпадают». Выйдите из приложения, затем `app/scripts/bundle.sh`,
+  `ditto app/build/MediaTranscribeBar.app ~/Applications/MediaTranscribeBar.app`, `open ~/Applications/MediaTranscribeBar.app`.
+  С тем же сертификатом разрешения должны сохраниться (не проверено на повторной пересборке: сверьте
+  `codesign -d -r-` до и после — строка `designated` должна совпасть).
+- **Команда для агентов** — копия `-e` обновляется сама (это ссылка на исходники); копия `--from` —
+  `uv tool upgrade media-transcribe`.
+- **Мост** — своим `git pull` и кнопкой «Обновить» у расширения в `chrome://extensions`.
+
+## Удаление
+
+`media-transcribe uninstall` убирает только службу. Остальное — руками, в таком порядке:
+
+| Что | Где | Как убрать |
+|---|---|---|
+| Приложение и его автозапуск | `~/Applications/MediaTranscribeBar.app` | «Выйти» в меню приложения; выключить «Открывать при входе» в его настройках; `rm -r ~/Applications/MediaTranscribeBar.app`; запись в «Основные → Объекты входа» исчезнет после удаления или уберите её там |
+| Служба | `~/Library/LaunchAgents/com.latark.media-transcribe.plist` | `uv run media-transcribe uninstall` |
+| База очереди, рабочие папки заданий, журнал загрузок Krisp, сокет | `~/Library/Application Support/media-transcribe/` | `rm -r "$HOME/Library/Application Support/media-transcribe"` |
+| Журнал службы | `~/Library/Logs/media-transcribe/` | `rm -r ~/Library/Logs/media-transcribe` |
+| Сертификат подписи | связка login, «media-transcribe dev» | `security delete-identity -c "media-transcribe dev"` (не проверено) или «Связка ключей» → найти → удалить |
+| Команда для агентов | `~/.local/bin/media-transcribe` | `uv tool uninstall media-transcribe` |
+| Навык | `~/.claude/skills/media-transcribe` | `rm ~/.claude/skills/media-transcribe` (только ссылка) |
+| Среда проекта | `<папка проекта>/.venv` | удалить папку проекта или `.venv` |
+| Ключ Krisp | Связка, служба `expert-corpus-krisp` | **не удаляйте**, если пользуетесь expert-corpus: ключ общий. Иначе `security delete-generic-password -s expert-corpus-krisp -a token` |
+
+Не удаляется само и не должно удаляться без вашего решения:
+
+- **`~/Documents/media-transcribe/` — ваши результаты** (расшифровки и кадры). `uninstall` и пункты выше их не трогают.
+- Тестовая встреча «mt: probe (не удалять)» в Krisp и записи о других встречах — в вашем аккаунте Krisp.
+- Мост, профиль Chrome для YouTube, tg-read — отдельные проекты со своим удалением.
+
+Проверка, что ничего не осталось:
+
+```bash
+launchctl print gui/$(id -u)/com.latark.media-transcribe 2>&1 | head -1    # Could not find service …
+ls ~/Library/LaunchAgents | grep media-transcribe                           # пусто
+```
+
+## Если что-то не так
+
+Сначала — журнал и состояние:
+
+```bash
+tail -n 30 ~/Library/Logs/media-transcribe/service.log
+uv run media-transcribe status
+```
+
+### Служба не запускается (launchd)
+
+| Симптом | Проверка | Что делать |
+|---|---|---|
+| `media-transcribe` отвечает «служба media-transcribe не запущена», код 3 | `launchctl print gui/$(id -u)/com.latark.media-transcribe` — «Could not find service» | `uv run media-transcribe install` из папки проекта |
+| Служба есть, но `state` не `running` | `tail -n 30` журнала; `plutil -lint ~/Library/LaunchAgents/com.latark.media-transcribe.plist` — «OK» | исправить причину из журнала; повторить `install` |
+| В plist путь к python, которого нет (проект перенесли, `.venv` удалён) | `plutil -p ~/Library/LaunchAgents/com.latark.media-transcribe.plist \| grep python` и `ls` этого пути | `uv sync`, затем `uv run media-transcribe install` из папки проекта |
+| Служба отключена | `launchctl print-disabled gui/$(id -u) \| grep media-transcribe` — `disabled` (не проверено: по launchd.info) | `launchctl enable gui/$(id -u)/com.latark.media-transcribe`, затем `install` |
+| `install` падает «код 5 … Input/output error» | прежняя служба ещё выходит | `install` сам ждёт до 30 с и повторяет 5 раз; если не вышло — подождите минуту и повторите |
+| Службу запускали из tool-копии | в plist python лежит в `~/.local/share/uv/tools/…` | `install` из папки проекта: он выберет `.venv` проекта |
+
+Служба перезапускается сама после падения и ошибки (`KeepAlive`), но не после штатной остановки.
+
+### Приложение пишет «Служба не запущена»
+
+Приложение само переподключается раз в 30 с; после 5 неудач перестаёт, пока вы не откроете окно меню или не
+разбудите Mac. Поставьте службу (шаг 3) и откройте меню. Если служба идёт, а приложение «не видит»: сокет
+`~/Library/Application Support/media-transcribe/mt.sock` должен существовать (`ls`).
+
+### Подпись, разрешения, уведомления
+
+- Приложение просит разрешения заново или пропало из «Объектов входа» — подпись изменилась после пересборки.
+  Сравните `codesign -d -r- ~/Applications/MediaTranscribeBar.app 2>&1 | grep designated` с записанным после
+  установки: хеш после `certificate leaf =` должен совпасть. Не совпал — сертификат пересоздавали или собрали без
+  него (в выводе `bundle.sh` будет «Подпись: ad-hoc»): сделайте `tools/make-signing-identity.sh`, пересоберите.
+- Нет уведомлений: «Системные настройки → Уведомления → Media Transcribe» — разрешить. Отказ после первого
+  запроса меняется только там (по общему поведению macOS — не проверено на этом приложении).
+- Уведомления работают только из `.app`: голый бинарник из `.build` их показать не может.
+- Пересборка с тем же сертификатом сохраняет разрешения — утверждение разработки, повторной проверки на чистой
+  системе нет.
+
+### Очередь на паузе
+
+| В скобках | Причина | Что делать |
+|---|---|---|
+| `power` | включён режим энергосбережения; приложение остановило тяжёлые шаги (звук, кадры) | снимется само, когда режим выключат; вручную — `media-transcribe resume` |
+| `thermal` | Mac перегрет (`thermalState` serious и выше) | остыть; снимется само |
+| `user` | вы поставили паузу | `media-transcribe resume` |
+| `NOT_LOGGED_IN` | Krisp не вошёл в профиле Chrome с мостом, либо Связка ключей заперта или ждёт ответа на окно доступа (30 с) | войти в Krisp (app.krisp.ai) или открыть Связку и разрешить доступ; затем `resume` |
+| `SHAPE` | Krisp или мост ответили не в той форме (сайт Krisp изменился, мост старый) | обновить мост (шаг 5); `krisp probe`; не прошла — завести задачу с `service.log` |
+| `NO_BRIDGE`, `PROFILE_NOT_RUNNING`, `WRONG_PROFILE`, `AMBIGUOUS_PROFILE` | Chrome закрыт, расширение не загружено, открыт не тот профиль, мост в нескольких профилях без привязки | открыть Chrome; `bridge status`; `bridge bind <модуль> <почта>` |
+| `KRISP_NO_SPACE` | в Krisp меньше 15 % места | см. ниже |
+| `DISK_FULL` | диск Mac полон | освободить место; `resume` |
+
+Паузы `power` и `thermal` ставит приложение; без приложения их нет: служба питание и нагрев не видит.
+
+### Нет места в Krisp
+
+```bash
+uv run media-transcribe krisp space      # Krisp: занято X ГБ из 10 ГБ, встреч N
+```
+
+Тариф Core — 10 ГБ. Служба убирает в корзину только встречи из своего журнала загрузок, после выгрузки текста.
+Личные встречи она не трогает: освободите место в Krisp сами. Другой лимит —
+`media-transcribe settings krisp_limit_bytes <байт>`. Корзину Krisp служба не очищает.
+
+### Другое
+
+- **Нет команды `media-transcribe`** — шаг 10, затем `uv tool update-shell` и новое окно терминала; без неё —
+  `uv run media-transcribe …` из папки проекта.
+- **YouTube просит войти** — задание ждёт; войдите в профиль Chrome из шага 6; очередь продолжится после `resume`.
+- **Задание упало** — `media-transcribe show <номер>` покажет ошибку; `failed` служба повторит сама, `dead` —
+  `media-transcribe retry <номер>`, если причина временная.

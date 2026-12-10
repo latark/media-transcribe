@@ -1,0 +1,271 @@
+# Справка по командам media-transcribe
+
+<!-- Файл создан tools/gen-cli-ref.py из argparse — не править руками: make docs. -->
+
+Обзор и примеры — [usage.md](../usage.md). Коды выхода — [там же](../usage.md#для-агентов).
+`--json` есть у всех команд, что печатают (кроме `serve`, `install`, `uninstall`).
+
+## media-transcribe
+
+```
+usage: media-transcribe [-h]
+                        {add,status,show,pause,resume,cancel,forget,decide,retry,speakers,krisp,settings,serve,install,uninstall} ...
+
+Ссылка или файл → расшифровка и кадры
+
+positional arguments:
+  {add,status,show,pause,resume,cancel,forget,decide,retry,speakers,krisp,settings,serve,install,uninstall}
+    add                 поставить ссылку или файл в очередь
+    status              очередь и последние задания
+    show                задание или готовая запись: состояние, папка результата, файлы,
+                        длительность, язык, спикеры
+    pause               пауза задания или всей очереди
+    resume              снять паузу задания или очереди
+    cancel              отменить задание
+    forget              убрать готовое, отменённое или неудавшееся задание из списка
+    decide              задание ждёт решения: похоже, запись уже расшифрована
+    retry               повторить failed/dead с того же шага
+    speakers            имена спикеров задания: ключ=имя; без имён — список
+    krisp               Krisp вне заданий: место, проба
+    settings            настройки службы: без аргументов — показать; ключ значение — изменить
+    serve               служба (её запускает launchd)
+    install             поставить LaunchAgent
+    uninstall           убрать LaunchAgent
+
+options:
+  -h, --help            show this help message and exit
+```
+
+## media-transcribe add
+
+```
+usage: media-transcribe add [-h] [--frames {slides,screen,interval,describe,none}] [--every EVERY]
+                            [--subs {manual,auto,off}] [--title TITLE] [--out OUT] [--now]
+                            [--lang LANG] [--keep-media] [--again] [--wait] [--timeout СЕК]
+                            [--json]
+                            target
+
+positional arguments:
+  target                ссылка или путь к файлу
+
+options:
+  -h, --help            show this help message and exit
+  --frames {slides,screen,interval,describe,none}
+  --every EVERY         секунд между кадрами (для --frames interval)
+  --subs {manual,auto,off}
+  --title TITLE
+  --out OUT             папка для готового результата
+  --now                 срочно: первым в очереди
+  --lang LANG           язык речи для Krisp: ru, en, de… или auto; без него — язык ролика по
+                        площадке, у файла — ru
+  --keep-media          оставить исходный файл записи в папке результата
+  --again               готовое задание с той же ссылкой — сделать заново
+  --wait                ждать конца задания (события службы): ход — в stderr, в конце путь к папке
+                        результата в stdout; код 0 готово, 4 уже было, 5 не вышло, 6 срок ожидания
+  --timeout СЕК         с --wait: сколько секунд ждать; по сроку код 6, задание НЕ отменяется
+  --json                машиночитаемый ответ: один JSON-объект в stdout
+```
+
+## media-transcribe status
+
+```
+usage: media-transcribe status [-h] [--json]
+
+options:
+  -h, --help  show this help message and exit
+  --json      машиночитаемый ответ: один JSON-объект в stdout
+```
+
+## media-transcribe show
+
+```
+usage: media-transcribe show [-h] [--json] target
+
+Цель — номер задания, ссылка или путь к файлу записи. Ничего не ставит и не меняет.
+
+positional arguments:
+  target      номер задания, ссылка или путь к файлу
+
+options:
+  -h, --help  show this help message and exit
+  --json      машиночитаемый ответ: один JSON-объект в stdout
+```
+
+## media-transcribe pause
+
+```
+usage: media-transcribe pause [-h] [--json] [id]
+
+positional arguments:
+  id
+
+options:
+  -h, --help  show this help message and exit
+  --json      машиночитаемый ответ: один JSON-объект в stdout
+```
+
+## media-transcribe resume
+
+```
+usage: media-transcribe resume [-h] [--json] [id]
+
+positional arguments:
+  id
+
+options:
+  -h, --help  show this help message and exit
+  --json      машиночитаемый ответ: один JSON-объект в stdout
+```
+
+## media-transcribe cancel
+
+```
+usage: media-transcribe cancel [-h] [--delete-files] [--json] id
+
+positional arguments:
+  id
+
+options:
+  -h, --help      show this help message and exit
+  --delete-files  удалить и папку задания
+  --json          машиночитаемый ответ: один JSON-объект в stdout
+```
+
+## media-transcribe forget
+
+```
+usage: media-transcribe forget [-h] [--json] id
+
+positional arguments:
+  id
+
+options:
+  -h, --help  show this help message and exit
+  --json      машиночитаемый ответ: один JSON-объект в stdout
+```
+
+## media-transcribe decide
+
+```
+usage: media-transcribe decide [-h] [--json] id {continue,cancel}
+
+positional arguments:
+  id
+  {continue,cancel}  continue — всё равно расшифровать, cancel — отменить
+
+options:
+  -h, --help         show this help message and exit
+  --json             машиночитаемый ответ: один JSON-объект в stdout
+```
+
+## media-transcribe retry
+
+```
+usage: media-transcribe retry [-h] [--json] id
+
+positional arguments:
+  id
+
+options:
+  -h, --help  show this help message and exit
+  --json      машиночитаемый ответ: один JSON-объект в stdout
+```
+
+## media-transcribe speakers
+
+```
+usage: media-transcribe speakers [-h] [--json] id [КЛЮЧ=ИМЯ ...]
+
+Ключ — как в подписи transcript.md: 1, 2… У записи из кусков — <кусок>:<номер> (1:2 — второй
+спикер первого куска): Krisp нумерует спикеров каждого куска заново. Одно имя на несколько ключей
+— один человек. Пустое имя (2=) — снова «Спикер 2».
+
+positional arguments:
+  id
+  КЛЮЧ=ИМЯ
+
+options:
+  -h, --help  show this help message and exit
+  --json      машиночитаемый ответ: один JSON-объект в stdout
+```
+
+## media-transcribe krisp
+
+```
+usage: media-transcribe krisp [-h] {space,probe} ...
+
+positional arguments:
+  {space,probe}
+    space        занятое место в хранилище Krisp
+    probe        проба моста на тестовой встрече (раз в сутки служба делает её сама)
+
+options:
+  -h, --help     show this help message and exit
+```
+
+## media-transcribe krisp space
+
+```
+usage: media-transcribe krisp space [-h] [--json]
+
+options:
+  -h, --help  show this help message and exit
+  --json      машиночитаемый ответ: один JSON-объект в stdout
+```
+
+## media-transcribe krisp probe
+
+```
+usage: media-transcribe krisp probe [-h] [--set ID | --create] [--json]
+
+options:
+  -h, --help  show this help message and exit
+  --set ID    id тестовой встречи (32 hex) — запомнить и проверить; пустая строка — убрать
+  --create    создать тестовую встречу «mt: probe (не удалять)»: синтетическая речь (say),
+              загрузка в Krisp, затем --set на неё и проба
+  --json      машиночитаемый ответ: один JSON-объект в stdout
+```
+
+## media-transcribe settings
+
+```
+usage: media-transcribe settings [-h] [--json] [key] [value]
+
+Ключи: extra_hosts (домены через запятую, например example.org,example.com; пусто — убрать),
+krisp_limit_bytes (байт; 0 или пусто — вернуть умолчание).
+
+positional arguments:
+  key         extra_hosts | krisp_limit_bytes
+  value       новое значение; пустая строка — вернуть умолчание
+
+options:
+  -h, --help  show this help message and exit
+  --json      машиночитаемый ответ: один JSON-объект в stdout
+```
+
+## media-transcribe serve
+
+```
+usage: media-transcribe serve [-h]
+
+options:
+  -h, --help  show this help message and exit
+```
+
+## media-transcribe install
+
+```
+usage: media-transcribe install [-h]
+
+options:
+  -h, --help  show this help message and exit
+```
+
+## media-transcribe uninstall
+
+```
+usage: media-transcribe uninstall [-h]
+
+options:
+  -h, --help  show this help message and exit
+```
