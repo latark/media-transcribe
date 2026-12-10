@@ -7,8 +7,9 @@
 6 — `add --wait --timeout`: срок ожидания вышел, задание продолжает идти,
 7 — `doctor`: хотя бы одна проверка установки с итогом `fail` (adapters/doctor.py; службы `doctor` не нужна).
 
-`--json` (у всех команд, что печатают): в stdout один JSON-объект с ключом `ok`; сбой — `{"ok": false, "error":
-{"code", "message"}}`, код выхода тот же, что без `--json`. Ход `add --wait` — в stderr и при `--json`.
+`--json` (у всех команд, что печатают): в stdout один JSON-объект с ключами `ok` и `schema` (1); сбой — `{"ok":
+false, "error": {"code", "message", "hint", "retryable"}, "schema": 1}` (`core/error_hints.py`), код выхода тот же,
+что без `--json`. Ход `add --wait` — в stderr и при `--json`.
 """
 
 import argparse
@@ -37,6 +38,7 @@ from .app.paths import Paths
 from .app.ports import JSON, Ports
 from .app.profile_wake import ProfileWake
 from .app.service import Service, ServiceBroken
+from .core import error_hints as H
 from .core import errors as E
 from .core import jobkey
 from .core.errors import MTError
@@ -66,7 +68,7 @@ class _Parser(argparse.ArgumentParser):
     def error(self, message: str) -> NoReturn:
         if not self.as_json:
             super().error(message)
-        print(_dump({"ok": False, "error": {"code": "USAGE", "message": message}}))
+        print(_dump({"ok": False, "error": H.error_object(H.USAGE, message), "schema": H.SCHEMA}))
         raise SystemExit(EXIT_USAGE)
 
 
@@ -199,27 +201,33 @@ def main(argv: list[str] | None = None) -> int:  # noqa: PLR0911 — по вых
     if cmd == "doctor":
         return run_doctor(args, doctor.Env(paths))
     if cmd == "add" and args.timeout is not None and not args.wait:
-        return _fail(args, "USAGE", "--timeout нужен вместе с --wait", EXIT_USAGE)
+        return _fail(args, H.USAGE, "--timeout нужен вместе с --wait", EXIT_USAGE)
     try:
         if cmd == "krisp" and args.krisp_cmd == "probe" and args.create:
             return probe_create(paths, as_json=args.json)
         with Client(paths.socket) as client:
             return _remote(client, cmd, args)
     except NotRunning:
-        return _fail(args, "NOT_RUNNING", NOT_RUNNING, EXIT_NOT_RUNNING)
+        return _fail(args, H.NOT_RUNNING, NOT_RUNNING, EXIT_NOT_RUNNING)
     except MTError as err:
-        return _fail(args, err.code, err.message, EXIT_ERROR, f"ошибка {err.code}: {err.message}")
+        text = f"ошибка {err.code}: {err.message}"
+        return _fail(args, err.code, err.message, EXIT_ERROR, text)
     except TimeoutError:
-        return _fail(args, "TIMEOUT", TIMED_OUT, EXIT_ERROR)
+        return _fail(args, H.TIMEOUT, TIMED_OUT, EXIT_ERROR)
     except (OSError, ValueError) as exc:  # сокет оборвался, служба прислала не JSON
         text = f"связь со службой оборвалась ({exc}). Посмотрите: media-transcribe status"
-        return _fail(args, "CONNECTION", text, EXIT_ERROR)
+        return _fail(args, H.CONNECTION, text, EXIT_ERROR)
 
 
 def _fail(args: argparse.Namespace, code: str, message: str, exit_code: int, text: str | None = None) -> int:
-    """Сбой команды: без `--json` — `text` (по умолчанию message) в stderr, с ним — JSON в stdout."""
+    """Сбой команды: без `--json` — `text` (по умолчанию message) в stderr, с ним — JSON в stdout (`hint` и
+    `retryable` — из `core/error_hints.py`; ссылка команды `args.target` уточняет подсказку)."""
     if getattr(args, "json", False):
-        print(_dump({"ok": False, "error": {"code": code, "message": message}}))
+        print(
+            _dump(
+                {"ok": False, "error": H.error_object(code, message, getattr(args, "target", None)), "schema": H.SCHEMA}
+            )
+        )
     else:
         print(text or message, file=sys.stderr)
     return exit_code
@@ -227,7 +235,7 @@ def _fail(args: argparse.Namespace, code: str, message: str, exit_code: int, tex
 
 def _emit(args: argparse.Namespace, data: JSON, text: str, *, ok: bool = True) -> None:
     """Результат команды: с `--json` — объект с `ok` и данными, иначе — `text`."""
-    print(_dump({"ok": ok, **data}) if args.json else text)
+    print(_dump({"ok": ok, **data, "schema": H.SCHEMA}) if args.json else text)
 
 
 def run_doctor(args: argparse.Namespace, env: doctor.Env) -> int:
@@ -236,7 +244,7 @@ def run_doctor(args: argparse.Namespace, env: doctor.Env) -> int:
     failed = [c.name for c in checks if c.status == doctor.FAIL]
     data: JSON = {"checks": [c.view() for c in checks], "summary": doctor.summary(checks)}
     if failed:
-        data["error"] = {"code": "DOCTOR_FAIL", "message": f"проверки с итогом fail: {', '.join(failed)}"}
+        data["error"] = H.error_object(H.DOCTOR_FAIL, f"проверки с итогом fail: {', '.join(failed)}")
     _emit(args, data, doctor.format_checks(checks), ok=not failed)
     return EXIT_DOCTOR_FAIL if failed else 0
 
@@ -405,7 +413,7 @@ def _wait(client: Client, args: argparse.Namespace, job: JSON) -> int:
                     f"media-transcribe show {job_id}")  # fmt: skip
             if args.json:
                 print(_dump({"ok": False, "status": "timeout", "job": current,
-                             "error": {"code": "WAIT_TIMEOUT", "message": text}}))  # fmt: skip
+                             "error": H.error_object(H.WAIT_TIMEOUT, text), "schema": H.SCHEMA}))  # fmt: skip
             else:
                 print(text, file=sys.stderr)
             return EXIT_WAIT_TIMEOUT
@@ -429,7 +437,7 @@ def _wait_failed(args: argparse.Namespace, job: JSON, outcome: str) -> int:
         text = f"задание {job['id']}: {outcome} — {why}"
     if args.json:
         print(_dump({"ok": False, "status": outcome, "job": job,
-                     "error": {"code": f"JOB_{outcome.upper()}", "message": text}}))  # fmt: skip
+                     "error": H.error_object(f"JOB_{outcome.upper()}", text), "schema": H.SCHEMA}))  # fmt: skip
     else:
         print(text, file=sys.stderr)
     return EXIT_JOB_FAILED
@@ -540,7 +548,7 @@ def probe_create(
 def _speakers(client: Client, args: argparse.Namespace) -> int:
     names = parse_names(args.names)
     if names is None:
-        return _fail(args, "USAGE", "speakers: ожидаю КЛЮЧ=ИМЯ, например 1=Анна или 1:2=Анна", EXIT_USAGE)
+        return _fail(args, H.USAGE, "speakers: ожидаю КЛЮЧ=ИМЯ, например 1=Анна или 1:2=Анна", EXIT_USAGE)
     res = client.request("speakers", {"job": args.id, "names": names})
     _emit(args, {"job": args.id, **res}, format_speakers(res))
     return 0
@@ -659,7 +667,7 @@ def format_probe(state: JSON) -> str:
 
 
 def real_ports(paths: Paths) -> Ports:
-    """Настоящие адаптеры: yt-dlp, tg-read, файл (`fetchers.MediaFetcher`), ffmpeg (звук, кадры), Krisp (API и
+    """Настоящие адаптеры: yt-dlp, файл (`fetchers.MediaFetcher`), ffmpeg (звук, кадры), Krisp (API и
     мост), вход в YouTube (мост; закрытый профиль youtube служба открывает сама). Сборка ничего не запускает и в
     сеть не ходит; ключ Krisp берётся из Связки при первом запросе к API."""
     bridge = Bridge()  # один мост на Krisp и YouTube
@@ -667,7 +675,7 @@ def real_ports(paths: Paths) -> Ports:
     # временные cookies.txt — в папке службы, не в /tmp; профиль youtube не запущен — служба откроет его без окна
     youtube = YoutubeCookies(bridge, paths.home / "cookies-tmp", ProfileWake(ChromeProfileLauncher()))
     return Ports(
-        fetcher=fetchers.MediaFetcher.default(paths.cache, youtube.file),
+        fetcher=fetchers.MediaFetcher.default(youtube.file),
         audio=FfmpegAudio(),
         frames=FfmpegFrames(),
         transcriber=transcriber,

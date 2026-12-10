@@ -5,7 +5,7 @@
 
 ## Что делает
 
-Ссылка (YouTube, Rutube, Telegram, GetCourse и др. из белого списка) или файл → расшифровка со временем каждого
+Ссылка (YouTube, Rutube, VK, GetCourse и др. из белого списка) или файл → расшифровка со временем каждого
 слова, кадры по выбранному режиму, описание записи. Работает в фоне, без кода подтверждения; управление — строка
 меню, CLI и Python-библиотека (её вызывает expert-corpus).
 
@@ -40,10 +40,10 @@ src/media_transcribe/
               ввода); `host.py` — что части берут у фасада. Порты (`ports.py`), пути (`paths.py`), запуск
               профиля (`profile_wake.py`). Процессы, сеть и база — только через порты (import-linter).
   adapters/   ytdlp, ffmpeg, krisp_api (официальный), bridge (мост: krisp.tree, krisp.trash), sites (ручной
-              запасной путь через сайты-скачиватели), telegram, lock (замок вкладки браузера), slide_frames,
+              запасной путь через сайты-скачиватели), lock (замок вкладки браузера), slide_frames,
               store (SQLite), files, socket_server и socket_client, launchagent (plist службы), doctor
               (проверки установки для `media-transcribe doctor`); порты службы —
-              fetchers (yt-dlp, Telegram, файл), subtitles, audio, frames, krisp_steps; proc (единая точка запуска
+              fetchers (yt-dlp, файл), subtitles, audio, frames, krisp_steps; proc (единая точка запуска
               внешних программ: своя группа, предел времени, журнал групп и уборка сирот).
   lib.py      публичный API для expert-corpus (раздел «Библиотека»).
   cli.py      команда `media-transcribe`.
@@ -56,7 +56,7 @@ app/          SwiftPM-пакет MediaTranscribeBar (строка меню).
 
 | Порт | Адаптер |
 |---|---|
-| `fetcher` | `fetchers.MediaFetcher`: путь — `LocalMedia` (ffprobe-проверка, жёсткая ссылка или копия); `t.me` — `TelegramMedia` (tg-read через `proc.run` — слышит паузу и отмену — качает пост ещё на шаге сведений в `<MT_HOME>/cache/telegram/`; готовый кэш повтор берёт без новой загрузки); прочие ссылки — `YtDlpMedia` (`-J`, mp4 до 720p — кадры всё равно 1280 px; без кадров (`frames=none`) и без `keep_media` — только звук `ba[ext=m4a]/ba`, шаг звука работает от аудиофайла; cookies из моста (`--cookies <временный файл>`) только у YouTube и только после отказа гостю). Субтитры — `subtitles.YtDlpSubtitles`, только у ссылок yt-dlp; у файла и Telegram — нет. |
+| `fetcher` | `fetchers.MediaFetcher`: путь — `LocalMedia` (ffprobe-проверка, жёсткая ссылка или копия); ссылка — `YtDlpMedia` (`-J`, mp4 до 720p — кадры всё равно 1280 px; без кадров (`frames=none`) и без `keep_media` — только звук `ba[ext=m4a]/ba`, шаг звука работает от аудиофайла; cookies из моста (`--cookies <временный файл>`) только у YouTube и только после отказа гостю). Субтитры — `subtitles.YtDlpSubtitles`, только у ссылок yt-dlp; у файла — нет. |
 | `audio` | `audio.FfmpegAudio`: звук с параметрами `make_audio` (`ffmpeg.AUDIO_ARGS`), но отмена останавливает ffmpeg; тишина (`silencedetect`) и куски для Krisp без перекодирования (раздел «Krisp: куски»). Куски `make_audio` для expert-corpus — другой путь, не меняется. |
 | `frames` | `frames.FfmpegFrames` |
 | `transcriber`, `cleaner`, `krisp` | `krisp_steps.from_home(paths.home)` |
@@ -77,7 +77,7 @@ subprocess, socket, urllib, sqlite3 и http (три контракта в `pypro
 
 ## Задание
 
-Ключ дубля — `площадка:id` (`youtube:dQw4w9WgXcQ`, `rutube:<id>`, `telegram:<канал>/<пост>`, `vk:<id>`,
+Ключ дубля — `площадка:id` (`youtube:dQw4w9WgXcQ`, `rutube:<id>`, `vk:<id>`,
 `file:<sha256>`; прочие разрешённые площадки — `url:<нормализованная ссылка>`), уникален в базе среди неотменённых
 заданий. Повторная ссылка возвращает существующее задание; отменённое не мешает поставить ссылку заново. Площадки —
 белый список `core/jobkey.py` плюс настройка `extra_hosts`; остальное — `NOT_ALLOWED`.
@@ -125,7 +125,7 @@ done → cancelled (переделка: add --again, add с check)
 на языке, который ему назвали при загрузке, и сам его не определяет: английский ролик с `language: "ru"` вернулся
 русским переводом (живая проба 05.12.2026). Выбор — на шаге `probing`: язык из `add --lang xx` (операция `add`,
 поле `lang`), иначе `language` из сведений yt-dlp (`-J`), обрезанный до двух букв ISO 639-1 (`en-US` → `en`), иначе
-(файл, Telegram, площадка языка не знает) — `ru`. `auto` — пусть Krisp определит сам. Итог — в базе (поле `lang`
+(файл, площадка языка не знает) — `ru`. `auto` — пусть Krisp определит сам. Итог — в базе (поле `lang`
 задания, схема 2) и в `meta.json` (`language` — как сказала площадка, `lang` — что ушло в Krisp). Задание,
 начатое до 05.12, языка в базе не имеет — берётся из `meta.json` тем же правилом.
 
@@ -455,7 +455,7 @@ LaunchAgent `com.latark.media-transcribe`: `ProcessType=Standard`, `LowPriorityI
 ffmpeg — в своей группе процессов; отмена: `q` → ждать 5 с → `SIGTERM` группе → `SIGKILL`.
 
 **Единая точка запуска.** Ни одна внешняя программа не запускается мимо `adapters/proc.py`: `run` — шаг задания
-(слышит отмену), `call` — короткие вызовы (ffprobe, `open`, `security`, `launchctl`, osascript, yt-dlp и tg-read вне
+(слышит отмену), `call` — короткие вызовы (ffprobe, `open`, `security`, `launchctl`, osascript, yt-dlp вне
 шага; замена `subprocess.run`: своя группа, журнал, обязательный `timeout` без значения по умолчанию, по пределу
 `SIGTERM` группе → 5 с → `SIGKILL`, затем `wait`), `spawn` — долгий процесс с трубами (кадры). Вне службы
 (CLI, `lib` для expert-corpus) журнал выключен, но группа и предел те же; Ctrl-C посреди вызова тоже убивает группу.
@@ -463,7 +463,7 @@ ffmpeg — в своей группе процессов; отмена: `q` → 
 `pyproject.toml`: сам `proc.py` и `slide_frames.py` — он идёт внутри группы вызова `make_slides`, и его ffmpeg гасится
 вместе с ней) и `tests/test_proc_call.py` (то же через AST, плюс «у каждого `proc.call` назван `timeout`»).
 
-**Сироты внешних программ** (ревью 10.12, надёжность п.5). yt-dlp, ffmpeg, tg-read и короткие вызовы идут в своих
+**Сироты внешних программ** (ревью 10.12, надёжность п.5). yt-dlp, ffmpeg и короткие вызовы идут в своих
 группах (`adapters/proc.py`, `spawn`/`call`), и каждая группа пишется в журнал `<MT_HOME>/procs/<pgid>.json`: pgid, pid службы,
 команда, время запуска, корень службы. Кончилась программа — запись уходит. Служба убита (`SIGKILL`, падение
 Python) — записи остаются, а программы живут дальше и держат сеть и процессор. При старте `serve` (сокет уже свой,
@@ -518,7 +518,7 @@ stderr) — `~/Library/Logs/media-transcribe/service.log`, папку созда
 ## Библиотека (для expert-corpus)
 
 `media_transcribe.lib` — синхронные функции без очереди, поведение как у нынешних функций expert-corpus:
-`download_video`, `download_telegram`, `download_via_site`, `probe`, `duration`, `has_video`, `make_audio`,
+`download_video`, `download_via_site`, `probe`, `duration`, `has_video`, `make_audio`,
 `make_slides`, `sha256`, `youtube_meta`, `youtube_title`, `rutube_mirror`, `krisp` (модуль: `import_file`,
 `wait_transcript`, `fetch`, `transcript_markdown`, `words_markdown`, `own_meetings`, `trashed_meetings`, `me`),
 `lock` (бывший `comet.py`). expert-corpus подключает пакет зависимостью из git (`[tool.uv.sources]`).
@@ -530,7 +530,6 @@ stderr) — `~/Library/Logs/media-transcribe/service.log`, папку созда
 | `add.py`: `probe`, `ProbeError`, `duration`, `has_video`, `make_audio`, `make_slides`, лимиты | `adapters/ffmpeg.py` |
 | `legacy-pipeline/slides.py` | `adapters/slide_frames.py` (запускается `make_slides` отдельным процессом) |
 | `add.py`: `youtube_meta`, `youtube_title`, `_oembed`, `_ssl`, `rutube_mirror`, `download_video`, `norm_title`, `same_length` | `adapters/ytdlp.py` |
-| `add.py`: `download_telegram` | `adapters/telegram.py` |
 | `add.py`: `sha256` | `adapters/files.py` |
 | `krisp.py` | `adapters/krisp_api.py` |
 | `sites.py` | `adapters/sites.py` (единственное место с демоном CDP, тест `tests/test_no_cdp.py`) |
@@ -540,8 +539,7 @@ stderr) — `~/Library/Logs/media-transcribe/service.log`, папку созда
 Все ошибки пакета — подклассы `MediaError(RuntimeError)` (`core/errors.py`): `ProbeError`, `KrispError`,
 `SiteError`; скачивание бросает `MediaError` (в expert-corpus было `AddError`). Пути expert-corpus стали
 параметрами с прежними умолчаниями: журналы Krisp — `$EXPERT_CORPUS_DATA/state/krisp/` (как `DATA_DIR`),
-замок — `$EXPERT_CORPUS_CACHE/comet.lock`, `people.yaml` — параметр `people_file` у `rutube_mirror`, путь
-`tg-read` — параметр `tg_read`. `krisp_api`, `lock` и `common` — только стандартная библиотека: их грузят
+замок — `$EXPERT_CORPUS_CACHE/comet.lock`, `people.yaml` — параметр `people_file` у `rutube_mirror`. `krisp_api`, `lock` и `common` — только стандартная библиотека: их грузят
 `tools/*.py` под `python3 -I`.
 
 ## Спикеры

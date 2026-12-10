@@ -83,15 +83,15 @@ Queue = {"paused": bool, "pause_reasons": [str], "running": int, "queued": int,
 `language`, `lang`, `upload_date`, `channel`) плюс:
 
 ```
-"source": {"kind": "youtube|rutube|telegram|file|…", "id": str, "url": str|null,
+"source": {"kind": "youtube|rutube|vk|url|file", "id": str, "url": str|null,
            "upload_date": "ГГГГ-ММ-ДД"|null, "channel": str|null}
 "sha256": "<64 hex>"            # только с keep_media: sha256 файла media.*
 ```
 
 `kind` и `id` — ключ задания, разделённый по первому двоеточию (`youtube:AbC…` → `youtube`, `AbC…`; у файла `id` —
 sha256 файла). `url` — нормализованная ссылка, у файла `null`. `upload_date` и `channel` — из сведений площадки на
-шаге сведений (yt-dlp `upload_date`, `channel` или `uploader`; Telegram — дата поста), отдельных запросов нет; не
-отдала — `null` (у файла всегда `null`; у Telegram `channel` — `null`).
+шаге сведений (yt-dlp `upload_date`, `channel` или `uploader`), отдельных запросов нет; не
+отдала — `null` (у файла всегда `null`).
 
 `state` — из `docs/architecture.md` («Задание»). `step_progress` известен для загрузки и ffmpeg, иначе `null`
 (приложение рисует вращающийся индикатор и `step_label`, например «Krisp расшифровывает»).
@@ -109,6 +109,9 @@ sha256 файла). `url` — нормализованная ссылка, у ф
 `DISK_FULL`, `NO_BRIDGE`, `AMBIGUOUS_PROFILE`, `PROFILE_NOT_RUNNING`, `WRONG_PROFILE` (мост стоит в нескольких профилях Chrome, нужный профиль не запущен, открыт не тот — как `NO_BRIDGE`), `NETWORK` (сеть, 429, 5xx — повтор), `UNAVAILABLE` (запись недоступна — без повтора),
 `QUALITY` (не прошла проверку качества), `INTERNAL` (сбой службы; в ответе на запрос — короткий текст без
 подробностей исключения, след — в `service.log`).
+
+Подсказки к кодам для CLI (`hint` и `retryable` в `--json`) — `core/error_hints.py`, описание — `docs/usage.md`
+(«Подсказки в ошибках»); по сокету они не ходят: ответ службы остаётся `{"code", "message"}`.
 
 Классы (`core/retry.py`): системные (`SHAPE`, `NOT_LOGGED_IN`, `KRISP_NO_SPACE`, `DISK_FULL`, `NO_BRIDGE`, `AMBIGUOUS_PROFILE`, `PROFILE_NOT_RUNNING`, `WRONG_PROFILE`) ставят
 всю очередь на паузу — код попадает в `pause_reasons`; постоянные (`UNAVAILABLE`, `QUALITY`, `BAD_REQUEST`,

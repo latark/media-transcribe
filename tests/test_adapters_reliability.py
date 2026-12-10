@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from media_transcribe.adapters import common, fetchers, ffmpeg, krisp_api, store, subtitles, telegram, ytdlp
+from media_transcribe.adapters import common, fetchers, ffmpeg, krisp_api, store, subtitles, ytdlp
 from media_transcribe.adapters.errors import to_mt
 from media_transcribe.core import errors as E
 from media_transcribe.core.errors import MediaError
@@ -146,7 +146,7 @@ def test_tx_error_inside_keeps_original_exception(deferred_fk_db: sqlite3.Connec
 
 
 def test_downloads_have_limit_and_report_timeout(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """yt-dlp и tg-read вне шага (`corpus add`) шли без предела; теперь — 4 ч и `MediaError`, а не вечный процесс."""
+    """yt-dlp вне шага (`corpus add`) шли без предела; теперь — 4 ч и `MediaError`, а не вечный процесс."""
     seen: list[object] = []
 
     def run(cmd: list[str], **kw: object) -> subprocess.CompletedProcess[str]:
@@ -154,9 +154,6 @@ def test_downloads_have_limit_and_report_timeout(monkeypatch: pytest.MonkeyPatch
         return _hang(cmd, **kw)
 
     monkeypatch.setattr(ytdlp.proc, "call", run)
-    monkeypatch.setattr(telegram.proc, "call", run)
     with pytest.raises(MediaError, match="yt-dlp: не закончил за 4 ч"):
         ytdlp.download_video("https://www.youtube.com/watch?v=abcdefghijk", tmp_path / "dl")
-    with pytest.raises(MediaError, match="tg-read: не закончил за 4 ч"):
-        telegram.download_telegram("https://t.me/chan/1", tmp_path / "tg", tmp_path / "tg_read.py")
-    assert seen == [4 * 3600.0, 4 * 3600.0]
+    assert seen == [4 * 3600.0]

@@ -76,7 +76,7 @@ max-complexity = 15
 # скрипт идёт внутри группы вызова `ffmpeg.make_slides` (`proc.call`): его ffmpeg в той же группе и гасится вместе с ней;
 # своя группа у ffmpeg здесь вредна — группа вызова его не достала бы. Предел времени задан.
 "src/media_transcribe/adapters/slide_frames.py" = ["TID251"]
-# Адаптеры и инструменты по замыслу запускают внешние программы по имени (ffmpeg, ffprobe, yt-dlp, tg-read,
+# Адаптеры и инструменты по замыслу запускают внешние программы по имени (ffmpeg, ffprobe, yt-dlp,
 # tesseract, security) списком аргументов, без оболочки; urlopen — только на адреса, собранные в коде (https
 # API и демон CDP на 127.0.0.1), не на адреса из ввода
 "src/media_transcribe/adapters/**" = ["S603", "S607", "S310"]

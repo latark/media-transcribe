@@ -18,7 +18,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Protocol, cast
 
-from ..core import chunks, language, quality, transcript
+from ..core import chunks, jobkey, language, quality, transcript
 from ..core import errors as E
 from ..core.errors import MTError
 from ..core.jobs import JSON, Job
@@ -133,6 +133,9 @@ class StepHost(Protocol):
     paths: Paths
 
 
+_SOURCE_STEPS = frozenset({S.PROBING, S.SUBTITLES, S.FETCHING})  # шаги, которые идут к источнику (ссылке или файлу)
+
+
 class Steps:
     """Шаги задания. Каждый: есть файл-результат — ничего не делает; иначе порт пишет во временный путь, шаг
     переименовывает. Возвращает `Outcome` только ради названия, языка или папки результата."""
@@ -146,6 +149,12 @@ class Steps:
         return self._host.ports
 
     def run(self, job: Job, step: State, run: Run) -> Outcome:
+        if step in _SOURCE_STEPS and not jobkey.key_supported(job.key):
+            site = job.key.partition(":")[0]
+            raise MTError(
+                E.NOT_ALLOWED,
+                f"площадка {site} убрана из белого списка: источник не обработать, задание остаётся для просмотра",
+            )
         d = self._host.paths.job_dir(job.id)
         d.mkdir(parents=True, exist_ok=True)
         steps: dict[State, Callable[[Job, Path, Run], Outcome | None]] = {

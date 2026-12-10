@@ -15,7 +15,7 @@ from fakes import Fakes, synthetic_words, wait_for
 from media_transcribe.adapters.fetchers import LocalMedia
 from media_transcribe.adapters.store import SQLiteStore
 from media_transcribe.app.paths import Paths
-from media_transcribe.app.ports import JSON, Job, Options, Probe, StepContext
+from media_transcribe.app.ports import JSON, Job, NewJob, Options, Probe, StepContext
 from media_transcribe.app.service import RetryPolicy, Service, _Run  # pyright: ignore[reportPrivateUsage]
 from media_transcribe.core import errors as E
 from media_transcribe.core.errors import MTError
@@ -909,3 +909,27 @@ def test_keep_media_for_file_does_not_hash_again(tmp_path: Path, monkeypatch: py
 
     monkeypatch.setattr("media_transcribe.app.jobfiles.sha256", boom)
     assert _meta(_done_out(env, job))["sha256"] == sha
+
+
+def test_job_of_removed_site_dies_with_not_allowed_and_stays_readable(tmp_path: Path) -> None:
+    """Задание прежней версии с площадкой, убранной из белого списка (ключ другого вида): служба не падает —
+    шаг источника кончается NOT_ALLOWED (постоянная ошибка, `dead`), `show`, `retry` и список читаются."""
+    env = Env(tmp_path)
+    old, _ = env.store.add(
+        NewJob(key="telegram:chan/1", source="https://t.me/chan/1", url="https://t.me/chan/1", title="Старый пост",
+               options=Options(frames="none")),
+        "2026-12-01T00:00:00+00:00",
+    )  # fmt: skip
+    assert env.drain() == 1
+    dead = env.job(old.id)
+    assert dead.state is S.DEAD and dead.error_code == E.NOT_ALLOWED
+    assert "telegram" in (dead.error_message or "")
+    assert env.fakes.calls == Counter()  # ни yt-dlp, ни программ: шаг не дошёл до порта
+    assert asyncio.run(env.service.show(old.id, None))["job"]["error"]["code"] == E.NOT_ALLOWED
+    assert env.service.status()["jobs"][0]["id"] == old.id
+    env.service.retry(old.id)  # повтор не падает: снова NOT_ALLOWED
+    assert env.drain() == 1 and env.job(old.id).state is S.DEAD
+    with pytest.raises(MTError) as e:  # и ссылка на такую площадку больше не принимается
+        env.add("https://t.me/chan/1")
+    assert e.value.code == E.NOT_ALLOWED
+    assert env.add(URL).state is S.QUEUED  # остальное работает
