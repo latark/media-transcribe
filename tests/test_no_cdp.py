@@ -20,8 +20,7 @@ def offenders(src: Path, allowed: set[Path]) -> list[tuple[str, str]]:
         rel = path.relative_to(src)
         if rel in allowed:
             continue
-        for m in MARKERS.finditer(path.read_text(encoding="utf-8")):
-            found.append((str(rel), m.group(0)))
+        found.extend((str(rel), m.group(0)) for m in MARKERS.finditer(path.read_text(encoding="utf-8")))
     return found
 
 

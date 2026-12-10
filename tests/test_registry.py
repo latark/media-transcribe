@@ -11,7 +11,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-from fakes import Fakes
+from fakes import Fakes, wait_for
 from test_cli import Background
 from test_service import URL, Env
 from test_socket import connect, running
@@ -183,7 +183,7 @@ def test_run_fills_registry_at_start(tmp_path: Path) -> None:
     async def go() -> None:
         stop = asyncio.Event()
         task = asyncio.create_task(env.service.run(stop))
-        await asyncio.sleep(0.05)
+        await wait_for(lambda: env.store.registry_get(registry.legacy_key("папка")) is not None)
         stop.set()
         await task
 

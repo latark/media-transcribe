@@ -7,7 +7,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
-from fakes import Fakes
+from fakes import Fakes, wait_for
 from test_service import STEPS, Env
 
 from media_transcribe.app.ports import Job
@@ -211,7 +211,7 @@ def test_cancel_and_selfclean_refresh_krisp_space(tmp_path: Path) -> None:
 
     async def cancel() -> None:
         await env.service.cancel(job.id, delete_files=False)
-        await asyncio.sleep(0.1)
+        await wait_for(lambda: ops.calls == 1)
 
     asyncio.run(cancel())
     assert ops.calls == 1
@@ -219,7 +219,7 @@ def test_cancel_and_selfclean_refresh_krisp_space(tmp_path: Path) -> None:
 
     async def clean() -> None:
         assert await env.service.trash_stale() == old.id
-        await asyncio.sleep(0.1)
+        await wait_for(lambda: ops.calls == 2)
 
     asyncio.run(clean())
     assert ops.calls == 2

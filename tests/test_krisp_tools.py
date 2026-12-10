@@ -60,7 +60,7 @@ class Tool:
     mod: ModuleType
     job: Path
     actions: Path
-    touched: list[tuple[object, ...]] = field(default_factory=lambda: [])
+    touched: list[tuple[object, ...]] = field(default_factory=list[tuple[object, ...]])
 
 
 def _noop(*_a: object, **_k: object) -> None:
