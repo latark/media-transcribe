@@ -116,8 +116,16 @@ struct SettingsView: View {
       sitesBlock
       VStack(alignment: .leading, spacing: 4) {
         HStack {
-          TextField("Лимит места Krisp, ГБ", text: $limitField)
-            .onSubmit { Task { await saveLimit() } }
+          Text("Лимит места Krisp, ГБ")
+          Spacer()
+          TextField(
+            "Лимит места Krisp, ГБ", text: $limitField, prompt: Text(currentDefaultLimitText)
+          )
+          .labelsHidden()
+          .textFieldStyle(.roundedBorder)
+          .frame(maxWidth: 90)
+          .multilineTextAlignment(.trailing)
+          .onSubmit { Task { await saveLimit() } }
           Button("Сохранить") { Task { await saveLimit() } }
             .disabled(!connected || limitField == currentLimitText)
         }
@@ -176,7 +184,12 @@ struct SettingsView: View {
         }
       }
       HStack {
-        TextField("Добавить сайт, например example.org", text: $newHost)
+        // В сгруппированной форме заголовок TextField встаёт подписью слева и сжимает поле до курсора:
+        // подпись прячем, подсказку показываем внутри поля.
+        TextField("Добавить сайт", text: $newHost, prompt: Text("example.org"))
+          .labelsHidden()
+          .textFieldStyle(.roundedBorder)
+          .frame(maxWidth: .infinity)
           .onSubmit { Task { await addSite() } }
         Button("Добавить") { Task { await addSite() } }
           .disabled(!connected || parseHosts(newHost).isEmpty)
@@ -189,6 +202,10 @@ struct SettingsView: View {
           .fixedSize(horizontal: false, vertical: true)
       }
     }
+  }
+
+  private var currentDefaultLimitText: String {
+    limitGBText(model.serviceSettings?.krispLimitDefaultBytes ?? 10_000_000_000)
   }
 
   private var currentLimitText: String {
