@@ -255,6 +255,7 @@ def test_json_for_every_command(home: Path, capsys: pytest.CaptureFixture[str]) 
         assert code == EXIT_ERROR and data["error"]["code"] == "BAD_REQUEST"
         code, data = run_json(["settings"], capsys)
         assert code == 0 and "krisp_limit_bytes" in data["settings"]
+        assert [s["site"] for s in data["settings"]["known_sites"]] == ["youtube", "rutube", "vk", "getcourse"]
         code, data = run_json(["settings", "extra_hosts", "example.org"], capsys)
         assert code == 0 and data["settings"]["extra_hosts"] == ["example.org"]
         code, data = run_json(["krisp", "space"], capsys)

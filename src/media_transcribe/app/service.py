@@ -499,11 +499,16 @@ class Service:
 
     def settings_get(self) -> JSON:
         """Операция `settings_get`: настройки из белого списка. `krisp_limit_bytes` — действующий предел
-        (по умолчанию тариф Core), `extra_hosts` — список доменов."""
+        (по умолчанию тариф Core), `extra_hosts` — список доменов, `known_sites` — известные площадки
+        (`site`, `title`, `domains`) в порядке белого списка."""
         return {
             EXTRA_HOSTS_SETTING: self._extra_hosts(),
             KRISP_LIMIT_SETTING: self._krisp.limit(),
             "krisp_limit_default_bytes": krisp_space.CORE_LIMIT_BYTES,
+            "known_sites": [
+                {"site": site, "title": jobkey.SITE_TITLES[site], "domains": list(domains)}
+                for site, domains in jobkey.SITES.items()
+            ],
         }
 
     async def settings_set(self, key: str, value: object) -> JSON:

@@ -13,7 +13,8 @@ media-transcribe add "/Users/<вы>/Movies/запись.mp4" --wait        # ф�
 ```
 
 Принимаются ссылки YouTube, Rutube, VK и другие площадки из белого списка; свои домены добавляются так:
-`media-transcribe settings extra_hosts example.org`. Не из списка — `NOT_ALLOWED`. Пост Telegram (`t.me/…`) служба не
+`media-transcribe settings extra_hosts example.org`; список известных площадок и ваших доменов — `media-transcribe settings`
+(в приложении — «Настройки» → «Сайты»). Не из списка — `NOT_ALLOWED`. Пост Telegram (`t.me/…`) служба не
 скачивает: возьмите вложение отдельным инструментом чтения Telegram и добавьте файл (`add <файл>`).
 Файл — аудио или видео любого распространённого формата; проверяется `ffprobe` до начала работы.
 

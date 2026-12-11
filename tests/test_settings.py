@@ -7,9 +7,9 @@ import pytest
 from test_cli import Background
 from test_socket import connect, running
 
-from media_transcribe.cli import EXIT_ERROR, main
+from media_transcribe.cli import EXIT_ERROR, format_settings, main
 from media_transcribe.core import errors as E
-from media_transcribe.core import krisp_space
+from media_transcribe.core import jobkey, krisp_space
 
 DEFAULT = krisp_space.CORE_LIMIT_BYTES
 
@@ -24,6 +24,16 @@ def test_get_defaults_and_roundtrip(home: Path) -> None:
                 "extra_hosts": [],
                 "krisp_limit_bytes": DEFAULT,
                 "krisp_limit_default_bytes": DEFAULT,
+                "known_sites": [
+                    {"site": site, "title": jobkey.SITE_TITLES[site], "domains": list(domains)}
+                    for site, domains in jobkey.SITES.items()
+                ],
+            }
+            assert [s["site"] for s in got["known_sites"]] == ["youtube", "rutube", "vk", "getcourse"]
+            assert got["known_sites"][0] == {
+                "site": "youtube",
+                "title": "YouTube",
+                "domains": ["youtube.com", "youtu.be", "youtube-nocookie.com"],
             }
             hosts = [" Example.ORG ", "a.example.com", "example.org", ""]
             assert (await c.request("settings_set", {"key": "extra_hosts", "value": hosts}))["ok"]
@@ -141,3 +151,26 @@ def test_cli_zero_limit_means_default(home: Path, capsys: pytest.CaptureFixture[
         assert main(["settings", "krisp_limit_bytes", "5000000000"]) == 0
         assert main(["settings", "krisp_limit_bytes", "0"]) == 0
         assert "(по умолчанию)" in capsys.readouterr().out
+
+
+def test_site_titles_match_sites() -> None:
+    """У каждой площадки белого списка есть человеческое название, лишних названий нет."""
+    assert list(jobkey.SITE_TITLES) == list(jobkey.SITES)
+
+
+def test_format_settings_lists_known_sites() -> None:
+
+    res: dict[str, object] = {
+        "extra_hosts": ["example.org"],
+        "krisp_limit_bytes": DEFAULT,
+        "krisp_limit_default_bytes": DEFAULT,
+        "known_sites": [
+            {"site": "youtube", "title": "YouTube", "domains": ["youtube.com", "youtu.be"]},
+            {"site": "rutube", "title": "Rutube", "domains": ["rutube.ru"]},
+        ],
+    }
+    lines = format_settings(res).splitlines()  # type: ignore[arg-type]
+    assert lines[0] == "известные площадки\tYouTube (youtube.com, youtu.be); Rutube (rutube.ru)"
+    assert lines[1] == "extra_hosts\texample.org"
+    del res["known_sites"]  # старая служба: строки нет
+    assert format_settings(res).splitlines()[0].startswith("extra_hosts\t")  # type: ignore[arg-type]

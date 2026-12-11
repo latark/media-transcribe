@@ -10,7 +10,7 @@ struct SettingsView: View {
   @State private var denied = false
   @State private var loginStatus = LoginItemService.status
   @State private var loginError: String?
-  @State private var hostsField = ""
+  @State private var newHost = ""
   @State private var limitField = ""
   @State private var hostsError: String?
   @State private var limitError: String?
@@ -113,19 +113,7 @@ struct SettingsView: View {
       Text(serviceVersionText(model.serviceVersion))
         .font(.caption)
         .foregroundStyle(.secondary)
-      VStack(alignment: .leading, spacing: 4) {
-        HStack {
-          TextField("Дополнительные сайты", text: $hostsField)
-            .onSubmit { Task { await saveHosts() } }
-          Button("Сохранить") { Task { await saveHosts() } }
-            .disabled(
-              !connected || hostsField == hostsText(model.serviceSettings?.extraHosts ?? []))
-        }
-        Text(hostsError ?? hostsHelp)
-          .font(.caption)
-          .foregroundStyle(hostsError == nil ? Color.secondary : Color.red)
-          .fixedSize(horizontal: false, vertical: true)
-      }
+      sitesBlock
       VStack(alignment: .leading, spacing: 4) {
         HStack {
           TextField("Лимит места Krisp, ГБ", text: $limitField)
@@ -147,23 +135,87 @@ struct SettingsView: View {
     }
   }
 
+  private var knownSites: [KnownSite] { model.serviceSettings?.knownSites ?? [] }
+  private var mySites: [String] { model.serviceSettings?.extraHosts ?? [] }
+
+  @ViewBuilder
+  private var sitesBlock: some View {
+    Text("Сайты").font(.headline)
+    if !knownSites.isEmpty {
+      VStack(alignment: .leading, spacing: 4) {
+        Text("Известные площадки").font(.subheadline)
+        ForEach(knownSites) { site in
+          VStack(alignment: .leading, spacing: 0) {
+            Text(site.title)
+            Text(knownSiteDomainsText(site))
+              .font(.caption)
+              .foregroundStyle(.secondary)
+          }
+          .accessibilityElement(children: .combine)
+        }
+      }
+    }
+    VStack(alignment: .leading, spacing: 4) {
+      Text("Ваши сайты").font(.subheadline)
+      if mySites.isEmpty {
+        Text("Пока нет.").font(.caption).foregroundStyle(.secondary)
+      }
+      ForEach(mySites, id: \.self) { host in
+        HStack {
+          Text(host)
+          Spacer()
+          Button {
+            Task { await removeSite(host) }
+          } label: {
+            Image(systemName: "minus.circle")
+          }
+          .buttonStyle(.borderless)
+          .disabled(!connected)
+          .help("Убрать \(host)")
+          .accessibilityLabel("Убрать \(host)")
+        }
+      }
+      HStack {
+        TextField("Добавить сайт, например example.org", text: $newHost)
+          .onSubmit { Task { await addSite() } }
+        Button("Добавить") { Task { await addSite() } }
+          .disabled(!connected || parseHosts(newHost).isEmpty)
+      }
+      .disabled(!connected)
+      if let hostsError {
+        Text(hostsError)
+          .font(.caption)
+          .foregroundStyle(hostsError == hostAlreadyListedText ? Color.secondary : Color.red)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+    }
+  }
+
   private var currentLimitText: String {
     model.serviceSettings.map { limitGBText($0.krispLimitBytes) } ?? ""
   }
 
   private func fillFields() {
     guard let s = model.serviceSettings else { return }
-    hostsField = hostsText(s.extraHosts)
     limitField = limitGBText(s.krispLimitBytes)
   }
 
-  private func saveHosts() async {
+  private func addSite() async {
     saved = nil
-    hostsError = await model.saveExtraHosts(parseHosts(hostsField))
-    if hostsError == nil {
-      hostsField = hostsText(model.serviceSettings?.extraHosts ?? [])
-      saved = "Сайты сохранены."
+    switch addHost(newHost, known: knownSites, mine: mySites) {
+    case .empty:
+      return
+    case .alreadyListed:
+      hostsError = hostAlreadyListedText
+    case .add(let hosts):
+      hostsError = await model.saveExtraHosts(hosts)
+      if hostsError == nil { newHost = "" }
     }
+  }
+
+  private func removeSite(_ host: String) async {
+    saved = nil
+    hostsError = await model.saveExtraHosts(removeHost(host, from: mySites))
   }
 
   private func saveLimit() async {
