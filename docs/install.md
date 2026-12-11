@@ -255,7 +255,7 @@ uv run media-transcribe status
 - **Приложение** — когда менялась папка `app/` или протокол ([reference/protocol.md](reference/protocol.md)); признак —
   экран «Версии не совпадают». Выйдите из приложения, затем `app/scripts/bundle.sh`,
   `ditto app/build/MediaTranscribeBar.app ~/Applications/MediaTranscribeBar.app`, `open ~/Applications/MediaTranscribeBar.app`.
-  С тем же сертификатом разрешения должны сохраниться (не проверено на повторной пересборке). Строку `designated`
+  С тем же сертификатом разрешения сохраняются (проверено 11.12.2026: уведомления и автозапуск после пересборки). Строку `designated`
   с эталоном сверяет сам `bundle.sh` — нет «ВНИМАНИЕ» в его выводе, значит совпала; после установки —
   `media-transcribe doctor`, строка «подпись приложения».
 - **Команда для агентов** — копия `-e` обновляется сама (это ссылка на исходники); копия `--from` —
