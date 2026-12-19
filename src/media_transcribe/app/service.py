@@ -101,6 +101,7 @@ RECENT = 50
 # Сколько ждать, если будить некому: страховка, а не опрос.
 _IDLE_WAKE = 300.0
 _COOLDOWN_KEY = "youtube_cooldown"  # queue_state: перерыв в обращениях к YouTube (core/cooldown.py)
+_STARTS_KEY = "youtube_starts"  # queue_state: начала роликов YouTube за последний час — бюджет (core/cooldown.py)
 _SOURCE_STEPS = frozenset({S.PROBING, S.SUBTITLES, S.FETCHING})  # шаги, которые ходят к площадке
 PROGRESS_EVERY = 1.0  # с: доля шага с прежней подписью рассылается подписчикам не чаще, чем раз в секунду на задание
 EXTRA_HOSTS_SETTING = "extra_hosts"
@@ -156,6 +157,7 @@ class Service:
         # Причины паузы, которые не удалось записать в базу (диск полон): действуют до перезапуска или `resume`.
         self._mem_pause: set[str] = set()
         self._cooldown: cooldown.State | None = None  # перерыв YouTube; None — ещё не читали из базы
+        self._starts: list[float] | None = None  # начала роликов YouTube за час; None — ещё не читали из базы
         self._steps = Steps(self, krisp_chunk)
         self._krisp = KrispOps(self)
         self._youtube = YoutubeOps(self)
@@ -193,6 +195,21 @@ class Service:
             end = datetime.fromtimestamp(after[scope]["until"], UTC).astimezone().strftime("%H:%M")
             self.alert("warning", E.NETWORK, "YouTube: слишком много запросов", f"Перерыв до {end}: {what}", job.id)
         return cooldown.until(after, scope, now) or now
+
+    def _yt_starts(self) -> list[float]:
+        if self._starts is None:
+            raw = self.store.queue_get(_STARTS_KEY)
+            items = cast(list[object], raw) if isinstance(raw, list) else []
+            self._starts = [float(t) for t in items if isinstance(t, int | float)]
+        return self._starts
+
+    def _yt_started(self, now: float) -> None:
+        """Ролик YouTube начат (шаг `probing`): в бюджет часа."""
+        self._starts = [*cooldown.recent(self._yt_starts(), now), now]
+        try:
+            self.store.queue_set(_STARTS_KEY, self._starts)
+        except Exception:
+            _log_crash("бюджет YouTube не записан в базу")
 
     def _cool_clear(self, scope: str) -> None:
         before = self._cool()
@@ -723,7 +740,11 @@ class Service:
         step = job.step if job.state is S.FAILED else S.PROBING if job.state is S.QUEUED else job.state
         if step not in _SOURCE_STEPS:
             return None
-        return cooldown.until(self._cool(), cooldown.ALL, now)
+        ends = [cooldown.until(self._cool(), cooldown.ALL, now)]
+        if step is S.PROBING:  # новый ролик — только в пределах бюджета часа; начатые доделываются
+            ends.append(cooldown.budget_until(self._yt_starts(), now))
+        known = [e for e in ends if e is not None]
+        return max(known) if known else None
 
     def _pick(self, resource: str | None) -> tuple[Job, State] | None:
         """Следующее задание для ресурса и сразу отметка «выполняется» (без await между ними — без гонок)."""
@@ -752,6 +773,8 @@ class Service:
                 if job.state is S.FAILED:
                     self._job_changed(self._move(job, step, next_try_at=None))
                 continue
+            if step is S.PROBING and _youtube(job):
+                self._yt_started(now)
             started = self._move(job, step, next_try_at=None) if job.state is not step else job
             self._loop = asyncio.get_running_loop()  # из потоков шагов кэш входа в YouTube пишется через него
             self._running[job.id] = _Run(job.id, step, self._loop, self._on_progress)
