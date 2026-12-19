@@ -88,7 +88,9 @@ def _speaker(v: object) -> str:
     return str(v)
 
 
-def _replica_words(i: int, raw: object) -> list[dict[str, Any]]:
+def _replica_words(i: int, raw: object) -> tuple[list[dict[str, Any]], bool]:
+    """Слова реплики и «время слов дал Krisp». Нет `wordStartTime` при тексте — слова ровно по отрезку
+    `start…end` реплики (19.12.2026: у одной реплики встречи времён не было, у остальных были)."""
     item = _obj(raw, f"speech_data[{i}]")
     speech = _obj(item.get("speech"), f"speech_data[{i}].speech")
     text = speech.get("text")
@@ -104,11 +106,12 @@ def _replica_words(i: int, raw: object) -> list[dict[str, Any]]:
     sp = _speaker(item.get("speakerIndex"))
     tokens = text.split()
     if not tokens:
-        return []
-    if not times:
-        raise _shape(f"speech_data[{i}]: текст есть, а wordStartTime пуст")
+        return [], True
     starts: list[float] = []
-    for k in range(len(tokens)):
+    if not times:
+        step = (end - start) / len(tokens)
+        starts = [start + k * step for k in range(len(tokens))]
+    for k in range(len(tokens) if times else 0):
         j = k if len(tokens) == len(times) else min(len(times) - 1, round(k * len(times) / len(tokens)))
         starts.append(times[j])
     words: list[dict[str, Any]] = []
@@ -116,7 +119,7 @@ def _replica_words(i: int, raw: object) -> list[dict[str, Any]]:
         s = starts[k]
         e = starts[k + 1] if k + 1 < len(starts) else max(end, s)
         words.append({"w": token, "s": round(s, 3), "e": round(max(e, s), 3), "sp": sp})
-    return words
+    return words, bool(times)
 
 
 def _speakers(raw: object) -> dict[str, str]:
@@ -229,8 +232,15 @@ def words_json(tree: object, meeting_id: str | None = None) -> dict[str, Any]:
     if speech is None:
         raise _shape(f"у готовой расшифровки нет speech_data (статус {READY})")
     words: list[dict[str, Any]] = []
+    timed = untimed = 0
     for i, raw in enumerate(_list(speech, "speech_data")):
-        words.extend(_replica_words(i, raw))
+        got, has_times = _replica_words(i, raw)
+        words.extend(got)
+        if got:
+            timed += has_times
+            untimed += not has_times
+    if untimed and not timed:  # ни у одной реплики нет времени слов — это уже не сбой встречи, а другой ответ сайта
+        raise _shape("ни у одной реплики нет wordStartTime")
     words.sort(key=lambda w: (w["s"], w["e"]))
     language = transcript.get("language")
     return {

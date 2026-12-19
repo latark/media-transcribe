@@ -117,7 +117,7 @@ def shape_mutants() -> list[tuple[str, dict[str, Any]]]:
     add("время NaN", lambda t: speech(t).update(wordStartTime=[float("nan"), 1.0, 2.0]))
     add("конец раньше начала", lambda t: speech(t).update(end=0.1))
     add("start не число", lambda t: speech(t).update(start=None))
-    add("пустые времена при тексте", lambda t: speech(t).update(wordStartTime=[]))
+    add("пустые времена у всех реплик", lambda t: [speech(t, i).update(wordStartTime=[]) for i in (0, 1)])
     add("спикер не номер", lambda t: t["transcripts"][1]["speech_data"][0].update(speakerIndex=[0]))
     add("спикер отрицательный", lambda t: t["transcripts"][1]["speech_data"][0].update(speakerIndex=-1))
     add("реплика не объект", lambda t: t["transcripts"][1]["speech_data"].append("реплика"))
@@ -332,3 +332,17 @@ def test_speaker_names_as_list_count_from_one() -> None:
     t = tree()
     t["speakers"] = ["Анна", "Гость"]
     assert krisp_tree.words_json(t)["speakers"] == {"1": "Анна", "2": "Гость"}
+
+
+def test_replica_without_word_times_spreads_words_over_its_span() -> None:
+    """Сбой одной встречи (19.12.2026): у реплики есть текст и границы, но нет времени слов — слова ровно по отрезку."""
+    t = tree()
+    speech(t).update(start=0.0, end=3.0, wordStartTime=[])
+    out = krisp_tree.words_json(t, MID)
+    first = [w for w in out["words"] if w["sp"] == "1"]
+    assert [(w["w"], w["s"], w["e"]) for w in first] == [
+        ("Добрый", 0.0, 1.0),
+        ("день,", 1.0, 2.0),
+        ("коллеги.", 2.0, 3.0),
+    ]
+    assert [w["w"] for w in out["words"] if w["sp"] == "2"] == ["Вопрос"]
