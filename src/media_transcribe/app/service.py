@@ -706,11 +706,24 @@ class Service:
         if self.pause_reasons():
             return None
         now = self._clock()
-        times = [F.ts(j.next_try_at) for j in self.store.active() if j.state is S.FAILED and j.next_try_at]
-        held = any(_youtube(j) and j.state not in FINAL for j in self.store.active())
-        if held and (end := cooldown.soonest(self._cool(), now)) is not None:
-            times.append(end)  # задания YouTube ждут конца перерыва
+        times: list[float] = []
+        for j in self.store.active():
+            due = F.ts(j.next_try_at) if j.state is S.FAILED and j.next_try_at else None
+            held = self._held_until(j, now)  # задание YouTube ждёт конца перерыва: раньше его будить незачем
+            if held is not None:
+                times.append(max(held, due or held))
+            elif due is not None:
+                times.append(due)
         return max(min(times) - now, 0.01) if times else None
+
+    def _held_until(self, job: Job, now: float) -> float | None:
+        """Конец перерыва YouTube, который держит задание (его следующий шаг идёт к площадке); None — не держит."""
+        if not _youtube(job):
+            return None
+        step = job.step if job.state is S.FAILED else S.PROBING if job.state is S.QUEUED else job.state
+        if step not in _SOURCE_STEPS:
+            return None
+        return cooldown.until(self._cool(), cooldown.ALL, now)
 
     def _pick(self, resource: str | None) -> tuple[Job, State] | None:
         """Следующее задание для ресурса и сразу отметка «выполняется» (без await между ними — без гонок)."""
@@ -731,7 +744,7 @@ class Service:
             res = RESOURCE[step]
             if resource is not None and res != resource:
                 continue
-            if step in _SOURCE_STEPS and _youtube(job) and cooldown.until(self._cool(), cooldown.ALL, now):
+            if self._held_until(job, now) is not None:
                 continue  # перерыв YouTube: к площадке не ходим, задание ждёт его конца (`_retry_wait`)
             if step is FRAMES_JOIN and self._frames_wait(job):
                 # Проверка качества ждёт кадров (фоновая часть): шаг не начинаем. Задание из `failed` встаёт в шаг
@@ -912,6 +925,13 @@ class Service:
         """Ошибка шага. Попытка пишется только после удачной записи перехода: задание, которое за время шага
         поставили на паузу или отменили, попытку не получает."""
         attempt = job.attempt + 1
+        limited = isinstance(err, RateLimited) and _youtube(job)
+        if limited:
+            # Отказ YouTube по частоте запросов — не сбой задания: попытку не засчитываем, ждём конца перерыва.
+            nxt = self.iso(max(self._cool_hit(cooldown.ALL, job), self._clock() + 1.0))
+            if self._apply(job, S.FAILED, error_code=err.code, error_message=err.message, next_try_at=nxt, step=step):
+                self._attempt(job, step, started, err, output, attempt=attempt)
+            return
         kind = retry.classify(err.code)
         if kind is retry.Kind.SYSTEM:
             # Шаг не засчитан: после снятия паузы задание продолжит этот же шаг.
@@ -926,9 +946,6 @@ class Service:
                 self.alert("warning", err.code, "Не получилось", f"{job.title}: {err.message}", job.id)
             return
         wait = retry.delay(attempt, self._rand, base=self._policy.base, cap=self._policy.cap)
-        if isinstance(err, RateLimited) and _youtube(job):
-            # Повтор — не раньше конца перерыва: скорый повтор только продлил бы ограничение YouTube.
-            wait = max(wait, self._cool_hit(cooldown.ALL, job) - self._clock())
         nxt = self.iso(self._clock() + wait)
         if self._apply(job, S.FAILED, error_code=err.code, error_message=err.message, attempt=attempt,
                        next_try_at=nxt, step=step):  # fmt: skip

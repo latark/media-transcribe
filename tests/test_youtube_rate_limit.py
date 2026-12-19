@@ -195,15 +195,48 @@ def test_probe_429_holds_youtube_jobs_but_files_go_on(tmp_path: Path, monkeypatc
     assert any("задания YouTube ждут" in str(a["body"]) for a in env.alerts())
 
 
-def test_repeated_probe_429_grows_pause_then_dead(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_repeated_probe_429_grows_pause_and_never_kills_job(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Отказы 429 подряд — не сбои задания: попытки не засчитываются, перерыв растёт, после него — успех."""
     env = Env(tmp_path, Fakes(), monkeypatch)
-    env.fakes.fail["probe"] = [RateLimited(f"429 #{i}") for i in range(10)]
+    env.fakes.fail["probe"] = [RateLimited(f"429 #{i}") for i in range(7)]  # больше потолка попыток (5)
     job = env.add(URL1)
     env.drain()
-    assert env.job(job.id).state is S.DEAD
+    assert env.job(job.id).state is S.DONE
     starts = _started(env, job.id, S.PROBING)
+    assert len(starts) == 8
     gaps = [b - a for a, b in itertools.pairwise(starts)]
-    assert gaps == sorted(gaps) and gaps[0] >= cooldown.BASE_SECONDS and gaps[1] >= 2 * cooldown.BASE_SECONDS
+    assert gaps[0] >= cooldown.BASE_SECONDS and gaps[1] >= 2 * cooldown.BASE_SECONDS
+    assert max(gaps) <= cooldown.CAP_SECONDS + 1
+
+
+def test_no_busy_wait_when_due_retry_is_held_by_cooldown(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Обычный повтор задания YouTube созрел, но идёт перерыв: служба спит до конца перерыва, а не по 10 мс."""
+    env = Env(tmp_path, Fakes(), monkeypatch)
+    env.fakes.fail["probe"] = [MTError(E.NETWORK, "503"), RateLimited("429")]
+    a = env.add(URL1)
+    b = env.add(URL2)
+    sleeps: list[float] = []
+    inner = service_mod.asyncio.sleep
+
+    async def counting(seconds: float) -> None:
+        sleeps.append(seconds)
+        await inner(seconds)
+
+    monkeypatch.setattr(service_mod.asyncio, "sleep", counting)
+    env.drain()
+    assert env.job(a.id).state is S.DONE and env.job(b.id).state is S.DONE
+    assert len(sleeps) <= 4, sleeps
+    assert sum(sleeps) >= cooldown.BASE_SECONDS
+
+
+def test_drain_returns_when_only_paused_youtube_job_remains(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    env = Env(tmp_path, Fakes(), monkeypatch)
+    env.service._cool_save(cooldown.hit({}, cooldown.ALL, T0))  # pyright: ignore[reportPrivateUsage]
+    job = env.add(URL1)
+    env.service.pause(job.id)
+    env.drain()
+    assert env.t[0] == T0  # не ждал перерыва
+    assert env.job(job.id).state is S.PAUSED
 
 
 def test_non_youtube_rate_limit_is_plain_retry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
