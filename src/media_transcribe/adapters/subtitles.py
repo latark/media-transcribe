@@ -6,6 +6,8 @@
 Гостем (без входа). Cookies — только если гость получил «Sign in to confirm» или закрытый ролик (`needs_login`,
 `fetch_with_login_fallback`): тогда cookies профиля `youtube` берутся у моста (`adapters/youtube_cookies.py`) во
 временный файл и идут как `--cookies <файл>`. Папку Chrome служба не читает (ADR 0006); CDP не используется.
+Отказ «слишком много запросов» (429) cookies не лечит, а аккаунт под ним рискует: на него cookies не подставляются,
+ошибка — `RateLimited` (перерыв в обращениях к YouTube, `core/cooldown.py`).
 """
 
 import json
@@ -21,7 +23,7 @@ from ..app.ports import JSON, StepContext
 from ..core import errors as E
 from ..core import jobkey, retry
 from ..core import subtitles as core
-from ..core.errors import MTError
+from ..core.errors import MTError, RateLimited
 from . import proc
 from .common import NO_SPACE, cookies_args, ytdlp_command
 
@@ -43,6 +45,7 @@ _UNAVAILABLE = re.compile(
     r"private video|members-only|join this channel",
     re.IGNORECASE,
 )
+_RATE = re.compile(r"http error 429|too many requests", re.IGNORECASE)
 _NETWORK = re.compile(
     r"http error (429|5\d\d)|too many requests|timed out|temporary failure|connection (reset|refused)|"
     r"unable to download|name or service not known|network is unreachable",
@@ -56,6 +59,8 @@ type CookieSource = Callable[[], AbstractContextManager[Path]]
 
 def needs_login(output: str) -> bool:
     """Гость получил отказ, который лечит вход: проверка на бота, возраст, закрытый ролик, только для участников."""
+    if _RATE.search(output):  # отказ по частоте запросов вход не лечит: аккаунт под ним не подставляем
+        return False
     low = output.lower()
     return any(m in low for m in LOGIN_MARKERS)
 
@@ -85,15 +90,26 @@ def command(url: str, out_dir: Path, auto: bool, cookies: Path | None) -> list[s
     return [*cmd, "--", url]
 
 
+def reason(output: str) -> str:
+    """Строка с причиной отказа: последняя `ERROR:` yt-dlp, иначе последняя непустая строка не-JSON (`--dump-json`
+    печатает описание ролика в stdout, и оно не должно закрывать причину), до 300 знаков."""
+    lines = [ln.strip() for ln in output.splitlines() if ln.strip()]
+    errors = [ln for ln in lines if ln.startswith("ERROR:")]
+    plain = [ln for ln in lines if not ln.startswith("{")]
+    return (errors or plain or ["?"])[-1][:300]
+
+
 def failure(output: str, cookies_used: bool) -> MTError:
     """Ошибка по выводу yt-dlp. После захода с cookies вход всё ещё нужен — `NOT_LOGGED_IN` (пауза очереди)."""
-    tail = (output.strip().splitlines() or ["?"])[-1][:300]
+    tail = reason(output)
     if NO_SPACE.search(output):  # диск полон: повтор не поможет, пока место не освободят — пауза очереди
         return MTError(E.DISK_FULL, f"yt-dlp: {tail}")
     if cookies_used and "sign in to confirm" in output.lower():
         return MTError(E.NOT_LOGGED_IN, f"{retry.YOUTUBE_NO_LOGIN} ({tail})")
     if _UNAVAILABLE.search(output):
         return MTError(E.UNAVAILABLE, f"yt-dlp: {tail}")
+    if _RATE.search(output):
+        return RateLimited(f"площадка: слишком много запросов, перерыв — yt-dlp: {tail}")
     if _NETWORK.search(output):
         return MTError(E.NETWORK, f"yt-dlp: {tail}")
     return MTError(E.INTERNAL, f"yt-dlp: {tail}")

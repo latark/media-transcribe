@@ -40,9 +40,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Unpack, cast
 
-from ..core import chunks, jobkey, krisp_space, retry, transcript
+from ..core import chunks, cooldown, jobkey, krisp_space, retry, transcript
 from ..core import errors as E
-from ..core.errors import MTError
+from ..core.errors import MTError, RateLimited
 from ..core.jobs import JSON, Attempt, Job, JobChanges, NewJob, Options
 from ..core.states import ALONGSIDE, FINAL, FRAMES_JOIN, WORKING, State, transition
 from . import jobfiles as F
@@ -100,6 +100,8 @@ RECENT = 50
 
 # Сколько ждать, если будить некому: страховка, а не опрос.
 _IDLE_WAKE = 300.0
+_COOLDOWN_KEY = "youtube_cooldown"  # queue_state: перерыв в обращениях к YouTube (core/cooldown.py)
+_SOURCE_STEPS = frozenset({S.PROBING, S.SUBTITLES, S.FETCHING})  # шаги, которые ходят к площадке
 PROGRESS_EVERY = 1.0  # с: доля шага с прежней подписью рассылается подписчикам не чаще, чем раз в секунду на задание
 EXTRA_HOSTS_SETTING = "extra_hosts"
 # Какие настройки приложение и CLI читают и меняют операциями `settings_get` и `settings_set`.
@@ -153,10 +155,49 @@ class Service:
         self._crash_limit = CRASH_LIMIT
         # Причины паузы, которые не удалось записать в базу (диск полон): действуют до перезапуска или `resume`.
         self._mem_pause: set[str] = set()
+        self._cooldown: cooldown.State | None = None  # перерыв YouTube; None — ещё не читали из базы
         self._steps = Steps(self, krisp_chunk)
         self._krisp = KrispOps(self)
         self._youtube = YoutubeOps(self)
         self._registry = Registry(self)
+
+    # --- перерыв в обращениях к YouTube (core/cooldown.py) ---
+
+    def _cool(self) -> cooldown.State:
+        # В памяти службы: шаги (потоки) читают его без базы — соединение SQLite привязано к потоку службы.
+        if self._cooldown is None:
+            self._cooldown = cooldown.parse(self.store.queue_get(_COOLDOWN_KEY))
+        return self._cooldown
+
+    def _cool_save(self, state: cooldown.State) -> None:
+        self._cooldown = state
+        try:
+            self.store.queue_set(_COOLDOWN_KEY, state)
+        except Exception:
+            _log_crash("перерыв YouTube не записан в базу")
+
+    def youtube_cooling(self, scope: str) -> bool:
+        """Идёт перерыв `scope` (для шагов: субтитры YouTube не просить). Зовут из потока шага: только память —
+        `_pick` уже прочитал состояние из базы до запуска шага."""
+        state = self._cooldown or {}
+        return cooldown.until(state, scope, self._clock()) is not None
+
+    def _cool_hit(self, scope: str, job: Job) -> float:
+        """Отказ YouTube по частоте запросов: перерыв (или идущий — как есть), предупреждение. Вернёт его конец."""
+        now = self._clock()
+        before = self._cool()
+        after = cooldown.hit(before, scope, now)
+        if after != before:
+            self._cool_save(after)
+            what = "субтитры не прошу, расшифровка — по звуку" if scope == cooldown.SUBS else "задания YouTube ждут"
+            end = datetime.fromtimestamp(after[scope]["until"], UTC).astimezone().strftime("%H:%M")
+            self.alert("warning", E.NETWORK, "YouTube: слишком много запросов", f"Перерыв до {end}: {what}", job.id)
+        return cooldown.until(after, scope, now) or now
+
+    def _cool_clear(self, scope: str) -> None:
+        before = self._cool()
+        if scope in before and before[scope]["until"] <= self._clock():
+            self._cool_save(cooldown.clear(before, scope))
 
     # --- для частей службы (host.Host) ---
 
@@ -666,6 +707,9 @@ class Service:
             return None
         now = self._clock()
         times = [F.ts(j.next_try_at) for j in self.store.active() if j.state is S.FAILED and j.next_try_at]
+        held = any(_youtube(j) and j.state not in FINAL for j in self.store.active())
+        if held and (end := cooldown.soonest(self._cool(), now)) is not None:
+            times.append(end)  # задания YouTube ждут конца перерыва
         return max(min(times) - now, 0.01) if times else None
 
     def _pick(self, resource: str | None) -> tuple[Job, State] | None:
@@ -687,6 +731,8 @@ class Service:
             res = RESOURCE[step]
             if resource is not None and res != resource:
                 continue
+            if step in _SOURCE_STEPS and _youtube(job) and cooldown.until(self._cool(), cooldown.ALL, now):
+                continue  # перерыв YouTube: к площадке не ходим, задание ждёт его конца (`_retry_wait`)
             if step is FRAMES_JOIN and self._frames_wait(job):
                 # Проверка качества ждёт кадров (фоновая часть): шаг не начинаем. Задание из `failed` встаёт в шаг
                 # без запуска — иначе фоновая часть не началась бы (она идёт только в шагах `ALONGSIDE`).
@@ -831,6 +877,13 @@ class Service:
     def _succeed(self, job: Job, step: State, started: str, outcome: Outcome) -> None:
         """Шаг удался: переход к следующему с ожидаемой версией строки. Задание за время шага меняли (пауза или
         отмена, даже снятая) — ничего не пишется: файл шага остался, шаг при возврате пропустится."""
+        if step in _SOURCE_STEPS and _youtube(job):
+            if outcome.rate_limited:
+                self._cool_hit(cooldown.SUBS, job)
+            elif step is S.SUBTITLES:
+                self._cool_clear(cooldown.SUBS)
+            else:
+                self._cool_clear(cooldown.ALL)
         fields: JobChanges = {"attempt": 0, "error_code": None, "error_message": None, "step": outcome.next}
         if outcome.title:
             fields["title"] = outcome.title
@@ -873,6 +926,9 @@ class Service:
                 self.alert("warning", err.code, "Не получилось", f"{job.title}: {err.message}", job.id)
             return
         wait = retry.delay(attempt, self._rand, base=self._policy.base, cap=self._policy.cap)
+        if isinstance(err, RateLimited) and _youtube(job):
+            # Повтор — не раньше конца перерыва: скорый повтор только продлил бы ограничение YouTube.
+            wait = max(wait, self._cool_hit(cooldown.ALL, job) - self._clock())
         nxt = self.iso(self._clock() + wait)
         if self._apply(job, S.FAILED, error_code=err.code, error_message=err.message, attempt=attempt,
                        next_try_at=nxt, step=step):  # fmt: skip
@@ -939,6 +995,10 @@ class Service:
                 self._mem_pause |= add or set()
         self.queue_changed()
         self._notify()
+
+
+def _youtube(job: Job) -> bool:
+    return job.key.startswith("youtube:")
 
 
 def _step_error(exc: Exception) -> tuple[MTError, str | None]:

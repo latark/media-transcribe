@@ -40,6 +40,14 @@ class MTError(MediaError):
         self.message = message
 
 
+class RateLimited(MTError):
+    """Площадка отказала из-за частоты запросов (HTTP 429). Код — `NETWORK` (протокол тот же), а служба по типу
+    ставит перерыв в обращениях к площадке (`core/cooldown.py`) вместо скорого повтора и не подставляет cookies."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(NETWORK, message)
+
+
 class StepInterrupted(Exception):
     """Шаг прерван паузой или отменой задания (`ctx.cancelled()`). Не ошибка и не `MTError`: служба не пишет
     попытку и не считает её в повторы — задание уже не в этом шаге, после `resume` шаг пойдёт заново."""

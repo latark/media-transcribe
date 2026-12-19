@@ -18,9 +18,9 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Protocol, cast
 
-from ..core import chunks, jobkey, language, quality, transcript
+from ..core import chunks, cooldown, jobkey, language, quality, transcript
 from ..core import errors as E
-from ..core.errors import MTError
+from ..core.errors import MTError, RateLimited
 from ..core.jobs import JSON, Job
 from ..core.states import State, next_state
 from . import jobfiles as F
@@ -124,6 +124,7 @@ class Outcome:
     title: str | None = None
     result_dir: str | None = None
     lang: str | None = None
+    rate_limited: bool = False  # YouTube отказал в субтитрах по частоте запросов: службе — перерыв `cooldown.SUBS`
 
 
 class StepHost(Protocol):
@@ -131,6 +132,8 @@ class StepHost(Protocol):
 
     ports: Ports
     paths: Paths
+
+    def youtube_cooling(self, scope: str) -> bool: ...
 
 
 _SOURCE_STEPS = frozenset({S.PROBING, S.SUBTITLES, S.FETCHING})  # шаги, которые идут к источнику (ссылке или файлу)
@@ -204,13 +207,29 @@ class Steps:
         title = str(data.get("title") or "")
         return Outcome(S.PROBING, title=title or None, lang=lang)
 
-    def subtitles(self, job: Job, d: Path, run: Run) -> None:
+    def subtitles(self, job: Job, d: Path, run: Run) -> Outcome | None:
         # Итог шага — subs.json и при «нет субтитров»: иначе после падения поиск пошёл бы заново.
-        if not (d / "subs.json").is_file():
-            found = self._ports.fetcher.subtitles(job.source, job.subs == "auto", run)
-            if found is not None:
-                F.write_json(d / "words.json", {**found, "engine": "subtitles"})
-            F.write_json(d / "subs.json", {"found": found is not None, "auto": job.subs == "auto"})
+        # YouTube отказал в субтитрах по частоте запросов (сейчас или недавно) — субтитры не просим, запись идёт
+        # на звук и Krisp: повтор продлил бы ограничение, а cookies аккаунта на такой отказ не подставляются.
+        if (d / "subs.json").is_file():
+            return None
+        auto = job.subs == "auto"
+        youtube = job.key.startswith("youtube:")
+        skipped = {"found": False, "auto": auto, "skipped": "rate_limited"}
+        if youtube and self._host.youtube_cooling(cooldown.SUBS):
+            F.write_json(d / "subs.json", skipped)
+            return None
+        try:
+            found = self._ports.fetcher.subtitles(job.source, auto, run)
+        except RateLimited:
+            if not youtube:
+                raise
+            F.write_json(d / "subs.json", skipped)
+            return Outcome(S.SUBTITLES, rate_limited=True)
+        if found is not None:
+            F.write_json(d / "words.json", {**found, "engine": "subtitles"})
+        F.write_json(d / "subs.json", {"found": found is not None, "auto": auto})
+        return None
 
     def fetching(self, job: Job, d: Path, run: Run) -> None:
         if F.media(d) is not None:
