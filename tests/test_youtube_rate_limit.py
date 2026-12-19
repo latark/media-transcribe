@@ -31,6 +31,8 @@ S = State
 URL1 = "https://www.youtube.com/watch?v=AbCdEfGhI_1"
 URL2 = "https://www.youtube.com/watch?v=AbCdEfGhI_2"
 T0 = 1_800_000_000.0
+ALL_BASE, ALL_CAP = cooldown.LIMITS[cooldown.ALL]
+SUBS_BASE, SUBS_CAP = cooldown.LIMITS[cooldown.SUBS]
 JSON_LINE = '{"id": "x", "title": "t", "formats": []}'
 ERR_429 = "ERROR: [youtube] x: Unable to download video subtitles for 'en': HTTP Error 429: Too Many Requests"
 
@@ -80,29 +82,30 @@ def _started(env: Env, job_id: int, step: State) -> list[float]:
 def test_cooldown_grows_with_streak_and_caps() -> None:
     st: cooldown.State = {}
     st = cooldown.hit(st, cooldown.ALL, 0.0)
-    assert st[cooldown.ALL] == {"until": 1800.0, "streak": 1.0}
+    assert st[cooldown.ALL] == {"until": ALL_BASE, "streak": 1.0}
     assert cooldown.hit(st, cooldown.ALL, 100.0) is st  # отказ внутри перерыва серию не растит
-    st = cooldown.hit(st, cooldown.ALL, 2000.0)
-    assert st[cooldown.ALL]["until"] == 2000.0 + 3600.0
+    st = cooldown.hit(st, cooldown.ALL, 20000.0)
+    assert st[cooldown.ALL]["until"] == 20000.0 + 2 * ALL_BASE
     for _ in range(10):
         st = cooldown.hit(st, cooldown.ALL, st[cooldown.ALL]["until"])
     last = st[cooldown.ALL]
     nxt = cooldown.hit(st, cooldown.ALL, last["until"])
-    assert nxt[cooldown.ALL]["until"] - last["until"] == cooldown.CAP_SECONDS
+    assert nxt[cooldown.ALL]["until"] - last["until"] == ALL_CAP
     assert cooldown.clear(nxt, cooldown.ALL) == {}
 
 
 def test_cooldown_all_covers_subtitles_and_parse_is_strict() -> None:
     st = cooldown.hit({}, cooldown.ALL, 0.0)
-    assert cooldown.until(st, cooldown.SUBS, 10.0) == 1800.0
-    assert cooldown.until(st, cooldown.SUBS, 1800.0) is None
+    assert cooldown.until(st, cooldown.SUBS, 10.0) == ALL_BASE
+    assert cooldown.until(st, cooldown.SUBS, ALL_BASE) is None
     sub = cooldown.hit({}, cooldown.SUBS, 0.0)
     assert cooldown.until(sub, cooldown.ALL, 10.0) is None
     assert cooldown.parse(st) == st
     assert cooldown.parse({"youtube": {"until": "x", "streak": 1}, "other": 1}) == {}
     assert cooldown.parse(None) == {}
-    assert cooldown.soonest({**st, **sub}, 10.0) == 1800.0
-    assert cooldown.soonest(st, 5000.0) is None
+    assert cooldown.soonest({**st, **sub}, 10.0) == ALL_BASE
+    assert cooldown.soonest(st, ALL_BASE + 1) is None
+    assert sub[cooldown.SUBS]["until"] == SUBS_BASE
 
 
 # --- вывод yt-dlp ---
@@ -166,7 +169,7 @@ def test_subtitles_429_goes_to_krisp_and_next_job_skips_subtitles(
     assert env.fakes.calls["subtitles"] == 1
     assert env.fakes.calls["upload"] == 2
     # После перерыва — снова субтитры, удачный заход сбрасывает серию.
-    env.t[0] += cooldown.BASE_SECONDS + 1
+    env.t[0] += SUBS_BASE + 1
     third = env.add("https://www.youtube.com/watch?v=AbCdEfGhI_3")
     env.drain()
     assert env.job(third.id).state is S.DONE
@@ -187,9 +190,9 @@ def test_probe_429_holds_youtube_jobs_but_files_go_on(tmp_path: Path, monkeypatc
     for j in (yt1, yt2, local):
         assert env.job(j.id).state is S.DONE
     first_try, retry_at = _started(env, yt1.id, S.PROBING)
-    assert retry_at - first_try >= cooldown.BASE_SECONDS  # повтор — только после перерыва
-    assert _started(env, yt2.id, S.PROBING)[0] >= T0 + cooldown.BASE_SECONDS  # соседнее задание YouTube ждало
-    assert _started(env, local.id, S.PROBING)[0] < T0 + cooldown.BASE_SECONDS  # файл — без ожидания
+    assert retry_at - first_try >= ALL_BASE  # повтор — только после перерыва
+    assert _started(env, yt2.id, S.PROBING)[0] >= T0 + ALL_BASE  # соседнее задание YouTube ждало
+    assert _started(env, local.id, S.PROBING)[0] < T0 + ALL_BASE  # файл — без ожидания
     assert env.job(yt1.id).attempt == 0
     assert cooldown.ALL not in cooldown.parse(env.store.queue_get("youtube_cooldown"))  # удача сбросила серию
     assert any("задания YouTube ждут" in str(a["body"]) for a in env.alerts())
@@ -205,8 +208,8 @@ def test_repeated_probe_429_grows_pause_and_never_kills_job(tmp_path: Path, monk
     starts = _started(env, job.id, S.PROBING)
     assert len(starts) == 8
     gaps = [b - a for a, b in itertools.pairwise(starts)]
-    assert gaps[0] >= cooldown.BASE_SECONDS and gaps[1] >= 2 * cooldown.BASE_SECONDS
-    assert max(gaps) <= cooldown.CAP_SECONDS + 1
+    assert gaps[0] >= ALL_BASE and gaps[1] >= 2 * ALL_BASE
+    assert max(gaps) <= ALL_CAP + 1
 
 
 def test_no_busy_wait_when_due_retry_is_held_by_cooldown(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -226,7 +229,7 @@ def test_no_busy_wait_when_due_retry_is_held_by_cooldown(tmp_path: Path, monkeyp
     env.drain()
     assert env.job(a.id).state is S.DONE and env.job(b.id).state is S.DONE
     assert len(sleeps) <= 4, sleeps
-    assert sum(sleeps) >= cooldown.BASE_SECONDS
+    assert sum(sleeps) >= ALL_BASE
 
 
 def test_drain_returns_when_only_paused_youtube_job_remains(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -257,3 +260,49 @@ def test_plain_network_error_on_youtube_does_not_cool(tmp_path: Path, monkeypatc
     env.drain()
     assert env.job(job.id).state is S.DONE
     assert env.store.queue_get("youtube_cooldown") is None
+
+
+# --- бюджет роликов в час ---
+
+
+def test_budget_until_core() -> None:
+    starts = [float(i) for i in range(5)]
+    assert cooldown.budget_until(starts, 10.0, per_hour=6) is None
+    assert cooldown.budget_until(starts, 10.0, per_hour=5) == 0.0 + cooldown.HOUR
+    assert cooldown.budget_until(starts, cooldown.HOUR + 0.5, per_hour=4) == 1.0 + cooldown.HOUR  # старейший вышел
+    assert cooldown.recent([*starts, 99999.0], 10.0) == starts
+
+
+def test_hourly_budget_holds_new_youtube_videos_not_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(cooldown, "BUDGET_PER_HOUR", 2)
+    env = Env(tmp_path, Fakes(), monkeypatch)
+    jobs = [env.add(f"https://www.youtube.com/watch?v=AbCdEfGhI_{i}") for i in range(3)]
+    f = tmp_path / "rec.mp3"
+    f.write_bytes(b"synthetic")
+    local = env.add(str(f))
+    env.drain()
+    assert all(env.job(j.id).state is S.DONE for j in [*jobs, local])
+    probes = sorted(_started(env, j.id, S.PROBING)[0] for j in jobs)
+    assert probes[1] < T0 + 60  # два ролика — сразу
+    assert probes[2] >= probes[0] + cooldown.HOUR  # третий — когда первый вышел из часа
+    assert _started(env, local.id, S.PROBING)[0] < T0 + 60  # файл бюджет не тратит
+    assert len(env.store.queue_get("youtube_starts")) <= 2  # pyright: ignore[reportArgumentType]
+
+
+def test_budget_survives_restart(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    env = Env(tmp_path, Fakes(), monkeypatch)
+    env.store.queue_set("youtube_starts", [T0 - 10.0] * cooldown.BUDGET_PER_HOUR)
+    job = env.add(URL1)
+    env.drain()
+    assert _started(env, job.id, S.PROBING)[0] >= T0 - 10.0 + cooldown.HOUR
+
+
+def test_subtitles_cooldown_is_long(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    env = Env(tmp_path, Fakes(subs=synthetic_words("subtitles")), monkeypatch)
+    env.fakes.fail["subtitles"] = [RateLimited("429")]
+    env.add(URL1)
+    env.drain()
+    env.t[0] += ALL_BASE + 1  # час прошёл, перерыв субтитров (2 ч) — ещё нет
+    env.add(URL2)
+    env.drain()
+    assert env.fakes.calls["subtitles"] == 1
