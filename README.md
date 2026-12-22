@@ -7,7 +7,7 @@
 ## Требования
 
 - Mac с macOS 15 или новее, Apple Silicon (на Intel не проверялось);
-- Homebrew: `ffmpeg`, `tesseract`, `tesseract-lang`, `deno`; [uv](https://docs.astral.sh/uv/) (он сам ставит Python 3.14);
+- Homebrew: `ffmpeg`, `deno`; [uv](https://docs.astral.sh/uv/) (он сам ставит Python 3.14);
 - ключ Krisp Meeting API в Связке ключей;
 - Chrome с расширением «Мост» (проект browser-bridge, отдельный репозиторий) — для слов со временем и
   уборки в Krisp; профиль Chrome со входом в YouTube — для роликов, где нужен вход;
@@ -26,7 +26,7 @@ make bootstrap                      # программы из Brewfile, uv sync,
 повторять: сделанное пропускается, а в конце видно, что осталось. По шагам, вручную:
 
 ```bash
-brew bundle --file Brewfile         # или: brew install ffmpeg tesseract tesseract-lang deno
+brew bundle --file Brewfile         # или: brew install ffmpeg deno
 uv sync
 uv run media-transcribe install     # служба: LaunchAgent, стартует при входе в систему
 uv run media-transcribe status      # ожидается: «очередь: работает; выполняется 0, ждёт 0»

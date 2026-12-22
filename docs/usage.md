@@ -232,7 +232,7 @@ media-transcribe doctor --json    # {"ok", "checks": [{"name", "title", "status"
 ```
 
 Независимые проверки; службе doctor не нужен, ничего не меняет и не ставит. Что смотрит: программы Homebrew по
-`PATH` службы из её plist (`ffmpeg`, `ffprobe`, `tesseract` с языком `rus`, `deno`); plist службы (`plutil -lint`,
+`PATH` службы из её plist (`ffmpeg`, `ffprobe`, `deno`); текст с кадров — Apple Vision знает `ru-RU`; plist службы (`plutil -lint`,
 python в нём есть), состояние в launchd, ответ сокета (версия службы и `caps`); ключ Krisp в Связке — только
 наличие записи, значение не читается; мост — модуль `krisp` отвечает (`krisp.list` на одну строку), вход в YouTube
 (`queue.youtube`); тестовую встречу Krisp и последнюю пробу; голос Milena; сертификат «media-transcribe dev»;

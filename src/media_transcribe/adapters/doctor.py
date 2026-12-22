@@ -7,7 +7,8 @@
 
 Что проверяется:
 - программы Homebrew — по тому же `PATH`, что у службы в plist (нет plist — `launchagent.SERVICE_PATH`): `ffmpeg`,
-  `ffprobe`, `tesseract` с языком `rus`, `deno`;
+  `ffprobe`, `deno`;
+- текст с кадров — Apple Vision (`ocrmac`) умеет русский (`adapters/ocr.py`);
 - LaunchAgent: plist есть, `plutil -lint` чистый, python из `ProgramArguments` существует; служба в launchd в
   состоянии `running`; сокет отвечает на `hello`, версия службы и `caps` — как у этого кода;
 - ключ Krisp в Связке — только наличие записи: `security find-generic-password` без `-w` и без `-g`, значение не
@@ -43,7 +44,7 @@ from ..app.ports import JSON
 from ..core import errors as E
 from ..core import protocol
 from ..core.errors import MTError
-from . import launchagent, proc
+from . import launchagent, ocr, proc
 from .bridge import Bridge
 from .krisp_api import KEYCHAIN_SERVICE
 from .socket_client import Client, NotRunning
@@ -123,6 +124,7 @@ class Env:
     paths: Paths
     user: Path = field(default_factory=Path.home)
     run: Run = _run
+    ocr_languages: Callable[[], list[str]] = ocr.languages
     connect: Connect = _connect
     bridge_call: BridgeCall = field(default_factory=_bridge_call)
     project: Path | None = field(default_factory=_project)
@@ -148,7 +150,7 @@ def run_checks(env: Env) -> list[Check]:
     checks = [
         _guard("ffmpeg", "ffmpeg", lambda: _program(env, path, "ffmpeg", ["-version"], "brew install ffmpeg")),
         _guard("ffprobe", "ffprobe", lambda: _program(env, path, "ffprobe", ["-version"], "brew install ffmpeg")),
-        _guard("tesseract", "tesseract с языком rus", lambda: _tesseract(env, path)),
+        _guard("ocr", "текст с кадров (Apple Vision, русский)", lambda: _ocr(env)),
         _guard("deno", "deno", lambda: _program(env, path, "deno", ["--version"], "brew install deno")),
         _guard("plist", "LaunchAgent службы", lambda: _plist(env)),
         _guard("launchd", "служба в launchd", lambda: _launchd(env)),
@@ -227,17 +229,15 @@ def _program(env: Env, path: str, name: str, version_args: list[str], fix: str) 
     return OK, f"{found}: {_first_line(_output(done))[:120]}", None
 
 
-def _tesseract(env: Env, path: str) -> Outcome:
-    fix = "brew install tesseract tesseract-lang"
-    found = shutil.which("tesseract", path=path)
-    if found is None:
-        return FAIL, f"tesseract не найден в PATH службы ({path})", fix
-    done = env.run([found, "--list-langs"], PROGRAM_TIMEOUT)
-    if done.returncode != 0:
-        return FAIL, f"{found} --list-langs: код {done.returncode}", fix
-    if "rus" not in {line.strip() for line in _output(done).splitlines()}:
-        return FAIL, f"{found}: языка rus нет (текст с кадров в --frames describe не распознается)", fix
-    return OK, f"{found}: язык rus есть", None
+def _ocr(env: Env) -> Outcome:
+    fix = env.in_project("uv sync")
+    try:
+        langs = env.ocr_languages()
+    except MTError:
+        return FAIL, "ocrmac не установлен (текст с кадров в --frames describe не распознается)", fix
+    if "ru-RU" not in langs:
+        return FAIL, f"Apple Vision не знает ru-RU на этом Mac: {', '.join(langs[:8])}", "обновить macOS"
+    return OK, "Apple Vision: ru-RU и en-US есть", None
 
 
 # --- служба ---

@@ -15,9 +15,10 @@ from typing import Any
 from ..core.errors import MediaError
 from . import proc
 from .common import Log, log
+from .ocr import macos_ocr, ready
 
 MAX_BYTES = 12 * 1024**3  # больше 12 ГБ записей у нас не бывало (вебинар 4 ч в 1080p — около 3 ГБ)
-MAX_SECONDS = 8 * 3600  # предел до разбора: «бомба» длиной в сутки не должна уйти в ffmpeg и tesseract
+MAX_SECONDS = 8 * 3600  # предел до разбора: «бомба» длиной в сутки не должна уйти в ffmpeg и OCR
 FORMATS = {"mov", "mp4", "m4a", "matroska", "webm", "mp3", "ogg", "wav", "flac", "aac"}  # format_name ffprobe
 KRISP_CHUNK = (
     7200  # Krisp не берёт длинные записи («Recording exceeds maximum duration» на 4 ч 06 мин, 2 ч 08 мин — берёт)
@@ -140,6 +141,7 @@ def make_audio(media: Path, work: Path, total: float | None = None, log: Log = l
 def make_slides(media: Path, out: Path, log: Log = log, script: Path = SLIDES_SCRIPT) -> int:
     """Кадры слайдов и их текст в `out/` (slide_*.jpg, _times.tsv, _ocr.txt) — шаг обработки, без сети.
     Возвращает число кадров. `script` — нарезка кадров (по умолчанию `slide_frames.py` пакета)."""
+    ready()
     out.mkdir(parents=True, exist_ok=True)
     log("слайды: кадр каждые 2 с, смена слайда")
     proc.call([sys.executable, str(script), str(media), str(out)], timeout=6 * 3600, text=False, check=True)
@@ -151,9 +153,6 @@ def make_slides(media: Path, out: Path, log: Log = log, script: Path = SLIDES_SC
                 times[parts[0]] = parts[2]
     frames = sorted(out.glob("slide_*.jpg"))
     log(f"слайды: {len(frames)}, распознаю текст")
-    chunks: list[str] = []
-    for f in frames:
-        r = proc.call(["tesseract", str(f), "-", "-l", "rus+eng"], timeout=300)
-        chunks.append(f"--- {f.name} [{times.get(f.name, '—')}] ---\n{r.stdout.strip()}\n")
+    chunks = [f"--- {f.name} [{times.get(f.name, '—')}] ---\n{macos_ocr(f).strip()}\n" for f in frames]
     (out / "_ocr.txt").write_text("\n".join(chunks), encoding="utf-8")
     return len(frames)

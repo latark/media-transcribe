@@ -44,7 +44,8 @@ def test_strict_mode_and_braced_variables() -> None:
 def test_brewfile_lists_install_md_programs() -> None:
     brewfile = (ROOT / "Brewfile").read_text(encoding="utf-8")
     formulas = set(re.findall(r'^brew "([^"]+)"', brewfile, flags=re.MULTILINE))
-    assert {"ffmpeg", "tesseract", "tesseract-lang", "deno", "uv"} <= formulas
+    assert {"ffmpeg", "deno", "uv"} <= formulas
+    assert not {"tesseract", "tesseract-lang"} & formulas  # текст с кадров — Apple Vision (adapters/ocr.py)
     assert "tg-read" not in formulas
     install_md = (ROOT / "docs" / "install.md").read_text(encoding="utf-8")
     line = next(ln for ln in install_md.splitlines() if ln.startswith("brew install "))
