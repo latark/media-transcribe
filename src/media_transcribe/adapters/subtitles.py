@@ -46,6 +46,16 @@ _UNAVAILABLE = re.compile(
     re.IGNORECASE,
 )
 _RATE = re.compile(r"http error 429|too many requests", re.IGNORECASE)
+# Instagram не отдал ролик гостю: закрытый аккаунт, сторис или ограничение гостей. Cookies аккаунта сюда не
+# подставляем (риск блокировки аккаунта и IP), частые повторы его только продлят — сразу «недоступно» с советом.
+_INSTAGRAM_WALL = re.compile(
+    r"\[instagram[^\]]*\].*(registered users|login page|log in|login required|unreachable|restricted video|--cookies)",
+    re.IGNORECASE,
+)
+INSTAGRAM_NO_GUEST = (
+    "Instagram не отдал ролик без входа (закрытый аккаунт, сторис или ограничение для гостей): "
+    "скачайте его сами и добавьте файл"
+)
 _NETWORK = re.compile(
     r"http error (429|5\d\d)|too many requests|timed out|temporary failure|connection (reset|refused)|"
     r"unable to download|name or service not known|network is unreachable",
@@ -106,8 +116,9 @@ def failure(output: str, cookies_used: bool) -> MTError:
         return MTError(E.DISK_FULL, f"yt-dlp: {tail}")
     if cookies_used and "sign in to confirm" in output.lower():
         return MTError(E.NOT_LOGGED_IN, f"{retry.YOUTUBE_NO_LOGIN} ({tail})")
-    if _UNAVAILABLE.search(output):
-        return MTError(E.UNAVAILABLE, f"yt-dlp: {tail}")
+    wall = bool(_INSTAGRAM_WALL.search(output))
+    if wall or _UNAVAILABLE.search(output):
+        return MTError(E.UNAVAILABLE, f"{INSTAGRAM_NO_GUEST} — yt-dlp: {tail}" if wall else f"yt-dlp: {tail}")
     if _RATE.search(output):
         return RateLimited(f"площадка: слишком много запросов, перерыв — yt-dlp: {tail}")
     if _NETWORK.search(output):

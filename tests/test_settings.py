@@ -29,7 +29,14 @@ def test_get_defaults_and_roundtrip(home: Path) -> None:
                     for site, domains in jobkey.SITES.items()
                 ],
             }
-            assert [s["site"] for s in got["known_sites"]] == ["youtube", "rutube", "vk", "getcourse"]
+            assert [s["site"] for s in got["known_sites"]] == [
+                "youtube",
+                "rutube",
+                "vk",
+                "getcourse",
+                "instagram",
+                "tiktok",
+            ]
             assert got["known_sites"][0] == {
                 "site": "youtube",
                 "title": "YouTube",

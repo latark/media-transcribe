@@ -67,6 +67,8 @@ public final class AppModel {
   @ObservationIgnored public var onJobsDone: (([Job]) -> Void)?
   /// Открыть путь на стороне клиента (`open` возвращает путь, открывает приложение).
   @ObservationIgnored public var opener: ((String, OpenTarget) -> Void)?
+  /// Положить текст в буфер обмена (путь к папке задания — отдать агенту).
+  @ObservationIgnored public var copier: ((String) -> Void)?
 
   @ObservationIgnored private let client: ServiceClient
   @ObservationIgnored private let doneBatchDelay: Duration
@@ -496,6 +498,23 @@ public final class AppModel {
       opener?(result.path, target)
     } catch {
       report(error)
+    }
+  }
+
+  /// Путь к папке задания — в буфер обмена (тот же `open` службы, без Finder). `true` — скопировано.
+  @discardableResult
+  public func copyFolderPath(job: Job) async -> Bool {
+    do {
+      let result: OpenResult = try await client.request(
+        "open", ["job": .int(job.id), "what": .string("folder")]
+      ).decoded()
+      lastError = nil
+      lastErrorDetail = nil
+      copier?(result.path)
+      return true
+    } catch {
+      report(error)
+      return false
     }
   }
 

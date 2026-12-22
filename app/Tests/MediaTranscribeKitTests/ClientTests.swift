@@ -558,4 +558,25 @@ struct ModelTests {
     #expect(
       server.receivedRequests.last { $0.op == "open" }?.args["what"]?.stringValue == "transcript")
   }
+
+  @Test func copyFolderPathPutsServicePathToClipboard() async {
+    let server = FakeServer { r in
+      r.op == "open"
+        ? [FakeServer.ok(r.id, #"{"path":"/tmp/x/Моя папка"}"#)] : FakeServer.defaultHandler(r)
+    }
+    server.start()
+    defer { server.stop() }
+    let model = AppModel(client: makeClient(server))
+    var copied: [String] = []
+    var opened: [String] = []
+    model.copier = { copied.append($0) }
+    model.opener = { path, _ in opened.append(path) }
+    model.start()
+    defer { model.stop() }
+    #expect(await waitUntil { model.jobs.count == 1 })
+    #expect(await model.copyFolderPath(job: model.jobs[0]))
+    #expect(copied == ["/tmp/x/Моя папка"])
+    #expect(opened.isEmpty)
+    #expect(server.receivedRequests.last { $0.op == "open" }?.args["what"]?.stringValue == "folder")
+  }
 }

@@ -30,6 +30,7 @@ class Probe:
     language: str | None = None  # язык записи по площадке как есть (yt-dlp `language`); нет — None
     upload_date: str | None = None  # ГГГГ-ММ-ДД, как отдала площадка; нет — None
     channel: str | None = None  # канал или автор по площадке; нет — None
+    description: str | None = None  # подпись автора (у reels и TikTok в ней часто суть ролика); нет — None
 
 
 class StepContext(Protocol):

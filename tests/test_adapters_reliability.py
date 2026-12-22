@@ -70,6 +70,21 @@ def test_ytdlp_no_space_is_disk_full(text: str) -> None:
     assert to_mt(MediaError(f"yt-dlp: {text}")).code == E.DISK_FULL
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "ERROR: [Instagram] DhLYNDoOpah: The webpage request was redirected to the login page. You have exceeded "
+        "the rate-limit for accessing posts anonymously. Use --cookies-from-browser or --cookies.",
+        "ERROR: [Instagram] X: This content is only available for registered users who follow this account",
+        "ERROR: [instagram:story] X: You need to log in to access this content",
+    ],
+)
+def test_instagram_login_wall_is_unavailable_not_retried(text: str) -> None:
+    err = subtitles.failure(text, False)
+    assert err.code == E.UNAVAILABLE
+    assert subtitles.INSTAGRAM_NO_GUEST in str(err)
+
+
 def test_other_ytdlp_failure_is_not_disk_full() -> None:
     assert subtitles.failure("ERROR: HTTP Error 503", False).code == E.NETWORK
     assert to_mt(MediaError("yt-dlp: обрыв")).code == E.NETWORK

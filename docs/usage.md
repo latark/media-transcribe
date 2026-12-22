@@ -12,7 +12,11 @@ media-transcribe add "https://www.youtube.com/watch?v=<id>" --wait # поста�
 media-transcribe add "/Users/<вы>/Movies/запись.mp4" --wait        # файл: путь полный, `~` служба раскрывает
 ```
 
-Принимаются ссылки YouTube, Rutube, VK и другие площадки из белого списка; свои домены добавляются так:
+Принимаются ссылки YouTube, Rutube, VK, Instagram (reels и посты с видео), TikTok и другие площадки из белого
+списка. Instagram и TikTok — только гостем, без входа в аккаунт: так нет риска блокировки аккаунта. Закрытый
+аккаунт, сторис или ограничение Instagram для гостей — ошибка `UNAVAILABLE` с советом скачать ролик самим и добавить
+файл. Субтитры у этих площадок не ищутся (у Instagram их нет, у TikTok — автоматические без спикеров), сразу Krisp;
+подпись автора к ролику — поле `description` в `meta.json`. Свои домены добавляются так:
 `media-transcribe settings extra_hosts example.org`; список известных площадок и ваших доменов — `media-transcribe settings`
 (в приложении — «Настройки» → «Сайты»). Не из списка — `NOT_ALLOWED`. Пост Telegram (`t.me/…`) служба не
 скачивает: возьмите вложение отдельным инструментом чтения Telegram и добавьте файл (`add <файл>`).
@@ -117,7 +121,7 @@ media-transcribe forget <номер>     # убрать готовое, отме
 | `transcript.md` | читаемый текст: абзацы по спикеру, в начале каждого метка `**Имя \| ЧЧ:ММ:СС**`, не реже раза в минуту |
 | `words.json` | `{"engine", "language", "duration", "speakers", "words": [{"w", "s", "e", "sp"}]}` — слово, начало и конец в секундах, ключ спикера |
 | `slides/` | кадры; при `describe` ещё `_ocr.txt` |
-| `meta.json` | название, длительность, язык, площадка, дата, ссылка (`source`) |
+| `meta.json` | название, длительность, язык, площадка, дата, ссылка (`source`), подпись автора (`description`, если есть) |
 
 Служебное (база, рабочие папки, журнал загрузок) — `~/Library/Application Support/media-transcribe/`, журнал —
 `~/Library/Logs/media-transcribe/service.log`.
