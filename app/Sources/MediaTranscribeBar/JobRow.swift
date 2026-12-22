@@ -119,16 +119,7 @@ struct JobRow: View {
   private var actions: some View {
     HStack(spacing: 8) {
       if job.canOpen {
-        Button("Открыть расшифровку", systemImage: "doc.text") {
-          Task { await model.open(job: job, .transcript) }
-        }
-        .accessibilityLabel(jobActionLabel("Открыть расшифровку", job: job))
-        .help("Открыть файл с расшифровкой")
-        Button("Показать в Finder", systemImage: "folder") {
-          Task { await model.open(job: job, .folder) }
-        }
-        .accessibilityLabel(jobActionLabel("Показать в Finder", job: job))
-        .help("Показать папку этого задания в Finder")
+        // Слева направо: скопировать путь, папка, расшифровка (порядок — решение владельца 23.12).
         Button(
           copied ? "Путь скопирован" : "Скопировать путь к папке",
           systemImage: copied ? "checkmark" : "doc.on.doc"
@@ -137,6 +128,16 @@ struct JobRow: View {
         }
         .accessibilityLabel(jobActionLabel("Скопировать путь к папке", job: job))
         .help("Скопировать путь к папке этого задания — например, чтобы отдать агенту")
+        Button("Показать в Finder", systemImage: "folder") {
+          Task { await model.open(job: job, .folder) }
+        }
+        .accessibilityLabel(jobActionLabel("Показать в Finder", job: job))
+        .help("Показать папку этого задания в Finder")
+        Button("Открыть расшифровку", systemImage: "doc.text") {
+          Task { await model.open(job: job, .transcript) }
+        }
+        .accessibilityLabel(jobActionLabel("Открыть расшифровку", job: job))
+        .help("Открыть файл с расшифровкой")
       }
       if job.canRetry {
         Button("Попробовать снова", systemImage: "arrow.clockwise") {
