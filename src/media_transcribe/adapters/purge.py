@@ -22,7 +22,9 @@ from pathlib import Path
 from ..app.paths import Paths
 from . import launchagent, proc
 
-APP_NAME = "MediaTranscribeBar"
+APP_NAME = "MediaTranscribeBar"  # процесс приложения
+APP_BUNDLE = "Media Transcribe.app"
+APP_OLD = "MediaTranscribeBar.app"  # имя пакета до 22.12.2026
 UV_TOOL = "media-transcribe"
 CERT_NAME = "media-transcribe dev"
 EXIT_ERROR, EXIT_USAGE = 1, 2
@@ -68,7 +70,7 @@ def skill_link(user_home: Path) -> Path:
 
 
 def app_path(user_home: Path) -> Path:
-    return user_home / "Applications" / f"{APP_NAME}.app"
+    return user_home / "Applications" / APP_BUNDLE
 
 
 def plan(paths: Paths, user_home: Path, run: Run) -> list[Item]:
@@ -83,6 +85,11 @@ def plan(paths: Paths, user_home: Path, run: Run) -> list[Item]:
     items = [
         Item("service", "служба (LaunchAgent)", plist, _present(plist)),
         Item("app", "приложение в строке меню", app, _present(app)),
+        *(
+            [Item("app", "приложение в строке меню (старое имя)", old, True)]
+            if _present(old := user_home / "Applications" / APP_OLD)
+            else []
+        ),
         Item("dir", "корень службы: база, задания, сокет", paths.home, _present(paths.home)),
         # MT_LOGS — папка по выбору владельца, в ней может быть чужое: тогда только service.log
         *(

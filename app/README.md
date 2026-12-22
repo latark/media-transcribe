@@ -11,7 +11,7 @@ SwiftPM-пакет без `.xcodeproj` (swift-tools-version 6.2, режим Swif
 - `Tests` — Swift Testing; клиент и модель проверяются против поддельной службы на настоящем сокете.
 
 Проверка: `swift format lint --strict -r Sources Tests && swift build && swift test` (или `make swift` из корня).
-Сборка приложения: `scripts/bundle.sh` → `build/MediaTranscribeBar.app` (`LSUIElement`, без песочницы, подпись — см. «Подпись»). Проверка подписи: `make swift-bundle` из корня (`codesign --verify`). Уведомления работают только из этого `.app`: у голого бинарника нет идентификатора пакета.
+Сборка приложения: `scripts/bundle.sh` → `build/Media Transcribe.app` (до 22.12.2026 пакет звался `MediaTranscribeBar.app`; `make bootstrap` убирает старый, процесс по-прежнему `MediaTranscribeBar`) (`LSUIElement`, без песочницы, подпись — см. «Подпись»). Проверка подписи: `make swift-bundle` из корня (`codesign --verify`). Уведомления работают только из этого `.app`: у голого бинарника нет идентификатора пакета.
 
 Место в Krisp (`krisp_space`, кэш службы — служба сама обновляет его раз в 2 часа) приложение спрашивает при
 подключении и при открытии окна, не чаще раза в 5 минут. Таймера повтора нет: после сбоя следующая попытка — при
@@ -47,8 +47,8 @@ SwiftPM-пакет без `.xcodeproj` (swift-tools-version 6.2, режим Swif
   «Открыть Настройки» (Основные → Объекты входа).
 - **Один экземпляр**: второй запущенный процесс (вручную и от агента) тихо выходит с кодом 0. Повторный `open`
   возвращает значок строки меню, если его скрыли (`applicationShouldHandleReopen`).
-- **Запуск вручную**: `ditto build/MediaTranscribeBar.app ~/Applications/MediaTranscribeBar.app`, затем Spotlight
-  («Media Transcribe») или `open ~/Applications/MediaTranscribeBar.app`. Агент указывает на тот экземпляр, который
+- **Запуск вручную**: `ditto "build/Media Transcribe.app" ~/Applications/"Media Transcribe.app"`, затем Spotlight
+  («Media Transcribe») или `open ~/Applications/"Media Transcribe.app"`. Агент указывает на тот экземпляр, который
   его зарегистрировал, поэтому держите приложение в `~/Applications`.
 - Логика выбора действия по статусу `SMAppService` — чистые функции в `MediaTranscribeKit/LoginItem.swift`.
 

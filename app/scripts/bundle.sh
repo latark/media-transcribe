@@ -1,23 +1,26 @@
 #!/bin/bash
-# Собирает MediaTranscribeBar.app из `swift build -c release` и подписывает: сертификатом «media-transcribe dev»
+# Собирает «Media Transcribe.app» (исполняемый файл — MediaTranscribeBar) из `swift build -c release` и подписывает: сертификатом «media-transcribe dev»
 # из связки (его создаёт tools/make-signing-identity.sh), а если его нет — ad-hoc. Постоянная подпись нужна, чтобы
 # разрешения и автозапуск не сбрасывались при каждой пересборке. CFBundleVersion — число коммитов в ветке.
 # Кладёт значок (scripts/make-icon.swift → AppIcon.icns) и агент автозапуска
 # Contents/Library/LaunchAgents/<id>.plist (регистрирует само приложение через SMAppService).
 # После подписи печатает `codesign -d -r-` и сверяет требование к подписи с эталоном вне репозитория
 # (scripts/requirement.sh; первая подписанная сборка его записывает): изменилось или ad-hoc — громкое предупреждение.
-# Результат: app/build/MediaTranscribeBar.app. Без песочницы; LSUIElement — приложения нет в Dock.
+# Результат: app/build/Media Transcribe.app. Без песочницы; LSUIElement — приложения нет в Dock.
 # Запуск: app/scripts/bundle.sh   (откуда угодно)
 set -euo pipefail
 
 APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-NAME="MediaTranscribeBar"
+NAME="MediaTranscribeBar"  # исполняемый файл и процесс (pkill -x)
+# Имя пакета = CFBundleDisplayName: только так Finder, Spotlight и список приложений показывают «Media Transcribe»,
+# а не имя файла (macOS берёт перевод имени, лишь когда имя файла совпадает с названием).
+BUNDLE_FILE="Media Transcribe"
 BUNDLE_ID="com.latark.media-transcribe.bar"
 VERSION="${MT_BAR_VERSION:-0.1.0}"
 # Монотонный номер сборки: macOS сравнивает его при обновлении. Вне git (архив исходников) — 1.
 BUILD="${MT_BAR_BUILD:-$(git -C "$APP_DIR" rev-list --count HEAD 2>/dev/null || echo 1)}"
 SIGN_IDENTITY="${MT_BAR_SIGN_IDENTITY:-media-transcribe dev}"
-OUT="$APP_DIR/build/$NAME.app"
+OUT="$APP_DIR/build/$BUNDLE_FILE.app"
 
 cd "$APP_DIR"
 swift build -c release
@@ -57,6 +60,13 @@ cat > "$OUT/Contents/Library/LaunchAgents/$BUNDLE_ID.plist" <<AGENT
 AGENT
 plutil -lint "$OUT/Contents/Library/LaunchAgents/$BUNDLE_ID.plist" >/dev/null
 
+# Переводы имени (en, ru) — то же «Media Transcribe»: с LSHasLocalizedDisplayName имя не зависит от языка системы.
+for lang in en ru; do
+  mkdir -p "$OUT/Contents/Resources/$lang.lproj"
+  printf '"CFBundleDisplayName" = "Media Transcribe";\n"CFBundleName" = "Media Transcribe";\n' \
+    > "$OUT/Contents/Resources/$lang.lproj/InfoPlist.strings"
+done
+
 cat > "$OUT/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -70,6 +80,7 @@ cat > "$OUT/Contents/Info.plist" <<PLIST
     <key>CFBundleShortVersionString</key><string>$VERSION</string>
     <key>CFBundleVersion</key><string>$BUILD</string>
     <key>CFBundleIconFile</key><string>AppIcon</string>
+    <key>LSHasLocalizedDisplayName</key><true/>
     <key>LSMinimumSystemVersion</key><string>15.0</string>
     <key>LSUIElement</key><true/>
     <key>NSHighResolutionCapable</key><true/>
