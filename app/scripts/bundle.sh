@@ -57,6 +57,14 @@ cat > "$OUT/Contents/Library/LaunchAgents/$BUNDLE_ID.plist" <<AGENT
 AGENT
 plutil -lint "$OUT/Contents/Library/LaunchAgents/$BUNDLE_ID.plist" >/dev/null
 
+# Имя в Finder, Spotlight и списке приложений: без локализованного имени macOS показывает имя файла
+# («MediaTranscribeBar», обрезанное). Файл .app не переименовываем: на его путь завязаны агент автозапуска и разрешения.
+for lang in en ru; do
+  mkdir -p "$OUT/Contents/Resources/$lang.lproj"
+  printf '"CFBundleDisplayName" = "Media Transcribe";\n"CFBundleName" = "Media Transcribe";\n' \
+    > "$OUT/Contents/Resources/$lang.lproj/InfoPlist.strings"
+done
+
 cat > "$OUT/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -70,6 +78,7 @@ cat > "$OUT/Contents/Info.plist" <<PLIST
     <key>CFBundleShortVersionString</key><string>$VERSION</string>
     <key>CFBundleVersion</key><string>$BUILD</string>
     <key>CFBundleIconFile</key><string>AppIcon</string>
+    <key>LSHasLocalizedDisplayName</key><true/>
     <key>LSMinimumSystemVersion</key><string>15.0</string>
     <key>LSUIElement</key><true/>
     <key>NSHighResolutionCapable</key><true/>

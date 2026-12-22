@@ -112,7 +112,9 @@ step_app() {
   fi
   mkdir -p "${HOME}/Applications"
   pkill -x "${APP_NAME}" || true
-  if ditto "app/build/${APP_NAME}.app" "${APP_DEST}" && open "${APP_DEST}"; then
+  # Свежие значок и имя — в базу LaunchServices сразу, иначе список приложений и Spotlight показывают старое.
+  local lsregister="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+  if ditto "app/build/${APP_NAME}.app" "${APP_DEST}" && { "${lsregister}" -f "${APP_DEST}" || true; } && open "${APP_DEST}"; then
     ok "приложение: ${APP_DEST} (сборка ${want}), перезапущено"
   else
     bad "приложение: копия в ~/Applications или запуск не удались"
