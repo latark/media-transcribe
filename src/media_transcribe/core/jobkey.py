@@ -1,8 +1,9 @@
 """Нормализация ссылки и ключ дубля (docs/architecture.md, «Задание»).
 
-Ключ — `площадка:id`: `youtube:<id>`, `rutube:<id>`, `vk:<владелец>_<id>`,
-`file:<sha256>`; для остальных разрешённых площадок — `url:<нормализованная ссылка>`. Площадка не из белого
-списка — MTError(NOT_ALLOWED). Ядро без ввода-вывода: urllib сюда не импортируется, ссылку разбираем сами.
+Ключ — `площадка:id`: `youtube:<id>`, `rutube:<id>`, `vk:<владелец>_<id>`, `instagram:<shortcode>`,
+`tiktok:<id>`, `file:<sha256>`; для остальных разрешённых площадок и ссылок без id (короткие vm./vt.tiktok.com,
+профиль) — `url:<нормализованная ссылка>`. Площадка не из белого списка — MTError(NOT_ALLOWED).
+Ядро без ввода-вывода: urllib сюда не импортируется, ссылку разбираем сами.
 """
 
 import re
@@ -17,18 +18,30 @@ SITES: dict[str, tuple[str, ...]] = {
     "rutube": ("rutube.ru",),
     "vk": ("vk.com", "vk.ru", "vkvideo.ru"),
     "getcourse": ("getcourse.ru",),
+    "instagram": ("instagram.com", "instagr.am"),
+    "tiktok": ("tiktok.com",),
 }
 
 # Человеческие названия площадок для списка «известные площадки» (настройки приложения и CLI); ключи — как у `SITES`.
-SITE_TITLES: dict[str, str] = {"youtube": "YouTube", "rutube": "Rutube", "vk": "VK Видео", "getcourse": "GetCourse"}
+SITE_TITLES: dict[str, str] = {
+    "youtube": "YouTube",
+    "rutube": "Rutube",
+    "vk": "VK Видео",
+    "getcourse": "GetCourse",
+    "instagram": "Instagram",
+    "tiktok": "TikTok",
+}
 
 # Виды ключа, которые строит `parse`/`file_key`. Ключ другого вида — у задания, поставленного прежней версией
 # (площадку убрали из белого списка): оно живёт в базе и читается, но источник заново не обрабатывается.
-KEY_KINDS = frozenset({"youtube", "rutube", "vk", "url", "file"})
+KEY_KINDS = frozenset({"youtube", "rutube", "vk", "instagram", "tiktok", "url", "file"})
 
 _YT_ID = re.compile(r"^[A-Za-z0-9_-]{11}$")
 _RUTUBE_ID = re.compile(r"^[0-9a-f]{32}$")
 _VK_ID = re.compile(r"(?:video|clip)(-?\d+_\d+)")
+_IG_CODE = re.compile(r"^[A-Za-z0-9_-]{5,64}$")
+_IG_KINDS = frozenset({"reel", "reels", "p", "tv"})
+_TIKTOK_ID = re.compile(r"^\d{6,25}$")
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 _URL = re.compile(
     r"^(?P<scheme>https?)://(?P<host>[^/?#]+)(?P<path>[^?#]*)(?:\?(?P<query>[^#]*))?(?:#.*)?$", re.IGNORECASE
@@ -81,6 +94,15 @@ def parse(target: str, extra_hosts: Iterable[str] = ()) -> Link:
         vk = _vk_id(parts)
         if vk:
             return Link(site, f"vk:{vk}", f"https://vk.com/video{vk}")
+    elif site == "instagram":
+        code = _instagram_code(parts)
+        if code:
+            return Link(site, f"instagram:{code}", f"https://www.instagram.com/reel/{code}/")
+    elif site == "tiktok":
+        found = _tiktok_id(parts)
+        if found:
+            user, tid = found
+            return Link(site, f"tiktok:{tid}", f"https://www.tiktok.com/@{user}/video/{tid}")
     url = _normalized(parts)
     return Link(site, f"url:{url}", url)
 
@@ -175,6 +197,26 @@ def _vk_id(parts: _Parts) -> str | None:
         m = _VK_ID.search(text)
         if m:
             return m[1]
+    return None
+
+
+def _instagram_code(parts: _Parts) -> str | None:
+    """Код ролика или поста: `/reel/<код>`, `/reels/`, `/p/`, `/tv/`, в том числе после имени автора."""
+    seg = _segments(parts.path)
+    for i, s in enumerate(seg[:-1]):
+        if s.lower() in _IG_KINDS and _IG_CODE.match(seg[i + 1]):
+            return seg[i + 1]
+    return None
+
+
+def _tiktok_id(parts: _Parts) -> tuple[str, str] | None:
+    """Автор и id ролика из `/@<автор>/video/<id>`; у `/video/<id>` без автора — `_` (TikTok сам перенаправит).
+    Короткие ссылки vm./vt.tiktok.com id не содержат: их разворачивает yt-dlp, ключ — по ссылке."""
+    seg = _segments(parts.path)
+    for i, s in enumerate(seg[:-1]):
+        if s == "video" and _TIKTOK_ID.match(seg[i + 1]):
+            user = seg[i - 1][1:] if i > 0 and seg[i - 1].startswith("@") and len(seg[i - 1]) > 1 else "_"
+            return user, seg[i + 1]
     return None
 
 

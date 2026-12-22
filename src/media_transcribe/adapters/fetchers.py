@@ -22,6 +22,7 @@
 """
 
 import os
+import re
 import shutil
 import subprocess
 from collections.abc import Callable
@@ -40,6 +41,10 @@ YTDLP, FILE = "yt-dlp", "file"
 PROBE_TIMEOUT = 300.0
 FETCH_TIMEOUT = 6 * 3600.0
 _LEFTOVERS = (".part", ".ytdl", ".json", ".temp")
+NO_SUBTITLES = frozenset({"instagram", "tiktok"})
+DESCRIPTION_MAX = 5000
+_PLACEHOLDER_TITLE = re.compile(r"^(video|reel|post) by \S+$", re.IGNORECASE)
+_HASHTAGS_TAIL = re.compile(r"(\s+#\S+)+\s*$")
 
 type Run = Callable[[list[str], StepContext, float], subprocess.CompletedProcess[str]]
 type Check = Callable[[Path], dict[str, Any]]
@@ -67,6 +72,19 @@ def _ymd(value: object) -> str | None:
     if isinstance(value, str) and len(value) == 8 and value.isdigit():
         return f"{value[:4]}-{value[4:6]}-{value[6:]}"
     return None
+
+
+def title_of(info: dict[str, Any], source: str) -> str:
+    """Название записи. У Instagram yt-dlp даёт заглушку «Video by <автор>»: тогда — первая строка подписи без
+    хештегов в конце (до 100 знаков); подписи нет — заглушка как есть."""
+    title = _text(info.get("title")) or source
+    desc = _text(info.get("description"))
+    if desc and _PLACEHOLDER_TITLE.match(title.strip()):
+        first = next((ln.strip() for ln in desc.splitlines() if ln.strip()), "")
+        first = _HASHTAGS_TAIL.sub("", first).strip()
+        if first and not first.startswith("#"):
+            return first[:100].rstrip()
+    return title
 
 
 def has_video(info: dict[str, Any]) -> bool:
@@ -151,15 +169,16 @@ class YtDlpMedia:
     def probe(self, source: str, ctx: StepContext) -> Probe:
         ctx.progress(None, "Сведения о записи")
         info = subtitles.parse_info(self._call(source, lambda c: probe_command(source, c), ctx, PROBE_TIMEOUT).stdout)
-        title = info.get("title")
         language = info.get("language")  # язык ролика по площадке (`en`, `en-US`…); обрезает core/language.py
+        desc = _text(info.get("description"))
         return Probe(
-            title=title if isinstance(title, str) and title else source,
+            title=title_of(info, source),
             duration=_number(info.get("duration")),
             has_video=has_video(info),
             language=language if isinstance(language, str) and language else None,
             upload_date=_ymd(info.get("upload_date")),
             channel=_text(info.get("channel")) or _text(info.get("uploader")),
+            description=desc[:DESCRIPTION_MAX] if desc else None,
         )
 
     def fetch(
@@ -242,7 +261,8 @@ class MediaFetcher:
             return self._by_route[route(source)].probe(source, ctx)
 
     def subtitles(self, source: str, auto: bool, ctx: StepContext) -> JSON | None:
-        if route(source) != YTDLP:
+        # У Instagram субтитров нет, у TikTok — автоматические самой площадки без спикеров: сразу Krisp.
+        if route(source) != YTDLP or jobkey.site_of(source) in NO_SUBTITLES:
             return None
         with translated():
             return self._subs.subtitles(source, auto, ctx)

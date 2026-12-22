@@ -67,6 +67,45 @@ def test_getcourse_normalized() -> None:
     assert a.key == b.key == "url:https://school.getcourse.ru/pl/teach/lesson?id=7"
 
 
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://www.instagram.com/reel/DhLYNDoOpah/?hvrq=MXJrMzU0Z2s1ejJieA==",
+        "https://instagram.com/reels/DhLYNDoOpah",
+        "https://www.instagram.com/p/DhLYNDoOpah/?igsh=abc&utm_source=ig_web_copy_link",
+        "https://www.instagram.com/someone/reel/DhLYNDoOpah/",
+        "https://instagr.am/tv/DhLYNDoOpah/",
+    ],
+)
+def test_instagram_forms_share_key(url: str) -> None:
+    link = jobkey.parse(url)
+    assert (link.site, link.key) == ("instagram", "instagram:DhLYNDoOpah")
+    assert link.url == "https://www.instagram.com/reel/DhLYNDoOpah/"
+
+
+def test_instagram_profile_has_no_code() -> None:
+    link = jobkey.parse("https://www.instagram.com/someone/")
+    assert link.key == "url:https://instagram.com/someone"
+
+
+@pytest.mark.parametrize(
+    ("url", "want"),
+    [
+        ("https://www.tiktok.com/@scout.2015/video/6718335390845095173?is_from_webapp=1&sender_device=pc",
+         "https://www.tiktok.com/@scout.2015/video/6718335390845095173"),
+        ("https://m.tiktok.com/video/6718335390845095173", "https://www.tiktok.com/@_/video/6718335390845095173"),
+    ],
+)  # fmt: skip
+def test_tiktok(url: str, want: str) -> None:
+    link = jobkey.parse(url)
+    assert (link.site, link.key, link.url) == ("tiktok", "tiktok:6718335390845095173", want)
+
+
+def test_tiktok_short_link_keyed_by_url() -> None:
+    link = jobkey.parse("https://vm.tiktok.com/ZMabc123/")
+    assert (link.site, link.key) == ("tiktok", "url:https://vm.tiktok.com/ZMabc123")
+
+
 def test_not_allowed_and_extra_hosts() -> None:
     with pytest.raises(MTError) as e:
         jobkey.parse("https://example.org/video/1")

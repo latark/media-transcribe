@@ -74,6 +74,15 @@ def test_composite_picks_by_route(source: str, who: str, tmp_path: Path) -> None
     assert calls == [f"{who}.probe", f"{who}.fetch"]
 
 
+def test_no_subtitles_for_instagram_and_tiktok() -> None:
+    """У Instagram субтитров нет, у TikTok — автоматические самой площадки без спикеров: сразу Krisp."""
+    calls: list[str] = []
+    f = composite(calls)
+    assert f.subtitles("https://www.instagram.com/reel/DhLYNDoOpah/", True, QuietCtx()) is None
+    assert f.subtitles("https://www.tiktok.com/@a/video/6718335390845095173", True, QuietCtx()) is None
+    assert calls == []
+
+
 def test_subtitles_only_for_ytdlp() -> None:
     calls: list[str] = []
     f = composite(calls)
@@ -160,6 +169,30 @@ def test_ytdlp_probe_passes_language_as_is() -> None:
     for raw, want in (('"en-US"', "en-US"), ('""', None), ("5", None), ("null", None)):
         run = Run(ok(f'{{"title": "T", "duration": 1, "language": {raw}}}'))
         assert fx.YtDlpMedia(run, checked).probe(YT, QuietCtx()).language == want
+
+
+@pytest.mark.parametrize(
+    ("info", "want"),
+    [
+        ({"title": "Video by elisey", "description": "Всё для красоты сайта #вайбкодинг #ai"}, "Всё для красоты сайта"),
+        ({"title": "Video by elisey", "description": "\n\n  Первая строка\nвторая"}, "Первая строка"),
+        ({"title": "Video by elisey", "description": "#только #хештеги"}, "Video by elisey"),
+        ({"title": "Video by elisey"}, "Video by elisey"),
+        ({"title": "Обычное название", "description": "Подпись"}, "Обычное название"),
+        ({"description": "Подпись"}, "SRC"),
+        ({"title": "Video by elisey", "description": "x" * 300}, "x" * 100),
+    ],
+)
+def test_title_of_replaces_instagram_placeholder(info: dict[str, Any], want: str) -> None:
+    assert fx.title_of(info, "SRC") == want
+
+
+def test_ytdlp_probe_keeps_description() -> None:
+    run = Run(ok('{"title": "Video by a", "description": "Суть ролика\\n#тег", "duration": 30, "uploader": "Автор"}'))
+    p = fx.YtDlpMedia(run, checked).probe("https://www.instagram.com/reel/DhLYNDoOpah/", QuietCtx())
+    assert (p.title, p.description, p.channel) == ("Суть ролика", "Суть ролика\n#тег", "Автор")
+    run = Run(ok('{"title": "T", "duration": 1}'))
+    assert fx.YtDlpMedia(run, checked).probe(YT, QuietCtx()).description is None
 
 
 class Cookies:

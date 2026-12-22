@@ -138,6 +138,10 @@ final class AppEnvironment {
       guard let content = doneSummary(jobs) else { return }
       Task { await notifications.post(content) }
     }
+    model.copier = { text in
+      NSPasteboard.general.clearContents()
+      NSPasteboard.general.setString(text, forType: .string)
+    }
     model.opener = { path, target in
       let url = URL(fileURLWithPath: path)
       switch target {

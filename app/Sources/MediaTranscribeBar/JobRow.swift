@@ -8,6 +8,8 @@ struct JobRow: View {
   /// Подтверждение отмены показываем в строке: окно меню закрывается при потере фокуса.
   @State private var confirmingCancel = false
   @State private var confirmingAgain = false
+  /// Путь только что скопирован: на пару секунд значок кнопки — галочка.
+  @State private var copied = false
   @Environment(\.openWindow) private var openWindow
 
   var body: some View {
@@ -107,6 +109,13 @@ struct JobRow: View {
 
   private func forget() { Task { await model.forget(job: job) } }
 
+  private func copyPath() async {
+    guard await model.copyFolderPath(job: job) else { return }
+    copied = true
+    try? await Task.sleep(for: .seconds(2))
+    copied = false
+  }
+
   private var actions: some View {
     HStack(spacing: 8) {
       if job.canOpen {
@@ -120,6 +129,14 @@ struct JobRow: View {
         }
         .accessibilityLabel(jobActionLabel("Показать в Finder", job: job))
         .help("Показать папку этого задания в Finder")
+        Button(
+          copied ? "Путь скопирован" : "Скопировать путь к папке",
+          systemImage: copied ? "checkmark" : "doc.on.doc"
+        ) {
+          Task { await copyPath() }
+        }
+        .accessibilityLabel(jobActionLabel("Скопировать путь к папке", job: job))
+        .help("Скопировать путь к папке этого задания — например, чтобы отдать агенту")
       }
       if job.canRetry {
         Button("Попробовать снова", systemImage: "arrow.clockwise") {

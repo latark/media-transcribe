@@ -199,7 +199,8 @@ class Steps:
             lang = language.choose(job.lang, info.language)
             F.write_json(meta, {"title": info.title, "duration": info.duration, "has_video": info.has_video,
                                 "language": info.language, "lang": lang,
-                                "upload_date": info.upload_date, "channel": info.channel})  # fmt: skip
+                                "upload_date": info.upload_date, "channel": info.channel,
+                                **({"description": info.description} if info.description else {})})  # fmt: skip
         data = F.read_json(meta)
         lang = F.job_lang(job, data)
         if job.title != job.source:
