@@ -24,18 +24,18 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/apt-archives
-          key: apt-${{ runner.os }}-ubuntu-24.04-ffmpeg-tesseract-v1
-      - name: ffmpeg и tesseract
+          key: apt-${{ runner.os }}-ubuntu-24.04-ffmpeg-v2
+      - name: ffmpeg
         timeout-minutes: 8
         run: |
           mkdir -p ~/apt-archives/partial
           sudo apt-get update -q
           for i in 1 2 3; do
             timeout 150 sudo apt-get install -y -q --no-install-recommends -o Dir::Cache::Archives="$HOME/apt-archives" \
-              -o Acquire::http::Timeout=20 -o Acquire::Retries=3 ffmpeg tesseract-ocr tesseract-ocr-eng tesseract-ocr-osd && break
+              -o Acquire::http::Timeout=20 -o Acquire::Retries=3 ffmpeg && break
             echo "попытка $i не удалась — повторяю"
           done
-          ffmpeg -version | head -1 && tesseract --version | head -1
+          ffmpeg -version | head -1
           sudo chown -R "$USER" ~/apt-archives
       # Python — из .python-version (uv сам ставит нужную версию)
       - run: uv sync --frozen

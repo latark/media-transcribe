@@ -15,7 +15,6 @@
 синтетике 5 мин 1080p с `-bf 2` (байты проб те же, CPU 26 → 18 с).
 """
 
-import importlib
 import re
 import shutil
 import subprocess
@@ -32,6 +31,7 @@ from ..core import errors as E
 from ..core import frames as core
 from ..core.errors import MTError
 from . import ffmpeg
+from .ocr import macos_ocr, ready
 from .proc import Proc, release, spawn
 from .proc import stop as stop_group
 
@@ -43,16 +43,6 @@ _DECODE = ["-skip_frame", "noref", "-threads", "4"]  # опции входа: с
 PROGRESS_EVERY = 5.0  # с: как часто detect сообщает ход шага
 
 type Ocr = Callable[[Path], str]
-
-
-def macos_ocr(image: Path) -> str:
-    """Текст кадра через Apple Vision (`ocrmac`); пакета нет — понятная ошибка, а не падение импорта."""
-    try:
-        mod = importlib.import_module("ocrmac.ocrmac")
-    except ImportError:
-        raise MTError(E.BAD_REQUEST, "режим describe требует ocrmac (только macOS): uv sync на Mac") from None
-    found = mod.OCR(str(image), language_preference=["ru-RU", "en-US"]).recognize()
-    return "\n".join(str(row[0]) for row in found)
 
 
 def image_hash(path: Path) -> int:
@@ -237,10 +227,7 @@ class FfmpegFrames:
 
     def _ocr_ready(self) -> None:
         if self._ocr is macos_ocr:
-            try:
-                importlib.import_module("ocrmac.ocrmac")
-            except ImportError:
-                raise MTError(E.BAD_REQUEST, "режим describe требует ocrmac (только macOS): uv sync на Mac") from None
+            ready()
 
     def _write_ocr(self, dest_dir: Path, kept: list[tuple[str, float, Path]], ctx: StepContext) -> None:
         """Текст кадров в `_ocr.txt`; кадр с почти тем же текстом, что у предыдущего оставленного, удаляется."""

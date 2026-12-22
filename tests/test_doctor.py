@@ -89,6 +89,7 @@ class World:
     link: FakeLink
     bridge: Callable[[str, dict[str, Any]], object]
     connect_error: Exception | None = None
+    langs: Callable[[], list[str]] = lambda: ["en-US", "ru-RU"]
 
     @property
     def user(self) -> Path:
@@ -121,6 +122,7 @@ class World:
             paths=self.paths,
             user=self.user,
             run=self.run,
+            ocr_languages=self.langs,
             connect=connect,
             bridge_call=self.bridge,
             project=self.root / "proj",
@@ -140,7 +142,7 @@ def _bridge_ok(op: str, args: dict[str, Any]) -> object:
 @pytest.fixture
 def world(tmp_path: Path) -> World:
     root = tmp_path
-    for name in ("ffmpeg", "ffprobe", "tesseract", "deno"):
+    for name in ("ffmpeg", "ffprobe", "deno"):
         _exe(root / "brew" / "bin" / name)
     python = _exe(root / "proj" / ".venv" / "bin" / "python")
     (root / "proj" / ".git").mkdir(parents=True)
@@ -166,7 +168,6 @@ def world(tmp_path: Path) -> World:
         answers={
             "ffmpeg -version": (0, "ffmpeg version 7.1 Copyright"),
             "ffprobe -version": (0, "ffprobe version 7.1 Copyright"),
-            "tesseract --list-langs": (0, "List of available languages (2):\neng\nrus\n"),
             "deno --version": (0, "deno 2.1.0"),
             "plutil -lint": (0, f"{plist}: OK"),
             "launchctl print": (0, "gui/501/com.latark.media-transcribe = {\n\tstate = running\n}"),
@@ -330,18 +331,21 @@ def test_program_does_not_start(world: World) -> None:
     assert c.status == doctor.FAIL and "код 1" in c.detail and c.fix == "brew install deno"
 
 
-def test_tesseract_without_rus(world: World) -> None:
-    world.run.answers["tesseract --list-langs"] = (0, "List of available languages (1):\neng\n")
-    c = world.checks()["tesseract"]
-    assert c.status == doctor.FAIL and "rus" in c.detail
-    assert c.fix == "brew install tesseract tesseract-lang"
-    world.run.answers["tesseract --list-langs"] = (1, "")
-    assert world.checks()["tesseract"].status == doctor.FAIL
-    (world.bin / "tesseract").unlink()
-    assert "не найден" in world.checks()["tesseract"].detail
+def test_ocr_needs_russian_in_apple_vision(world: World) -> None:
+    assert world.checks()["ocr"].status == doctor.OK
+    world.langs = lambda: ["en-US", "fr-FR"]
+    c = world.checks()["ocr"]
+    assert c.status == doctor.FAIL
+    assert "ru-RU" in c.detail
 
+    def missing() -> list[str]:
+        raise MTError(E.BAD_REQUEST, "нет ocrmac")
 
-# --- служба: plist, launchd, сокет ---
+    world.langs = missing
+    c = world.checks()["ocr"]
+    assert c.status == doctor.FAIL
+    assert c.fix is not None
+    assert "uv sync" in c.fix
 
 
 def test_plist_missing(world: World) -> None:
@@ -561,7 +565,6 @@ def test_every_external_program_has_absolute_or_known_name(world: World) -> None
     assert names == {
         "ffmpeg",
         "ffprobe",
-        "tesseract",
         "deno",
         "plutil",
         "launchctl",

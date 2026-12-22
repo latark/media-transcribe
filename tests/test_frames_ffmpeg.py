@@ -11,7 +11,9 @@ import pytest
 from fakes import QuietCtx
 from PIL import Image
 
+from media_transcribe.adapters import ffmpeg as ff
 from media_transcribe.adapters import frames as ad
+from media_transcribe.adapters import ocr as ocr_mod
 from media_transcribe.core.errors import BAD_REQUEST, MTError
 
 need_ffmpeg = pytest.mark.skipif(not shutil.which("ffmpeg"), reason="нет ffmpeg")
@@ -265,7 +267,7 @@ def test_describe_without_ocrmac_is_clear_error(tmp_path: Path, monkeypatch: pyt
     def boom(name: str) -> None:
         raise ImportError(name)
 
-    monkeypatch.setattr(ad, "importlib", types.SimpleNamespace(import_module=boom))
+    monkeypatch.setattr(ocr_mod, "importlib", types.SimpleNamespace(import_module=boom))
     dest = tmp_path / "slides"
     dest.mkdir()
     with pytest.raises(MTError) as e:
@@ -298,3 +300,26 @@ def test_cancel_stops_process_group(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(ad, "GRACE", 0.3)
     with pytest.raises(MTError, match="остановлен"):
         ad._run_ffmpeg(["sleep", "60"], tmp_path / "log", QuietCtx(cancelled=True))  # pyright: ignore[reportPrivateUsage]
+
+
+def test_make_slides_reads_text_with_apple_vision(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Старый `make_slides` (библиотека) читает кадры тем же движком, что и служба, — Tesseract не нужен."""
+    script = tmp_path / "frames.py"
+    script.write_text(
+        "import sys, pathlib\n"
+        "o = pathlib.Path(sys.argv[2])\n"
+        "(o / 'slide_000001.jpg').write_bytes(b'x')\n"
+        "(o / '_times.tsv').write_text('slide_000001.jpg\\t2\\t00:00:02\\n')\n",
+        encoding="utf-8",
+    )
+
+    def fake_ocr(image: Path) -> str:
+        return f"текст {image.name}\n"
+
+    monkeypatch.setattr(ff, "macos_ocr", fake_ocr)
+    monkeypatch.setattr(ff, "ready", lambda: None)
+    out = tmp_path / "out"
+    assert ff.make_slides(tmp_path / "v.mp4", out, log=lambda _m: None, script=script) == 1
+    assert (out / "_ocr.txt").read_text(
+        encoding="utf-8"
+    ) == "--- slide_000001.jpg [00:00:02] ---\nтекст slide_000001.jpg\n"

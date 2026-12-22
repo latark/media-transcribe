@@ -48,7 +48,7 @@ macOS 15 — минимум приложения (`LSMinimumSystemVersion`). App
 ## 1. Программы Homebrew
 
 ```bash
-brew install ffmpeg tesseract tesseract-lang deno
+brew install ffmpeg deno
 ```
 
 Проверка:
@@ -56,14 +56,15 @@ brew install ffmpeg tesseract tesseract-lang deno
 ```bash
 ffmpeg -version | head -1          # ffmpeg version …
 ffprobe -version | head -1         # ffprobe version …
-tesseract --list-langs | grep -x -e rus -e eng     # rus и eng — две строки
 deno --version | head -1           # deno …
 ```
 
-Зачем: `ffmpeg`/`ffprobe` — звук и кадры; `tesseract` с языком `rus` — текст на кадрах (режим `--frames describe`;
-одного `tesseract` без `tesseract-lang` мало: русского языка в нём нет); `deno` — по умолчанию yt-dlp запускает с
+Зачем: `ffmpeg`/`ffprobe` — звук и кадры; `deno` — по умолчанию yt-dlp запускает с
 ним проверки YouTube (в коде проекта `deno` не вызывается, потребность yt-dlp — не проверено).
 Служба берёт программы из `/opt/homebrew/bin` — не из вашего `PATH`.
+Текст на кадрах (режим `--frames describe`) читает встроенное распознавание macOS — Apple Vision через пакет
+`ocrmac`, его ставит `uv sync` (шаг 2); Homebrew для этого не нужен. Tesseract не используется с 22.12.2026: на кадрах
+записей экрана он заметно хуже (`adapters/ocr.py`).
 
 ## 2. Python и код
 
