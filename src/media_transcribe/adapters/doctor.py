@@ -18,7 +18,7 @@
 - тестовая встреча Krisp задана и последняя проба прошла (`queue.krisp`);
 - голос `Milena` для `krisp probe --create` (`say -v ?`) — `warn`, не `fail`;
 - сертификат «media-transcribe dev» в связке login;
-- `~/Applications/MediaTranscribeBar.app`: подпись валидна (`codesign --verify`), требование к подписи
+- `~/Applications/Media Transcribe.app`: подпись валидна (`codesign --verify`), требование к подписи
   (`codesign -d -r-`, строка `designated`) — не ad-hoc и совпадает с эталоном `<MT_HOME>/app-requirement.txt`,
   который пишет `app/scripts/bundle.sh` при первой подписанной сборке; `CFBundleVersion` против
   `git rev-list --count HEAD`, если папка проекта — git-репозиторий (иначе сверка пропущена);
@@ -31,6 +31,7 @@
 import os
 import plistlib
 import re
+import shlex
 import shutil
 import subprocess
 from collections.abc import Callable
@@ -57,7 +58,7 @@ PROGRAM_TIMEOUT = 15.0  # с: `-version`, `--list-langs`, `say -v ?`, `security`
 SOCKET_TIMEOUT = 10.0  # с: hello и status службы
 BRIDGE_TIMEOUT = 20.0  # с: `krisp.list` через мост (мост сам отвечает до ~10 с)
 CERT_NAME = "media-transcribe dev"
-APP_NAME = "MediaTranscribeBar.app"
+APP_NAME = "Media Transcribe.app"
 REQUIREMENT_FILE = "app-requirement.txt"  # эталон требования к подписи в корне службы (пишет bundle.sh)
 SECURITY = "/usr/bin/security"
 CODESIGN = "/usr/bin/codesign"
@@ -420,7 +421,9 @@ def designated(text: str) -> str | None:
 
 
 def _rebuild(env: Env) -> str:
-    return env.in_project(f"app/scripts/bundle.sh && ditto app/build/{APP_NAME} {env.app}")
+    return env.in_project(
+        f"app/scripts/bundle.sh && ditto {shlex.quote('app/build/' + APP_NAME)} {shlex.quote(str(env.app))}"
+    )
 
 
 def _app_signature(env: Env) -> Outcome:  # noqa: PLR0911 — по выходу на ступень проверки подписи

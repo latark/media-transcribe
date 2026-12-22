@@ -44,7 +44,7 @@ class World:
             out_root=self.user / "Documents/media-transcribe",
         )
         self.plist = self.user / "Library/LaunchAgents" / f"{LABEL}.plist"
-        self.app = self.user / "Applications/MediaTranscribeBar.app"
+        self.app = self.user / "Applications/Media Transcribe.app"
         self.logs = self.user / "Library/Logs/media-transcribe"
         self.skill = self.user / ".claude/skills/media-transcribe"
         self.source = root / "repo-skill"
@@ -127,6 +127,14 @@ def test_purge_removes_everything_except_results(world: World) -> None:
     assert (world.paths.out_root / "talk/transcript.md").read_text() == "мои результаты"
     assert ["uv", "tool", "uninstall", "media-transcribe"] in run.calls
     assert ["pkill", "-x", "MediaTranscribeBar"] in run.calls
+
+
+def test_purge_removes_app_with_old_bundle_name(world: World) -> None:
+    old = world.user / "Applications/MediaTranscribeBar.app"
+    (old / "Contents").mkdir(parents=True)
+    assert world.purge(FakeRun(), yes=True, is_tty=lambda: False) == 0
+    assert not old.exists()
+    assert not world.app.exists()
 
 
 def test_purge_twice_is_idempotent(world: World, capsys: pytest.CaptureFixture[str]) -> None:

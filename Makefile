@@ -12,7 +12,7 @@ swift:
 # CFBundleVersion — `git rev-list --count HEAD`; подпись — сертификат «media-transcribe dev» или ad-hoc (app/README.md, «Подпись»).
 swift-bundle:
 	app/scripts/bundle.sh
-	codesign --verify --deep --strict --verbose=2 app/build/MediaTranscribeBar.app
+	codesign --verify --deep --strict --verbose=2 "app/build/Media Transcribe.app"
 # Справка по командам docs/reference/cli.md — из argparse; tests/test_docs.py падает, если файл разошёлся с парсером.
 docs:
 	uv run python tools/gen-cli-ref.py

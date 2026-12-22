@@ -168,10 +168,10 @@ security find-identity -p codesigning | grep "media-transcribe dev"    # одн�
 
 ```bash
 app/scripts/bundle.sh              # около минуты; в конце «Подпись: сертификат «media-transcribe dev»» и «Собрано: …»
-codesign --verify --deep --strict --verbose=2 app/build/MediaTranscribeBar.app    # valid on disk
+codesign --verify --deep --strict --verbose=2 "app/build/Media Transcribe.app"    # valid on disk
 mkdir -p ~/Applications
-ditto app/build/MediaTranscribeBar.app ~/Applications/MediaTranscribeBar.app
-open ~/Applications/MediaTranscribeBar.app
+ditto "app/build/Media Transcribe.app" ~/Applications/"Media Transcribe.app"
+open ~/Applications/"Media Transcribe.app"
 ```
 
 Приложение держите именно в `~/Applications`: агент автозапуска указывает на тот экземпляр, который его зарегистрировал.
@@ -188,11 +188,11 @@ open ~/Applications/MediaTranscribeBar.app
 `media-transcribe doctor`. Вручную:
 
 ```bash
-codesign -d -r- ~/Applications/MediaTranscribeBar.app 2>&1 | grep designated
+codesign -d -r- ~/Applications/"Media Transcribe.app" 2>&1 | grep designated
 # designated => identifier "com.latark.media-transcribe.bar" and certificate leaf = H"<хеш>"
 ```
 
-Карантин: `xattr ~/Applications/MediaTranscribeBar.app` — пусто (приложение собрано локально, Gatekeeper не
+Карантин: `xattr ~/Applications/"Media Transcribe.app"` — пусто (приложение собрано локально, Gatekeeper не
 вмешивается; проверено на одном Mac, 11.12.2026).
 
 ## 9. Проба Krisp
@@ -255,7 +255,7 @@ uv run media-transcribe status
 
 - **Приложение** — когда менялась папка `app/` или протокол ([reference/protocol.md](reference/protocol.md)); признак —
   экран «Версии не совпадают». Выйдите из приложения, затем `app/scripts/bundle.sh`,
-  `ditto app/build/MediaTranscribeBar.app ~/Applications/MediaTranscribeBar.app`, `open ~/Applications/MediaTranscribeBar.app`.
+  `ditto "app/build/Media Transcribe.app" ~/Applications/"Media Transcribe.app"`, `open ~/Applications/"Media Transcribe.app"`.
   С тем же сертификатом разрешения сохраняются (проверено 11.12.2026: уведомления и автозапуск после пересборки). Строку `designated`
   с эталоном сверяет сам `bundle.sh` — нет «ВНИМАНИЕ» в его выводе, значит совпала; после установки —
   `media-transcribe doctor`, строка «подпись приложения».
@@ -282,7 +282,7 @@ uv run media-transcribe uninstall --purge --yes  # без вопроса (без
 
 | Что | Где | `--purge` | Как убрать руками |
 |---|---|---|---|
-| Приложение и его автозапуск | `~/Applications/MediaTranscribeBar.app` | да | «Выйти» в меню приложения; `rm -r ~/Applications/MediaTranscribeBar.app`; запись в «Основные → Объекты входа» исчезнет после удаления или уберите её там |
+| Приложение и его автозапуск | `~/Applications/"Media Transcribe.app"` | да | «Выйти» в меню приложения; `rm -r ~/Applications/"Media Transcribe.app"`; запись в «Основные → Объекты входа» исчезнет после удаления или уберите её там |
 | Служба | `~/Library/LaunchAgents/com.latark.media-transcribe.plist` | да | `uv run media-transcribe uninstall` |
 | База очереди, рабочие папки заданий, журнал загрузок Krisp, сокет | `~/Library/Application Support/media-transcribe/` (`MT_HOME`) | да | `rm -r "$HOME/Library/Application Support/media-transcribe"` |
 | Журнал службы | `~/Library/Logs/media-transcribe/` (при `MT_LOGS` — только `service.log` в ней) | да | `rm -r ~/Library/Logs/media-transcribe` |

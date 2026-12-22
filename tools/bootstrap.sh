@@ -10,8 +10,10 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-APP_NAME="MediaTranscribeBar"
-APP_DEST="${HOME}/Applications/${APP_NAME}.app"
+APP_NAME="MediaTranscribeBar"  # процесс приложения
+APP_BUNDLE="Media Transcribe.app"
+APP_DEST="${HOME}/Applications/${APP_BUNDLE}"
+APP_OLD="${HOME}/Applications/MediaTranscribeBar.app"  # имя пакета до 22.12.2026
 SKILL_SRC="${ROOT}/skills/media-transcribe"
 SKILL_LINK="${HOME}/.claude/skills/media-transcribe"
 CERT_NAME="media-transcribe dev"
@@ -114,7 +116,13 @@ step_app() {
   pkill -x "${APP_NAME}" || true
   # Свежие значок и имя — в базу LaunchServices сразу, иначе список приложений и Spotlight показывают старое.
   local lsregister="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
-  if ditto "app/build/${APP_NAME}.app" "${APP_DEST}" && { "${lsregister}" -f "${APP_DEST}" || true; } && open "${APP_DEST}"; then
+  if [[ -d "${APP_OLD}" ]]; then
+    # Пакет со старым именем: его агент автозапуска снять, сам пакет убрать; новый пакет зарегистрирует агент заново.
+    launchctl bootout "gui/$(id -u)/com.latark.media-transcribe.bar" 2>/dev/null || true
+    "${lsregister}" -u "${APP_OLD}" 2>/dev/null || true
+    rm -r "${APP_OLD}" && ok "приложение: старый пакет ${APP_OLD} убран"
+  fi
+  if ditto "app/build/${APP_BUNDLE}" "${APP_DEST}" && { "${lsregister}" -f "${APP_DEST}" || true; } && open "${APP_DEST}"; then
     ok "приложение: ${APP_DEST} (сборка ${want}), перезапущено"
   else
     bad "приложение: копия в ~/Applications или запуск не удались"
