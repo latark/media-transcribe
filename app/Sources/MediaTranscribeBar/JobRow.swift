@@ -15,9 +15,10 @@ struct JobRow: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 4) {
       HStack(alignment: .firstTextBaseline) {
-        Text(job.title.isEmpty ? (job.url ?? job.key) : job.title)
+        Text(rowTitle)
           .lineLimit(1)
           .truncationMode(.middle)
+          .help(rowTitle)  // длинное название обрезано посередине: при наведении — целиком
         Spacer(minLength: 4)
         actions
       }
@@ -98,6 +99,8 @@ struct JobRow: View {
         job: job, canAgain: model.supports(ServiceCap.again), showSpeakers: showSpeakers,
         askAgain: askAgain, forget: forget))
   }
+
+  private var rowTitle: String { job.title.isEmpty ? (job.url ?? job.key) : job.title }
 
   private func showSpeakers() {
     model.speakersJob = job
