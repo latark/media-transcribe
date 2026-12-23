@@ -49,7 +49,8 @@ media-transcribe doctor --json                                   # что не �
 - `transcript.md` — расшифровка с временем и спикерами, читай её;
 - `words.json` — слова со временем и спикером (для точных цитат и таймкодов);
 - `slides/` — кадры (если были и в записи есть картинка);
-- `meta.json` — название, длительность, язык, площадка, дата, ссылка.
+- `meta.json` — название, длительность, язык, площадка, дата, ссылка; у роликов Instagram и TikTok ещё
+  `description` — подпись автора (в ней часто суть ролика, читай вместе с расшифровкой).
 
 `show --json` отдаёт `result.transcript`, `result.words`, `result.slides`, `result.speakers`, `result.duration`,
 `result.language`, `registry.done_at` — ничего не угадывай по именам файлов.
