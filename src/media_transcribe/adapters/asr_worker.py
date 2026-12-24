@@ -16,7 +16,8 @@ onnx-asr не входят в зависимости программы. Пак�
 1. Звук декодируется один раз: ffmpeg → 16 кГц моно float32 (видео сюда не попадает: шаг звука уже взял только
    дорожку звука).
 2. Silero VAD (файл `V`, сверка sha256 `H` до загрузки) — участки речи; куски не длиннее предела модели, рез в
-   паузах; тишина в модель не идёт.
+   паузах; тишина в модель не идёт. Участок без пауз длиннее предела Parakeet проходит окнами с перекрытием, токены
+   соседних окон склеивает parakeet-mlx.
 3. Каждый кусок — в модель, слова со сдвигом начала куска. Ход — строками JSON `{"progress", "label"}` в файл `P`:
    его читает служба, пока процесс идёт.
 4. Итог — `{"model", "words", "pieces", "speech_seconds", "duration", "load_seconds", "wall_seconds",
@@ -46,7 +47,6 @@ np: Any = importlib.import_module("numpy")
 RULES = Path(__file__).resolve().parent.parent / "core" / "local_asr.py"
 MODELS = ("gigaam", "parakeet")
 GIGAAM_NAME = "gigaam-v3-e2e-rnnt"  # имя модели в onnx-asr: по нему он знает, какие файлы папки брать
-MLX_CACHE_LIMIT = 256 << 20  # кэш буферов MLX: без предела он держит гигабайты между кусками (замер finances)
 DECODE_TIMEOUT = 3 * 3600.0
 
 
@@ -112,18 +112,36 @@ class Parakeet:
 
     def __init__(self, folder: Path) -> None:
         self.mx = importlib.import_module("mlx.core")
-        self.mx.set_cache_limit(MLX_CACHE_LIMIT)  # кэш MLX не копится между кусками
+        # кэш буферов MLX выключен: с ним пик на куске 120 с — 5,4 ГБ вместо 3 (замер 25.12.2026), на 60 с — 3,1
+        self.mx.set_cache_limit(0)
         parakeet = importlib.import_module("parakeet_mlx")
         self.audio = importlib.import_module("parakeet_mlx.audio")
+        self.align = importlib.import_module("parakeet_mlx.alignment")
+        self.r = rules()
         # папка снимка: config.json и model.safetensors; веса from_pretrained сам приводит к bf16
         self.model = parakeet.from_pretrained(str(folder))
 
     def tokens(self, samples: Any, rate: int) -> list[tuple[str, float, float]]:
-        mel = self.audio.get_logmel(self.mx.array(samples), self.model.preprocessor_config)
-        res = self.model.generate(mel)[0]
-        out = [(str(t.text), float(t.start), float(t.end)) for s in res.sentences for t in s.tokens]
-        self.mx.clear_cache()
-        return out
+        """Кусок не длиннее предела — один проход; длиннее — окнами с перекрытием, склейка как в
+        `parakeet_mlx` `transcribe(chunk_duration=…)` (сам он берёт только файл)."""
+        size = int(self.r.CHUNK_SECONDS["parakeet"] * rate)
+        seconds = float(self.r.OVERLAP_SECONDS["parakeet"])
+        got: list[Any] = []
+        for a, b in self.r.windows(len(samples), size, int(seconds * rate)):
+            mel = self.audio.get_logmel(self.mx.array(samples[a:b]), self.model.preprocessor_config)
+            new: list[Any] = list(self.model.generate(mel)[0].tokens)
+            for t in new:
+                t.start += a / rate
+                t.end = t.start + t.duration
+            got = self.merge(got, new, seconds) if got else new
+            self.mx.clear_cache()
+        return [(str(t.text), float(t.start), float(t.end)) for t in got]
+
+    def merge(self, left: list[Any], right: list[Any], overlap: float) -> list[Any]:
+        try:
+            return list(self.align.merge_longest_contiguous(left, right, overlap_duration=overlap))
+        except RuntimeError:  # общий отрезок токенов слишком короткий
+            return list(self.align.merge_longest_common_subsequence(left, right, overlap_duration=overlap))
 
     def peak(self) -> int:
         return int(self.mx.get_peak_memory())
@@ -172,7 +190,9 @@ def transcribe(args: argparse.Namespace) -> None:
     samples = decode(Path(args.audio), rate)
     say.say(None, "Ищу речь в записи")
     spans = r.speech_spans(vad_probs(samples, Path(args.vad), args.vad_sha, r), len(samples))
-    plan: list[tuple[float, float]] = r.pieces(spans, float(r.CHUNK_SECONDS[args.model]))
+    plan: list[tuple[float, float]] = r.pieces(
+        spans, float(r.CHUNK_SECONDS[args.model]), split=not r.OVERLAP_SECONDS[args.model]
+    )
     speech = sum(e - s for s, e in plan) or 1.0
     say.say(0.0, "Загружаю модель")
     t1 = time.monotonic()

@@ -95,6 +95,7 @@ class Fakes:
         self.local_words: list[JSON] | None = None  # слова процесса модели; нет — три синтетических
         self.local_models: list[str] = []
         self.sleep = sleep
+        self.hold: dict[str, threading.Event] = {}  # вызов метода ждёт события: тест решает, когда задание дойдёт
         self.calls: Counter[str] = Counter()
         self.fail: defaultdict[str, list[BaseException | None]] = defaultdict(list)  # None — этот вызов без сбоя
         self.uploaded: list[str] = []
@@ -116,6 +117,8 @@ class Fakes:
             self.max_total = max(self.max_total, self._active.total())
             failure = self.fail[name].pop(0) if self.fail[name] else None
         try:
+            if (gate := self.hold.get(name)) is not None and not gate.wait(30):
+                raise AssertionError(f"тест не отпустил вызов {name}")
             if self.sleep:
                 time.sleep(self.sleep)
             if failure is not None:

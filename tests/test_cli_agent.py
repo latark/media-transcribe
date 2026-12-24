@@ -4,6 +4,7 @@
 """
 
 import json
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -39,6 +40,21 @@ def run_json(argv: list[str], capsys: pytest.CaptureFixture[str]) -> tuple[int, 
     assert isinstance(data, dict)
     assert data["ok"] is (code in (0, EXIT_ALREADY))  # 4 — не сбой: запись уже есть
     return code, data
+
+
+def hold_until_add(monkeypatch: pytest.MonkeyPatch, fakes: Fakes) -> None:
+    """Задание не дойдёт до `done`, пока служба не ответила на следующий `add`: иначе под нагрузкой оно успевает
+    кончиться раньше, и `add --wait` выходит с кодом 4 «уже расшифровано»."""
+    gate = fakes.hold.setdefault("words", threading.Event())
+    real = Client.request
+
+    def spy(self: Client, op: str, args: dict[str, Any] | None = None) -> Any:
+        res = real(self, op, args)
+        if op == "add":
+            gate.set()
+        return res
+
+    monkeypatch.setattr(Client, "request", spy)
 
 
 def test_add_wait_done_prints_folder_and_progress(home: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -94,8 +110,12 @@ def test_add_wait_dead_job_exit_5(home: Path, capsys: pytest.CaptureFixture[str]
         assert data["error"]["code"] == "JOB_DEAD" and data["job"]["error"]["code"] == "UNAVAILABLE"
 
 
-def test_add_wait_timeout_exit_6_keeps_job_running(home: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    with Background(home, Fakes(sleep=0.15), workers=True):
+def test_add_wait_timeout_exit_6_keeps_job_running(
+    home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fakes = Fakes(sleep=0.15)
+    fakes.hold["words"] = threading.Event()
+    with Background(home, fakes, workers=True):
         assert main(["add", URL, "--frames", "none", "--wait", "--timeout", "0.2"]) == EXIT_WAIT_TIMEOUT
         err = capsys.readouterr().err
         assert "продолжает идти" in err and "media-transcribe show 1" in err
@@ -103,6 +123,7 @@ def test_add_wait_timeout_exit_6_keeps_job_running(home: Path, capsys: pytest.Ca
         assert main(["status", "--json"]) == 0
         job = json.loads(capsys.readouterr().out)["jobs"][0]
         assert job["state"] != "cancelled"
+        hold_until_add(monkeypatch, fakes)
         code, data = run_json(["add", URL, "--frames", "none", "--wait"], capsys)
         assert code == 0 and data["job"]["id"] == job["id"] and data["job"]["state"] == "done"
 
@@ -277,7 +298,9 @@ def test_json_for_every_command(home: Path, capsys: pytest.CaptureFixture[str]) 
         assert code == EXIT_ERROR and data["error"]["code"] == "NOT_FOUND"
 
 
-def test_json_decide_and_retry_success(home: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_json_decide_and_retry_success(
+    home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
     fakes = Fakes()
     fakes.fail["probe"] = [MTError(E.UNAVAILABLE, "запись недоступна")]
     with Background(home, fakes, workers=True):
@@ -285,6 +308,7 @@ def test_json_decide_and_retry_success(home: Path, capsys: pytest.CaptureFixture
         capsys.readouterr()
         code, data = run_json(["retry", "1"], capsys)
         assert (code, data["job"], data["action"]) == (0, 1, "retry")
+        hold_until_add(monkeypatch, fakes)
         assert main(["add", URL, "--frames", "none", "--wait"]) == 0  # то же задание дошло до готового
         capsys.readouterr()
         assert main(["add", "https://youtu.be/BbCdEfGhI_-", "--frames", "none", "--wait"]) == EXIT_JOB_FAILED
