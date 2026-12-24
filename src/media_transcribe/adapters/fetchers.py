@@ -4,9 +4,6 @@
 любая другая разрешённая ссылка (YouTube, Rutube, VK, GetCourse, `extra_hosts`) — yt-dlp. Готовые субтитры
 ищутся только у ссылок yt-dlp: у файла их нет (`subtitles` → None, дальше Krisp).
 
-Сайты-скачиватели (`adapters/sites.py`, демон CDP) служба не зовёт никогда: это ручной запасной путь владельца
-(`media_transcribe.lib.download_via_site`), а не автоматический.
-
 - yt-dlp: сведения — `-J --skip-download`, скачивание — mp4 до 720p (`ytdlp.VIDEO_FORMAT`) в `media.<ext>`; кадры
   не нужны и исходник не хранится (`audio_only`) — только звук (`ytdlp.AUDIO_FORMAT`),
   паузы между запросами (`subtitles.SLEEP`). Гостем; отказ «нужен вход» у YouTube — один повтор с cookies из

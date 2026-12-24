@@ -1,6 +1,8 @@
 """`media-transcribe doctor` — проверка установки (docs/install.md, «Если что-то не так»).
 
-Независимые проверки; у каждой итог `ok`, `warn` или `fail`, причина и точная команда исправления. Одна проверка
+Независимые проверки; у каждой итог `ok`, `warn`, `fail` или `off`, причина и точная команда исправления. `off`
+(«не подключено») — нет необязательной части: ключа Krisp (тогда и проверки моста krisp и тестовой встречи) или
+моста (тогда и вход в YouTube); код выхода он не меняет. Одна проверка
 упала исключением или не дождалась программы — её итог `fail` «проверка упала», остальные идут дальше. Doctor —
 команда CLI, служба ей не нужна: проверки, которым нужна служба (сокет, вход в YouTube, тестовая встреча Krisp), при
 выключенной службе дают `fail` «служба не запущена».
@@ -46,13 +48,14 @@ from ..core import errors as E
 from ..core import protocol
 from ..core.errors import MTError
 from . import launchagent, ocr, proc
-from .bridge import Bridge
-from .krisp_api import KEYCHAIN_SERVICE
+from .bridge import Bridge, installed, socket_dir
+from .krisp_api import ITEM_NOT_FOUND, KEYCHAIN_SERVICE, KEYCHAIN_SERVICE_OLD
 from .socket_client import Client, NotRunning
 
 OK: Final = "ok"
 WARN: Final = "warn"
 FAIL: Final = "fail"
+OFF: Final = "off"  # «не подключено»: необязательной части нет — не сбой, код выхода не меняет
 
 PROGRAM_TIMEOUT = 15.0  # с: `-version`, `--list-langs`, `say -v ?`, `security`, `codesign`, `git`
 SOCKET_TIMEOUT = 10.0  # с: hello и status службы
@@ -64,7 +67,7 @@ SECURITY = "/usr/bin/security"
 CODESIGN = "/usr/bin/codesign"
 BRIDGE_CLI = "~/projects/other/browser-bridge/bin/bridge"
 NOT_RUNNING = "служба не запущена"
-ITEM_NOT_FOUND = 44  # код `security find-generic-password`, когда записи нет
+KRISP_OFF = "Krisp не подключён"
 
 type Run = Callable[[list[str], float], subprocess.CompletedProcess[str]]
 type BridgeCall = Callable[[str, JSON], object]
@@ -128,6 +131,7 @@ class Env:
     ocr_languages: Callable[[], list[str]] = ocr.languages
     connect: Connect = _connect
     bridge_call: BridgeCall = field(default_factory=_bridge_call)
+    bridge_dir: Path = field(default_factory=socket_dir)
     project: Path | None = field(default_factory=_project)
     uid: int = field(default_factory=os.getuid)
     path_env: str = field(default_factory=_path_env)
@@ -159,12 +163,14 @@ def run_checks(env: Env) -> list[Check]:
     link, link_error = _open_link(env)
     try:
         status, status_error = _status(link, link_error)
+        key = _guard("krisp_key", "ключ Krisp в Связке", lambda: _krisp_key(env))
+        off = key.status == OFF  # Krisp не подключён: мост krisp и тестовая встреча не нужны
         checks += [
             _guard("socket", "сокет службы", lambda: _socket(env, link, link_error)),
-            _guard("krisp_key", "ключ Krisp в Связке", lambda: _krisp_key(env)),
-            _guard("bridge_krisp", "мост: модуль krisp", lambda: _bridge_krisp(env)),
+            key,
+            _guard("bridge_krisp", "мост: модуль krisp", lambda: _bridge_krisp(env, off)),
             _guard("youtube", "мост: вход в YouTube", lambda: _youtube(env, status, status_error)),
-            _guard("krisp_probe", "тестовая встреча Krisp", lambda: _krisp_probe(env, status, status_error)),
+            _guard("krisp_probe", "тестовая встреча Krisp", lambda: _krisp_probe(env, status, status_error, off)),
         ]
     finally:
         if link is not None:
@@ -323,18 +329,22 @@ def _status(link: Link | None, link_error: str) -> tuple[JSON | None, str]:
 # --- Krisp, мост, YouTube ---
 
 
-def key_command() -> list[str]:
+def key_command(service: str = KEYCHAIN_SERVICE) -> list[str]:
     """Проверка ключа Krisp: только наличие записи. Без `-w` и `-g` security значение не читает и не печатает."""
-    return [SECURITY, "find-generic-password", "-s", KEYCHAIN_SERVICE, "-a", "token"]
+    return [SECURITY, "find-generic-password", "-s", service, "-a", "token"]
 
 
 def _krisp_key(env: Env) -> Outcome:
-    done = env.run(key_command(), PROGRAM_TIMEOUT)  # вывод (атрибуты записи) не показываем
+    service = KEYCHAIN_SERVICE
+    done = env.run(key_command(service), PROGRAM_TIMEOUT)  # вывод (атрибуты записи) не показываем
+    if done.returncode == ITEM_NOT_FOUND:
+        service = KEYCHAIN_SERVICE_OLD
+        done = env.run(key_command(service), PROGRAM_TIMEOUT)
     if done.returncode == 0:
-        return OK, f"запись {KEYCHAIN_SERVICE}/token есть (значение не читалось)", None
+        return OK, f"запись {service}/token есть (значение не читалось)", None
     if done.returncode == ITEM_NOT_FOUND:
         add = f"security add-generic-password -U -s {KEYCHAIN_SERVICE} -a token -w   # ключ спросит скрыто"
-        return FAIL, f"в Связке нет записи {KEYCHAIN_SERVICE}/token", add
+        return OFF, f"{KRISP_OFF}: в Связке нет записи {KEYCHAIN_SERVICE}/token", add
     return FAIL, f"security: код {done.returncode} (Связка заперта?)", "откройте «Связку ключей» и разблокируйте login"
 
 
@@ -348,7 +358,20 @@ _BRIDGE_FIX: Final[dict[str, str]] = {
 }
 
 
-def _bridge_krisp(env: Env) -> Outcome:
+def _bridge_off(env: Env) -> Outcome | None:
+    """Моста на этой машине нет вовсе (а не «Chrome закрыт») — `off`."""
+    if installed(env.bridge_dir):
+        return None
+    fix = "поставить расширение «Мост» (docs/install.md, шаг 5)"
+    return OFF, f"мост не подключён: нет папки {env.bridge_dir}", fix
+
+
+def _bridge_krisp(env: Env, krisp_off: bool) -> Outcome:
+    if krisp_off:
+        return OFF, KRISP_OFF, None
+    off = _bridge_off(env)
+    if off is not None:
+        return off[0], f"{off[1]}; без него расшифровка через Krisp поставит очередь на паузу", off[2]
     try:
         res = env.bridge_call("krisp.list", {"page": 1, "limit": 1})
     except MTError as err:
@@ -369,6 +392,9 @@ def _queue(env: Env, status: JSON | None, status_error: str, key: str) -> JSON |
 
 
 def _youtube(env: Env, status: JSON | None, status_error: str) -> Outcome:
+    off = _bridge_off(env)
+    if off is not None:
+        return off
     yt = _queue(env, status, status_error, "youtube")
     if isinstance(yt, tuple):
         return yt
@@ -381,7 +407,9 @@ def _youtube(env: Env, status: JSON | None, status_error: str) -> Outcome:
     return WARN, "служба ещё не проверяла вход (раз в 2 часа и при отказе гостю)", fix
 
 
-def _krisp_probe(env: Env, status: JSON | None, status_error: str) -> Outcome:
+def _krisp_probe(env: Env, status: JSON | None, status_error: str, krisp_off: bool) -> Outcome:
+    if krisp_off:
+        return OFF, KRISP_OFF, None
     krisp = _queue(env, status, status_error, "krisp")
     if isinstance(krisp, tuple):
         return krisp
@@ -490,10 +518,10 @@ def _skill(env: Env) -> Outcome:
 
 
 def summary(checks: list[Check]) -> dict[str, int]:
-    return {s: sum(1 for c in checks if c.status == s) for s in (OK, WARN, FAIL)}
+    return {s: sum(1 for c in checks if c.status == s) for s in (OK, WARN, FAIL, OFF)}
 
 
-_MARK: Final = {OK: "ok  ", WARN: "warn", FAIL: "FAIL"}
+_MARK: Final = {OK: "ok  ", WARN: "warn", FAIL: "FAIL", OFF: "off "}
 
 
 def format_checks(checks: list[Check]) -> str:
@@ -502,7 +530,8 @@ def format_checks(checks: list[Check]) -> str:
     for c in checks:
         lines.append(f"{_MARK[c.status]}  {c.title}: {c.detail}")
         if c.fix and c.status != OK:
-            lines.append(f"      исправить: {c.fix}")
+            lines.append(f"      {'подключить' if c.status == OFF else 'исправить'}: {c.fix}")
     n = summary(checks)
-    lines.append(f"итог: ok {n[OK]}, warn {n[WARN]}, fail {n[FAIL]}")
+    off = f", не подключено {n[OFF]}" if n[OFF] else ""
+    lines.append(f"итог: ok {n[OK]}, warn {n[WARN]}, fail {n[FAIL]}{off}")
     return "\n".join(lines)

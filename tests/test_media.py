@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from media_transcribe.adapters import ffmpeg, slide_frames, ytdlp
-from media_transcribe.lib import MediaError
+from media_transcribe.core.errors import MediaError
 
 need_ffmpeg = pytest.mark.skipif(not (shutil.which("ffmpeg") and shutil.which("ffprobe")), reason="нет ffmpeg")
 

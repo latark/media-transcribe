@@ -25,7 +25,7 @@
   `tests/test_krisp_steps.py`).
 - Ошибки — `MTError` с кодом протокола (`adapters/errors.py`): 403 на `POST /import` — `KRISP_NO_SPACE`, сеть
   и 429 — `NETWORK`, нет ключа или 401 — `NOT_LOGGED_IN`, ответ не той формы — `SHAPE`.
-- Ключ — Связка ключей, служба `expert-corpus-krisp` (`krisp_api`); на экран и в журнал не попадает.
+- Ключ — Связка ключей, служба `media-transcribe-krisp` (`krisp_api`); на экран и в журнал не попадает.
 """
 
 import json

@@ -7,7 +7,7 @@
 
 Ссылка (YouTube, Rutube, VK, GetCourse, Instagram, TikTok и др. из белого списка) или файл → расшифровка со временем каждого
 слова, кадры по выбранному режиму, описание записи. Работает в фоне, без кода подтверждения; управление — строка
-меню, CLI и Python-библиотека (её вызывает expert-corpus).
+меню и CLI. Программы говорят со службой по unix-сокету ([протокол](reference/protocol.md)).
 
 Чего не делает: поиск, корпус, каталог, ссылки на цитаты, Яндекс Диск — это expert-corpus.
 
@@ -15,7 +15,7 @@
 
 | № | Решение |
 |---|---|
-| 0001 | Движок расшифровки — только Krisp; готовые субтитры площадки — до Krisp. Whisper и Gemini не используем, запасного движка нет. |
+| 0001 | Заменено 0009. Движок расшифровки — только Krisp; готовые субтитры площадки — до Krisp, запасного движка нет (так код работает пока). |
 | 0002 | Krisp: официальный Meeting API по максимуму (загрузка, статус, список, текст, `/me`). Скрытое API сайта — только время слов (`krisp.tree`) и корзина (`krisp.trash`), через мост. |
 | 0003 | Мост (browser-bridge в Chrome) вместо CDP-демона и заявок `browser.json`. |
 | 0004 | Очередь — SQLite (WAL), пишет только служба. CLI и приложение — через сокет. |
@@ -23,6 +23,7 @@
 | 0006 | Cookies YouTube — через мост (`youtube.cookies`) во временный `cookies.txt`; чтение папки Chrome отклонено (macOS блокирует службу). |
 | 0007 | Репозиторий публичный на время разработки; в нём только синтетика. Пересмотр — при первой рабочей версии. |
 | 0008 | Реестр «уже расшифровывали» — отдельная таблица `registry`; повтор по ключу — сразу, похожее по названию и длительности — пауза до решения; только с `add.check` (приложение, CLI), expert-corpus не задет. Отпечаток звука — нет: нужна закачка. |
+| 0009 | План: по умолчанию расшифровка на Mac локальной моделью, Krisp — необязательная разгрузка; движок (`auto`/`local`/`krisp`) и реакция на сбой Krisp — настройки. Локального движка в коде ещё нет. |
 
 ## Слои
 
@@ -39,13 +40,11 @@ src/media_transcribe/
               `result.py` (папка результата), `jobfiles.py` (файлы папки задания), `options.py` (проверка
               ввода); `host.py` — что части берут у фасада. Порты (`ports.py`), пути (`paths.py`), запуск
               профиля (`profile_wake.py`). Процессы, сеть и база — только через порты (import-linter).
-  adapters/   ytdlp, ffmpeg, krisp_api (официальный), bridge (мост: krisp.tree, krisp.trash), sites (ручной
-              запасной путь через сайты-скачиватели), lock (замок вкладки браузера), slide_frames,
+  adapters/   ytdlp, ffmpeg, krisp_api (официальный), bridge (мост: krisp.tree, krisp.trash), slide_frames,
               store (SQLite), files, socket_server и socket_client, launchagent (plist службы), doctor
               (проверки установки для `media-transcribe doctor`); порты службы —
               fetchers (yt-dlp, файл), subtitles, audio, frames, krisp_steps; proc (единая точка запуска
               внешних программ: своя группа, предел времени, журнал групп и уборка сирот).
-  lib.py      публичный API для expert-corpus (раздел «Библиотека»).
   cli.py      команда `media-transcribe`.
 app/          SwiftPM-пакет MediaTranscribeBar (строка меню).
 ```
@@ -57,13 +56,12 @@ app/          SwiftPM-пакет MediaTranscribeBar (строка меню).
 | Порт | Адаптер |
 |---|---|
 | `fetcher` | `fetchers.MediaFetcher`: путь — `LocalMedia` (ffprobe-проверка, жёсткая ссылка или копия); ссылка — `YtDlpMedia` (`-J`, mp4 до 720p — кадры всё равно 1280 px; без кадров (`frames=none`) и без `keep_media` — только звук `ba[ext=m4a]/ba`, шаг звука работает от аудиофайла; cookies из моста (`--cookies <временный файл>`) только у YouTube и только после отказа гостю). Субтитры — `subtitles.YtDlpSubtitles`, только у ссылок yt-dlp; у файла — нет. |
-| `audio` | `audio.FfmpegAudio`: звук с параметрами `make_audio` (`ffmpeg.AUDIO_ARGS`), но отмена останавливает ffmpeg; тишина (`silencedetect`) и куски для Krisp без перекодирования (раздел «Krisp: куски»). Куски `make_audio` для expert-corpus — другой путь, не меняется. |
+| `audio` | `audio.FfmpegAudio`: звук с параметрами `make_audio` (`ffmpeg.AUDIO_ARGS`), но отмена останавливает ffmpeg; тишина (`silencedetect`) и куски для Krisp без перекодирования (раздел «Krisp: куски»). |
 | `frames` | `frames.FfmpegFrames` |
 | `transcriber`, `cleaner`, `krisp` | `krisp_steps.from_home(paths.home)` |
 
 Сборка ничего не запускает и в сеть не ходит; ключ Krisp берётся из Связки при первом запросе к API (тест
-`tests/test_serve_e2e.py::test_real_ports_without_network_or_key`). Сайты-скачиватели (`sites.py`) служба не зовёт:
-это ручной путь владельца через `lib.download_via_site`. Внешние программы шага (yt-dlp, ffmpeg) идут через
+`tests/test_serve_e2e.py::test_real_ports_without_network_or_key`). Внешние программы шага (yt-dlp, ffmpeg) идут через
 `adapters/proc.py` — своя группа процессов, отмена и пауза задания останавливают их (`SIGTERM` группе → 5 с →
 `SIGKILL`). Остановленный так шаг адаптер сообщает `StepInterrupted` (`core/errors.py`, не `MTError`): служба не
 пишет попытку и не переводит задание — после `resume` шаг идёт заново; так же ведут себя ожидание Krisp и PUT файла
@@ -144,7 +142,8 @@ done → cancelled (переделка: add --again, add с check)
 - Повторы: `min(cap, base·2^n)` с разбросом, потолок 5 попыток → `dead` с выводом всех попыток (таблица
   `attempts`). Временные ошибки: `NETWORK` (сеть, 429, 5xx), `INTERNAL` и неизвестные коды.
 - Постоянные ошибки — сразу `dead`, без повторов: `UNAVAILABLE` (запись удалена или закрыта), `QUALITY` (не
-  прошла проверку), `BAD_REQUEST`, `NOT_ALLOWED`, `NOT_FOUND`.
+  прошла проверку), `BAD_REQUEST`, `NOT_ALLOWED`, `NOT_FOUND`, `KRISP_NOT_CONFIGURED` (ключа Krisp нет ни под одним
+  именем: задание без субтитров падает само, остальные идут).
 - Системные ошибки — без повтора: **пауза всей очереди** (причина паузы — код ошибки) + `alert critical`:
   `SHAPE` (ответ Krisp/моста не той формы), `NOT_LOGGED_IN` (мост, YouTube), `KRISP_NO_SPACE` (403 на `/import`),
   `DISK_FULL` (и любой `ENOSPC`), `NO_BRIDGE`, коды профиля моста (`AMBIGUOUS_PROFILE`, `PROFILE_NOT_RUNNING`, `WRONG_PROFILE`). Шаг не засчитывается: после `resume` задание продолжит его.
@@ -158,7 +157,7 @@ done → cancelled (переделка: add --again, add с check)
 записи), `words.json`, `transcript.md`, `slides/`, `quality.json`, `*.log`.
 После проверки качества уборка копирует результат и удаляет `media.*`, `audio.mp3` и `audio_<n>.mp3`.
 Готовый результат копируется в `~/Documents/media-transcribe/<ГГГГ-ММ-ДД>_<название>/` (или в папку, которую
-передал вызывающий через библиотеку). Папка с таким именем уже есть, а в её `meta.json` другой ключ `source` или
+передал клиент). Папка с таким именем уже есть, а в её `meta.json` другой ключ `source` или
 `meta.json` нет вовсе (папку сделал владелец) — берётся первое свободное имя `… (2)`, `… (3)`; та же запись
 (`again`) пишет в свою папку поверх. `meta.json` с ключом уборка кладёт первым делом — повтор уборки после падения
 находит свою папку, а не заводит «(2)». Задание с `keep_media` (схема базы 3, столбец `jobs.keep_media`) добавляет в
@@ -185,7 +184,7 @@ done → cancelled (переделка: add --again, add с check)
   ключом → задание в `paused` с `pause_reason = duplicate` и полем `duplicate`, `step` — следующий шаг, `alert`
   `DUPLICATE`. Решение — `decide continue|cancel` (столбцы `jobs.check_registry`, `jobs.duplicate`).
 
-Без `check` (expert-corpus, `media_transcribe.lib`) поведение прежнее. Протокол — `docs/reference/protocol.md`,
+Без `check` (expert-corpus и другие программы) поведение прежнее. Протокол — `docs/reference/protocol.md`,
 «Реестр и дубли».
 
 ## Формат результата
@@ -193,17 +192,17 @@ done → cancelled (переделка: add --again, add с check)
 `words.json` — `{"engine": "krisp|subtitles", "language": "ru", "duration": сек, "speakers": {"1": "Имя"},
 "words": [{"w": "слово", "s": начало_сек, "e": конец_сек, "sp": "1"}]}`. Ключ спикера — раздел «Спикеры».
 `transcript.md` — абзацы по спикеру, метка `**Имя | ЧЧ:ММ:СС**` в начале каждого абзаца и не реже раза в 60 с.
-Формат `transcript.md` для expert-corpus не меняется на шаге выноса (раздел «Порядок работ»).
+Формат `transcript.md` читают клиенты (expert-corpus): он не меняется без причины.
 
 ## Krisp
 
-- Ключ — Связка ключей, служба `expert-corpus-krisp` (общий с expert-corpus; на экран не выводить).
 Код: `adapters/krisp_steps.py` (загрузка, ожидание, слова, корзина, проба, место), `adapters/bridge.py` (мост),
 `adapters/errors.py` (перевод `MediaError`/`KrispError`/`ProbeError` в коды протокола), `core/krisp_tree.py`,
 `core/quality.py`, `core/transcript.py`, `core/krisp_space.py`. Сборка: `krisp_steps.from_home(paths.home)` →
 `(transcriber, cleaner, ops)` → `Ports(transcriber=…, cleaner=…, krisp=ops)`.
 
-- Ключ — Связка ключей, служба `expert-corpus-krisp` (общий с expert-corpus; на экран не выводить).
+- Krisp необязателен. Ключ — Связка ключей, служба `media-transcribe-krisp` (на экран не выводить); нет записи —
+  читается прежнее имя `expert-corpus-krisp`; нет обеих — `KRISP_NOT_CONFIGURED`.
 - Журнал загрузок `krisp-imports.jsonl` в папке службы, строка на событие, запись с `fsync` под замком:
   `intent` (имя и язык, до `POST /import`) → `import` (import_id, сразу после ответа) → `ready` (id встречи) →
   `seen` (что показал `krisp.tree` на шаге слов: имя встречи у Krisp сейчас, `meeting_source`, `app_name`,
@@ -284,8 +283,6 @@ done → cancelled (переделка: add --again, add с check)
   выгрузки встречи. Операция `krisp_space` отдаёт кэш любой давности, а без кэша — один замер на всех,
   `{"fresh": true}` обновляет принудительно; консоль (`krisp space`) обновляет всегда. Ошибка замера кэш не стирает.
 - `transcript.md` пишется на шаге `verifying` (`core/transcript.py`) и заново после переименования спикеров.
-- Браузер ручного пути (`adapters/sites.py`, `tools/krisp_*.py`) и порт демона CDP — из
-  `~/.config/cdp-daemon/default.json`, по умолчанию Chrome на 9334 (Comet выведен 04.12.2026).
 
 ### Krisp: куски
 
@@ -480,7 +477,7 @@ ffmpeg — в своей группе процессов; отмена: `q` → 
 (слышит отмену), `call` — короткие вызовы (ffprobe, `open`, `security`, `launchctl`, osascript, yt-dlp вне
 шага; замена `subprocess.run`: своя группа, журнал, обязательный `timeout` без значения по умолчанию, по пределу
 `SIGTERM` группе → 5 с → `SIGKILL`, затем `wait`), `spawn` — долгий процесс с трубами (кадры). Вне службы
-(CLI, `lib` для expert-corpus) журнал выключен, но группа и предел те же; Ctrl-C посреди вызова тоже убивает группу.
+(CLI) журнал выключен, но группа и предел те же; Ctrl-C посреди вызова тоже убивает группу.
 Страж: ruff `TID251` запрещает `subprocess.run/Popen/call/check_*` и `os.system/popen` в `src` (исключения в
 `pyproject.toml`: сам `proc.py` и `slide_frames.py` — он идёт внутри группы вызова `make_slides`, и его ffmpeg гасится
 вместе с ней) и `tests/test_proc_call.py` (то же через AST, плюс «у каждого `proc.call` назван `timeout`»).
@@ -533,36 +530,19 @@ stderr) — `~/Library/Logs/media-transcribe/service.log`, папку созда
 `uninstall` и `doctor`, идут в службу через сокет. `doctor` (`adapters/doctor.py`) — независимые проверки
 установки, каждая со своим пределом времени и через `proc.call`; служба ему не нужна (сокет — одна из проверок),
 ключ Krisp — только наличие записи в Связке, мост — тем же `Bridge`, что у службы; упавшая проверка — итог `fail`,
-остальные идут дальше; `--json` у всех, что печатают, и код выхода при нём тот же. `add --wait`
+остальные идут дальше; `off` («не подключено») — нет необязательной части (ключа Krisp или моста),
+код выхода он не меняет; `--json` у всех, что печатают, и код выхода при нём тот же. `add --wait`
 подписывается на события сокета до постановки (`subscribe`, затем `add`, затем один снимок `status` — как в
 `protocol.md`, п. 3) и больше ничего не опрашивает. `show` — операция протокола `show` (возможность `show` в `caps`).
 
-## Библиотека (для expert-corpus)
+## Программы-клиенты
 
-`media_transcribe.lib` — синхронные функции без очереди, поведение как у нынешних функций expert-corpus:
-`download_video`, `download_via_site`, `probe`, `duration`, `has_video`, `make_audio`,
-`make_slides`, `sha256`, `youtube_meta`, `youtube_title`, `rutube_mirror`, `krisp` (модуль: `import_file`,
-`wait_transcript`, `fetch`, `transcript_markdown`, `words_markdown`, `own_meetings`, `trashed_meetings`, `me`),
-`lock` (бывший `comet.py`). expert-corpus подключает пакет зависимостью из git (`[tool.uv.sources]`).
+Любая программа говорит со службой по unix-сокету ([reference/protocol.md](reference/protocol.md)) или зовёт
+команду `media-transcribe … --json`. expert-corpus — клиент сокета, как любая программа (с 09.12.2026): пакет он не
+импортирует, Python-библиотеки у проекта нет.
 
-Где что лежит после шага 2 (перенесено 04.12 из expert-corpus, коммит `9e3a43c`):
-
-| Было в expert-corpus | Стало |
-|---|---|
-| `add.py`: `probe`, `ProbeError`, `duration`, `has_video`, `make_audio`, `make_slides`, лимиты | `adapters/ffmpeg.py` |
-| `legacy-pipeline/slides.py` | `adapters/slide_frames.py` (запускается `make_slides` отдельным процессом) |
-| `add.py`: `youtube_meta`, `youtube_title`, `_oembed`, `_ssl`, `rutube_mirror`, `download_video`, `norm_title`, `same_length` | `adapters/ytdlp.py` |
-| `add.py`: `sha256` | `adapters/files.py` |
-| `krisp.py` | `adapters/krisp_api.py` |
-| `sites.py` | `adapters/sites.py` (единственное место с демоном CDP, тест `tests/test_no_cdp.py`) |
-| `comet.py` | `adapters/lock.py` |
-| `tools/krisp_trash.py`, `tools/krisp_words.py`, `docs/krisp-api.md` | те же пути здесь |
-
-Все ошибки пакета — подклассы `MediaError(RuntimeError)` (`core/errors.py`): `ProbeError`, `KrispError`,
-`SiteError`; скачивание бросает `MediaError` (в expert-corpus было `AddError`). Пути expert-corpus стали
-параметрами с прежними умолчаниями: журналы Krisp — `$EXPERT_CORPUS_DATA/state/krisp/` (как `DATA_DIR`),
-замок — `$EXPERT_CORPUS_CACHE/comet.lock`, `people.yaml` — параметр `people_file` у `rutube_mirror`. `krisp_api`, `lock` и `common` — только стандартная библиотека: их грузят
-`tools/*.py` под `python3 -I`.
+Все ошибки адаптеров — подклассы `MediaError(RuntimeError)` (`core/errors.py`): `ProbeError`, `KrispError`;
+скачивание бросает `MediaError`.
 
 ## Спикеры
 
@@ -594,7 +574,7 @@ Krisp нумерует спикеров с единицы (`speakerIndex`, и к
 приложении. Ключ — как в подписи `transcript.md`: номер спикера, у записи из кусков — `<кусок>:<номер>`
 (`1:2=Лектор`). Без пар команда печатает спикеров задания (`ключ<TAB>подпись`). Неизвестный ключ — `BAD_REQUEST` со
 списком ключей; пустое имя (`2=`) — вернуть подпись по умолчанию. Имена пишутся в `words.json` папки задания и
-папки результата, `transcript.md` пересобирается. Связь с `people.yaml` — дело expert-corpus.
+папки результата, `transcript.md` пересобирается. Связь имён со своими справочниками — дело клиента.
 
 ## Приложение в строке меню: значок и автозапуск
 
@@ -624,12 +604,7 @@ ubuntu, Swift — macOS. В тестах только синтетика: ни �
 ## Порядок работ
 
 1. Каркас репозитория и этот документ (сделано 04.12).
-2. Вынос механики из expert-corpus **без изменения поведения**: код из `add.py` (скачивание, ffprobe, звук,
-   кадры), `krisp.py`, `sites.py`, `comet.py`, `tools/krisp_*.py`, `docs/krisp-api.md` → сюда; expert-corpus
-   импортирует из `media_transcribe.lib`. Проверка: все тесты expert-corpus зелёные, итог
-   `corpus verify-file ~/projects/brokerAssistantApp/app/apps/analyzer/knowledge/*.md` тот же.
-   Часть «сюда» сделана 04.12 (ветка `extract-mechanics`, таблица в разделе «Библиотека»); переключение
-   expert-corpus на пакет — следующий шаг.
+2. Вынос механики из expert-corpus без изменения поведения (сделано 04.12).
 3. Очередь, служба, сокет, CLI (параллельно с 2 — на подделках адаптеров).
 4. Приложение в строке меню (параллельно — на протоколе).
 5. Режимы кадров и «субтитры сначала» (после 2).

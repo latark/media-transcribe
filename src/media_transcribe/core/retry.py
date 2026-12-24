@@ -3,7 +3,8 @@
 - временная (сеть, 429, 5xx, неизвестный сбой) — повтор того же шага через `delay`, после `MAX_ATTEMPTS` — `dead`;
 - системная (`SHAPE`, `NOT_LOGGED_IN`, `KRISP_NO_SPACE`, `DISK_FULL`, `NO_BRIDGE`, профиль моста) — без повтора, пауза
   очереди и `alert`;
-- постоянная (запись недоступна, не прошла проверку качества, плохой запрос) — сразу `dead`.
+- постоянная (запись недоступна, не прошла проверку качества, плохой запрос, Krisp не подключён) — сразу `dead`;
+  очередь идёт дальше: задания с субтитрами Krisp не нужен.
 """
 
 from collections.abc import Callable
@@ -28,7 +29,7 @@ SYSTEM_CODES: frozenset[str] = frozenset(
     {e.SHAPE, e.NOT_LOGGED_IN, e.KRISP_NO_SPACE, e.DISK_FULL, e.NO_BRIDGE, *BRIDGE_PROFILE_CODES}
 )
 PERMANENT_CODES: frozenset[str] = frozenset(
-    {e.UNAVAILABLE, e.QUALITY, e.BAD_REQUEST, e.NOT_ALLOWED, e.NOT_FOUND, e.UNSUPPORTED}
+    {e.UNAVAILABLE, e.QUALITY, e.BAD_REQUEST, e.NOT_ALLOWED, e.NOT_FOUND, e.UNSUPPORTED, e.KRISP_NOT_CONFIGURED}
 )
 
 

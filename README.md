@@ -2,14 +2,15 @@
 
 Ссылка на видео или звук, либо файл на Mac → расшифровка со временем каждого слова и кадры (слайды, экран).
 Работает в фоне: служба с очередью под launchd, команда `media-transcribe`, приложение в строке меню.
-Движок расшифровки — Krisp; готовые субтитры площадки берутся до него.
+Готовые субтитры площадки берутся сразу; речь без них расшифровывает Krisp — он необязателен, но другого движка пока нет
+(локальный запланирован, [ADR 0009](docs/adr/0009-local-engine-default.md)).
 
 ## Требования
 
 - Mac с macOS 15 или новее, Apple Silicon (на Intel не проверялось);
 - Homebrew: `ffmpeg`, `deno`; [uv](https://docs.astral.sh/uv/) (он сам ставит Python 3.14);
-- ключ Krisp Meeting API в Связке ключей;
-- Chrome с расширением «Мост» (проект browser-bridge, отдельный репозиторий) — для слов со временем и
+- по желанию: ключ Krisp Meeting API в Связке ключей;
+- по желанию: Chrome с расширением «Мост» (проект browser-bridge, отдельный репозиторий) — для слов со временем и
   уборки в Krisp; профиль Chrome со входом в YouTube — для роликов, где нужен вход;
 - Xcode Command Line Tools (Swift) — только для приложения в строке меню.
 
@@ -32,13 +33,13 @@ uv run media-transcribe install     # служба: LaunchAgent, стартуе�
 uv run media-transcribe status      # ожидается: «очередь: работает; выполняется 0, ждёт 0»
 ```
 
-Ключ Krisp и мост — [шаги 4–5 установки](docs/install.md#4-ключ-krisp). Приложение в строке меню, команда для
+Ключ Krisp и мост (по желанию) — [шаги 4–5 установки](docs/install.md#4-ключ-krisp). Приложение в строке меню, команда для
 агентов и навык — [шаги 8, 10, 11](docs/install.md#8-сертификат-подписи-и-приложение-в-строке-меню).
 
 ## Первый запуск
 
 ```bash
-uv run media-transcribe krisp probe --create        # один раз: проверка связки Krisp и моста на тестовой встрече
+uv run media-transcribe krisp probe --create        # с Krisp, один раз: проверка Krisp и моста на тестовой встрече
 uv run media-transcribe add "https://www.youtube.com/watch?v=<id>" --wait
 ```
 

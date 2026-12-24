@@ -247,6 +247,18 @@ def test_permanent_error_dead_at_once(tmp_path: Path) -> None:
     assert env.fakes.calls["probe"] == 1
 
 
+def test_krisp_not_configured_fails_job_without_queue_pause(tmp_path: Path) -> None:
+    env = Env(tmp_path)
+    env.fakes.fail["upload"] = [MTError(E.KRISP_NOT_CONFIGURED, "Krisp не подключён")]
+    job = env.add()
+    other = env.add("https://youtu.be/ZZZZZZZZZZZ")
+    env.drain()
+    dead = env.job(job.id)
+    assert dead.state is S.DEAD and dead.error_code == E.KRISP_NOT_CONFIGURED
+    assert env.job(other.id).state is S.DONE
+    assert env.service.queue_view()["paused"] is False
+
+
 def test_system_error_pauses_queue_and_alerts(tmp_path: Path) -> None:
     env = Env(tmp_path)
     env.fakes.fail["words"] = [MTError(E.SHAPE, "дерево слов не той формы")]

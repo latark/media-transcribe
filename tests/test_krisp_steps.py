@@ -634,6 +634,7 @@ def test_space_pages(kit: Kit) -> None:
         (MediaError("обрыв"), False, E.NETWORK),
         (OSError(28, "No space left on device"), False, E.DISK_FULL),
         (ValueError("баг"), False, E.INTERNAL),
+        (krisp_api.NotConfigured("нет ключа"), False, E.KRISP_NOT_CONFIGURED),
     ],
 )
 def test_to_mt(exc: BaseException, import_call: bool, code: str) -> None:

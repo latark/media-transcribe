@@ -176,10 +176,12 @@ step_check() {
 manual_steps() {
   echo
   echo "Остаётся сделать руками (их нельзя автоматизировать без вас):"
-  if security find-generic-password -s expert-corpus-krisp -a token >/dev/null 2>&1; then
+  # только наличие записи (без -w и -g); второе имя — прежнее
+  if security find-generic-password -s media-transcribe-krisp -a token >/dev/null 2>&1 ||
+    security find-generic-password -s expert-corpus-krisp -a token >/dev/null 2>&1; then
     echo "  - ключ Krisp: в Связке уже есть (docs/install.md#4-ключ-krisp)"
   else
-    echo "  - ключ Krisp: шаг 4, docs/install.md#4-ключ-krisp (ключ спросят скрыто, в команде его не пишут)"
+    echo "  - по желанию ключ Krisp: шаг 4, docs/install.md#4-ключ-krisp (ключ спросят скрыто, в команде его не пишут)"
   fi
   echo "  - мост (browser-bridge) и вход в Krisp в Chrome: docs/install.md#5-мост-browser-bridge-и-вход-в-krisp"
   echo "  - по желанию: профиль Chrome для YouTube — docs/install.md#6-профиль-chrome-для-youtube;"

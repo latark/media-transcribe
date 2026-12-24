@@ -107,8 +107,8 @@ def never_touched(paths: Paths) -> list[str]:
     return [
         f"{paths.out_root} — ваши результаты (расшифровки и кадры): не трогаю никогда; убрать — только вручную",
         f'сертификат подписи «{CERT_NAME}» в Связке: не трогаю; вручную: security delete-identity -c "{CERT_NAME}"',
-        "ключ Krisp в Связке (служба expert-corpus-krisp): не трогаю, он общий с expert-corpus; вручную, если он "
-        "больше не нужен: security delete-generic-password -s expert-corpus-krisp -a token",
+        "ключ Krisp в Связке (служба media-transcribe-krisp, прежнее имя expert-corpus-krisp): не трогаю; вручную, "
+        "если он больше не нужен: security delete-generic-password -s media-transcribe-krisp -a token",
         "мост, профиль Chrome для YouTube, тестовая встреча «mt: probe» в Krisp — отдельные проекты и ваш аккаунт",
     ]
 

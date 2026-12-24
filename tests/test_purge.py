@@ -102,6 +102,7 @@ def test_dry_run_touches_nothing_and_lists_paths(world: World, capsys: pytest.Ca
         assert str(path) in out
     assert f"{world.paths.out_root} — ваши результаты" in out
     assert "security delete-identity" in out
+    assert "security delete-generic-password -s media-transcribe-krisp" in out
     assert "expert-corpus-krisp" in out
 
 

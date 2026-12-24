@@ -1,10 +1,6 @@
-# Ответы ffprobe, Krisp, демона CDP и yt-dlp — JSON без схемы; код перенесён из expert-corpus без
-# переписывания, поэтому строгий pyright не требует здесь типов у полей этих ответов (остальное — strict).
+# Ответы ffprobe — JSON без схемы, поэтому строгий pyright не требует здесь типов у их полей (остальное — strict).
 # pyright: reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false
-"""ffprobe и ffmpeg: проверка медиа до разбора, длительность, звук для Krisp, кадры слайдов и их текст.
-
-Перенесено из expert-corpus/add.py без изменения поведения (docs/architecture.md, «Порядок работ», шаг 2).
-"""
+"""ffprobe и ffmpeg: проверка медиа до разбора, длительность, звук для Krisp, кадры слайдов и их текст."""
 
 import json
 import subprocess
