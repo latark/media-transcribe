@@ -30,7 +30,7 @@ def test_args_empty_until_ready(tmp_path: Path) -> None:
     ready(pot)
     assert pot.args() == [
         "--plugin-dirs", str(tmp_path / "pot" / "plugins"),
-        "--extractor-args", f"youtubepot-bgutilscript:server_home={tmp_path / 'pot' / 'server'}",
+        "--extractor-args", f"youtubepot-bgutilscript:server_home={tmp_path / 'pot' / 'bgutil' / 'server'}",
     ]  # fmt: skip
     assert pot.version() == "2.0.2"
     (pot.server / "node_modules").rmdir()
@@ -51,12 +51,12 @@ class Programs:
         if self.fail and self.fail in line:
             return subprocess.CompletedProcess(cmd, 1, "", "error: что-то сломалось\n")
         if "clone" in cmd:
-            server = Path(cmd[-1])
-            (server / ".git").mkdir(parents=True)
-            (server / SCRIPT).parent.mkdir(parents=True)
-            (server / SCRIPT).write_text("")
+            repo = Path(cmd[-1])  # как настоящий репозиторий 2.0.2: генератор — в `server/`
+            (repo / ".git").mkdir(parents=True)
+            (repo / "server" / SCRIPT).parent.mkdir(parents=True)
+            (repo / "server" / SCRIPT).write_text("")
         if cmd[0] == "/bin/sh":
-            (Path(cmd[4]) / "server" / "node_modules").mkdir(exist_ok=True)
+            (Path(cmd[4]) / "node_modules").mkdir(exist_ok=True)
         out = {"rev-parse": self.commit + "\n", "--version": "deno 2.6.1 (stable)\nv8\n"}
         for key, value in out.items():
             if key in cmd:
@@ -73,7 +73,8 @@ def progs(monkeypatch: pytest.MonkeyPatch) -> Programs:
     return p
 
 
-def test_setup_installs_and_is_idempotent(tmp_path: Path, progs: Programs) -> None:
+def test_setup_installs_and_is_idempotent(tmp_path: Path, progs: Programs, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg"))
     pot = Pot(tmp_path)
     fetched: list[str] = []
     said: list[str] = []
@@ -84,10 +85,11 @@ def test_setup_installs_and_is_idempotent(tmp_path: Path, progs: Programs) -> No
     clone = next(c for c in progs.cmds if "clone" in c)
     assert clone[clone.index("--branch") + 1] == "2.0.2" and "--depth" in clone
     install = next(c for c in progs.cmds if c[0] == "/bin/sh")
-    assert install[2] == 'cd "$1/server" && exec "$2" install --allow-scripts=npm:canvas --frozen'
-    assert install[4:] == [str(pot.home), "/bin/deno"]
+    assert install[2] == 'cd "$1" && exec "$2" install --allow-scripts=npm:canvas --frozen'
+    assert install[4:] == [str(pot.home / "bgutil" / "server"), "/bin/deno"]  # пакеты — в папке генератора
     check = next(c for c in progs.cmds if str(pot.server / SCRIPT) in c)
-    assert "--allow-write" not in " ".join(check) and "--allow-run" not in " ".join(check)
+    cache = tmp_path / "xdg" / "bgutil-ytdlp-pot-provider"
+    assert f"--allow-write={cache}" in check and "--allow-run" not in " ".join(check)  # пишет только в свой кэш
     mark = json.loads(pot.marker.read_text())
     assert mark["commit"] == SERVER_COMMIT and mark["deno"].startswith("deno 2.6")
     progs.cmds.clear()
@@ -141,3 +143,11 @@ def test_run_timeout_and_missing_program(monkeypatch: pytest.MonkeyPatch) -> Non
     with pytest.raises(MTError) as err:
         potmod._run(["/bin/x"], "проба")  # pyright: ignore[reportPrivateUsage]
     assert err.value.code == E.UNAVAILABLE
+
+
+def test_cache_dir_like_plugin(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("XDG_CACHE_HOME", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    assert potmod.cache_dir() == tmp_path / ".cache" / "bgutil-ytdlp-pot-provider"
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "x"))
+    assert potmod.cache_dir() == tmp_path / "x" / "bgutil-ytdlp-pot-provider"

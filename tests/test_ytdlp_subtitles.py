@@ -14,7 +14,15 @@ from fakes import QuietCtx
 
 from media_transcribe.adapters import proc
 from media_transcribe.adapters import subtitles as ad
-from media_transcribe.core.errors import NETWORK, NOT_LOGGED_IN, SHAPE, UNAVAILABLE, MTError, StepInterrupted
+from media_transcribe.core.errors import (
+    NETWORK,
+    NOT_LOGGED_IN,
+    SHAPE,
+    UNAVAILABLE,
+    MTError,
+    RateLimited,
+    StepInterrupted,
+)
 
 VTT = "WEBVTT\n\n00:00:00.000 --> 00:00:02.000\nручной текст\n"
 AUTO = "WEBVTT\n\n00:00:00.000 --> 00:00:02.000\nавто текст\n"
@@ -207,6 +215,18 @@ def test_bot_check_and_429_is_not_retried() -> None:
     assert len(f.calls) == 1
     assert not ad.bot_check("ERROR: Sign in to confirm your age")
     assert ad.bot_check(BOT.replace("’", "'"))
+
+
+def test_bot_check_then_429_never_uses_cookies(tmp_path: Path) -> None:
+    """Гость — «не бот», другой клиент — 429: дальше ни PO-токена, ни cookies аккаунта, итог — перерыв."""
+    rate = "ERROR: [youtube] abc: HTTP Error 429: Too Many Requests"
+    f = FakeYtDlp(fail(BOT), fail(rate))
+    cookies = FakeCookies(tmp_path)
+    with pytest.raises(RateLimited):
+        ad.YtDlpSubtitles(f, cookies, lambda: pytest.fail("PO-токен после 429")).subtitles(
+            "https://www.youtube.com/watch?v=abcdefghijk", False, QuietCtx()
+        )
+    assert cookies.asked == 0 and len(f.calls) == 2
 
 
 def test_guest_success_does_not_call_bridge(tmp_path: Path) -> None:

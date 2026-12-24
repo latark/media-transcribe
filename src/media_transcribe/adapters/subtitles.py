@@ -174,6 +174,8 @@ def guest_ladder(
         done = run(build(None, (*token, *step)))
         if done.returncode == 0:
             return done, False
+        if _RATE.search(done.stderr + done.stdout):
+            return done, False  # повтор упёрся в 429: аккаунт под ограничением частоты не подставляем, дальше — перерыв
         login = login or needs_login(done.stderr + done.stdout)
     if cookies is None or not login:
         return done, False

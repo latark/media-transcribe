@@ -413,6 +413,7 @@ Krisp не берёт длинные записи: 4 ч 06 мин отклоне
   (`bot_check`, без 429) гость с `player_client=tv,ios_producer` (у них нет политики PO-токена,
   yt_dlp/extractor/youtube/_base.py:296, 361) → если поставлен генератор (`adapters/pot.py`, `setup --pot`) — гость
   с PO-токеном bgutil, `player_client=mweb,web;fetch_pot=always` → cookies моста. Ступени — только у ссылок YouTube.
+  429 на любой ступени — конец лестницы без cookies (`RateLimited`, перерыв ниже).
   Моста нет (не поставлен) — после гостевых ступеней ошибка только этого задания (`UNAVAILABLE`,
   `youtube_cookies.NO_BRIDGE_LOGIN`), пауза очереди не ставится.
 - Вход (`fetch_with_login_fallback`): только отказ с «Sign in to confirm», «Private video»,

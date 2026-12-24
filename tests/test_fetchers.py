@@ -17,7 +17,7 @@ from media_transcribe.adapters import ytdlp
 from media_transcribe.adapters.ffmpeg import ProbeError
 from media_transcribe.app.ports import JSON, Probe, StepContext
 from media_transcribe.core import errors as E
-from media_transcribe.core.errors import MediaError, MTError
+from media_transcribe.core.errors import MediaError, MTError, RateLimited
 
 YT = "https://www.youtube.com/watch?v=AbCdEfGhI_-"
 RUTUBE = "https://rutube.ru/video/0123456789abcdef0123456789abcdef/"
@@ -309,6 +309,25 @@ def test_ytdlp_pot_step_runs_only_when_generator_is_set_up(tmp_path: Path) -> No
     run = Run(fail(BOT), fail(BOT), ok('{"title": "Т"}'))
     fx.YtDlpMedia(run, checked, cookies, list).probe(YT, QuietCtx())  # генератора нет: сразу cookies
     assert cookies.asked == 1 and "--cookies" in run.cmds[2]
+
+
+@pytest.mark.parametrize("pot_ready", [False, True])
+def test_ytdlp_bot_check_then_429_never_uses_cookies(tmp_path: Path, pot_ready: bool) -> None:
+    """Сведения и скачивание: 429 на любой гостевой ступени — конец лестницы, cookies аккаунта не запрашиваются."""
+    rate = "ERROR: [youtube] x: HTTP Error 429: Too Many Requests"
+    pot = ["--plugin-dirs", "/p"] if pot_ready else []
+    replies = [fail(BOT), fail(BOT), fail(rate)] if pot_ready else [fail(BOT), fail(rate)]
+    run = Run(*replies)
+    cookies = Cookies(tmp_path)
+    with pytest.raises(RateLimited):
+        fx.YtDlpMedia(run, checked, cookies, lambda: pot).probe(YT, QuietCtx())
+    assert cookies.asked == 0 and len(run.cmds) == len(replies)
+    run = Run(*replies)
+    dest = tmp_path / "dl"
+    dest.mkdir()
+    with pytest.raises(RateLimited):
+        fx.YtDlpMedia(run, checked, cookies, lambda: pot).fetch(YT, dest, QuietCtx())
+    assert cookies.asked == 0
 
 
 def test_ytdlp_age_login_goes_straight_to_cookies(tmp_path: Path) -> None:

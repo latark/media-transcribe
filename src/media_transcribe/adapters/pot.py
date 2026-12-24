@@ -9,8 +9,9 @@ checks», README 2.0.2). Поэтому это одна ступень лест�
 - `plugins/<колесо>` — плагин yt-dlp из PyPI, версия и sha256 закреплены (`WHEEL_*`). yt-dlp грузит колесо прямо из
   папки `--plugin-dirs`; в окружение проекта плагин не ставится: `uv sync` его бы убрал, а без флага плагин не
   участвует в обычных заходах гостя.
-- `server/` — генератор (тот же репозиторий, тег `VERSION`, коммит сверяется с `SERVER_COMMIT`) и его пакеты npm
-  (`deno install --allow-scripts=npm:canvas --frozen`, как в README «Native (Deno)»). Режим — скрипт
+- `bgutil/` — репозиторий плагина (тег `VERSION`, коммит сверяется с `SERVER_COMMIT`); генератор — его папка
+  `bgutil/server` с пакетами npm (`deno install --allow-scripts=npm:canvas --frozen` в ней, как в README «Native
+  (Deno)»). Её и получает плагин как `server_home`. Режим — скрипт
   (`generate_once.ts` на каждый токен, `youtubepot-bgutilscript:server_home=<папка>`): своего сервера и порта нет,
   гасить нечего. Нужен Deno ≥ 2.4.3 — он уже в Brewfile для плеера YouTube.
 - `ready.json` — отметка: версия и пути.
@@ -21,6 +22,7 @@ checks», README 2.0.2). Поэтому это одна ступень лест�
 
 import hashlib
 import json
+import os
 import shutil
 import ssl
 import subprocess
@@ -63,8 +65,12 @@ class Pot:
         return self.home / "plugins"
 
     @property
+    def repo(self) -> Path:
+        return self.home / "bgutil"
+
+    @property
     def server(self) -> Path:
-        return self.home / "server"
+        return self.repo / "server"  # генератор — папка `server` репозитория (README 2.0.2, «server_home»)
 
     @property
     def marker(self) -> Path:
@@ -94,6 +100,14 @@ class Pot:
             return None
         got = data.get("version") if isinstance(data, dict) else None  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
         return got if isinstance(got, str) else None
+
+
+def cache_dir() -> Path:
+    """Кэш токенов генератора — как его считают и плагин, и `generate_once.ts` (2.0.2): `$XDG_CACHE_HOME` или
+    `~/.cache`, папка `bgutil-ytdlp-pot-provider`. Доступ на запись у генератора — только сюда."""
+    xdg = os.environ.get("XDG_CACHE_HOME")
+    base = Path(xdg) if xdg is not None else Path(os.environ.get("HOME") or Path.home()) / ".cache"
+    return (base / "bgutil-ytdlp-pot-provider").absolute()
 
 
 def _run(cmd: list[str], what: str, timeout: float = TIMEOUT) -> str:
@@ -145,23 +159,25 @@ def setup_pot(pot: Pot, say: Say, fetch: Callable[[str], bytes] = _download) -> 
     say(f"Ставлю плагин PO-токенов bgutil {VERSION} в {pot.plugins}")
     _wheel(pot.plugins / WHEEL_NAME, fetch)
     head = ""
-    if (pot.server / ".git").is_dir():
-        head = _run([git, "-C", str(pot.server), "rev-parse", "HEAD"], "git rev-parse").strip()
+    if (pot.repo / ".git").is_dir():
+        head = _run([git, "-C", str(pot.repo), "rev-parse", "HEAD"], "git rev-parse").strip()
     if head != SERVER_COMMIT:
-        if pot.server.exists():
-            shutil.rmtree(pot.server)  # своя папка генератора другой версии — поставить заново
-        say(f"Скачиваю генератор bgutil {VERSION} в {pot.server}")
+        if pot.repo.exists():
+            shutil.rmtree(pot.repo)  # своя папка генератора другой версии — поставить заново
+        say(f"Скачиваю генератор bgutil {VERSION} в {pot.repo}")
         _run([git, "-c", "advice.detachedHead=false", "clone", "--quiet", "--depth", "1", "--branch", VERSION,
-              SERVER_REPO, str(pot.server)], "git clone")  # fmt: skip
-        head = _run([git, "-C", str(pot.server), "rev-parse", "HEAD"], "git rev-parse").strip()
+              SERVER_REPO, str(pot.repo)], "git clone")  # fmt: skip
+        head = _run([git, "-C", str(pot.repo), "rev-parse", "HEAD"], "git rev-parse").strip()
         if head != SERVER_COMMIT:
             raise MTError(E.INTERNAL, f"генератор bgutil: коммит {head[:12]} вместо закреплённого {SERVER_COMMIT[:12]}")
     say("Ставлю пакеты генератора (deno install)")
     # у `deno install` нет флага папки: переход в неё — в `sh`, путь — аргументом, а не текстом команды
-    _run(["/bin/sh", "-c", 'cd "$1/server" && exec "$2" install --allow-scripts=npm:canvas --frozen', "sh",
-          str(pot.home), deno], "deno install")  # fmt: skip
-    got = _run([deno, "run", "--allow-env", "--allow-net", f"--allow-read={pot.server / 'node_modules'}",
-                f"--allow-ffi={pot.server / 'node_modules'}", str(pot.server / SCRIPT), "--version"],
+    _run(["/bin/sh", "-c", 'cd "$1" && exec "$2" install --allow-scripts=npm:canvas --frozen', "sh",
+          str(pot.server), deno], "deno install")  # fmt: skip
+    # те же права, что даёт генератору плагин (`getpot_bgutil_script.py`, BgUtilScriptDenoPTP._jsrt_args)
+    mods, cache = pot.server / "node_modules", cache_dir()
+    got = _run([deno, "run", "--allow-env", "--allow-net", f"--allow-ffi={mods}", f"--allow-write={cache}",
+                f"--allow-read={cache},{mods}", str(pot.server / SCRIPT), "--version"],
                "проверка генератора", CHECK_TIMEOUT).strip()  # fmt: skip
     deno_version = _run([deno, "--version"], "deno --version", CHECK_TIMEOUT).splitlines()[0].strip()
     at = datetime.now(UTC).isoformat(timespec="seconds")
