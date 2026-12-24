@@ -38,7 +38,7 @@ struct EngineTests {
   @Test func choicesCoverServiceValues() {
     #expect(EngineMode.choices.map(\.value) == ["auto", "local", "krisp"])
     #expect(KrispFailure.choices.map(\.value) == ["local", "pause"])
-    #expect(LocalModel.choices.map(\.value) == ["parakeet", "gigaam"])
+    #expect(LocalModel.choices.map(\.value) == ["auto", "parakeet", "gigaam"])
   }
 
   @Test func jobDecodesEngineAndFallback() throws {
@@ -48,9 +48,21 @@ struct EngineTests {
     let job = try JSONDecoder().decode(Job.self, from: Data(json.utf8))
     #expect(job.engine == "local" && job.model == "parakeet" && job.isWorking)
     #expect(job.engineFallback == EngineFallback(reason: "NOT_LOGGED_IN", message: "нет входа"))
+    #expect(job.modelFallback == nil)
     #expect(stateLabel(job.state) == "Расшифровываю на Mac")
     #expect(jobEngineText(job)?.hasPrefix("на Mac (Parakeet) вместо Krisp: Нужен вход") == true)
     #expect(jobFallbackNote(job)?.hasPrefix("Krisp не ответил — расшифровано на Mac. ") == true)
+  }
+
+  @Test func jobDecodesModelFallback() throws {
+    let json =
+      #"{"id":4,"engine":"local","model":"gigaam","#
+      + #""model_fallback":{"from":"parakeet","reason":"не хватило памяти","#
+      + #""message":"MemoryError"}}"#
+    let job = try JSONDecoder().decode(Job.self, from: Data(json.utf8))
+    let want = EngineFallback(reason: "не хватило памяти", message: "MemoryError")
+    #expect(job.modelFallback == want)
+    #expect(jobEngineText(job) == "на Mac (GigaAM: Parakeet не хватило памяти)")
   }
 
   @Test func jobEngineTexts() {
@@ -58,6 +70,10 @@ struct EngineTests {
     #expect(jobEngineText(Job(id: 1, engine: "krisp")) == "Krisp")
     #expect(jobEngineText(Job(id: 1, engine: "local", model: "gigaam")) == "на Mac (GigaAM)")
     #expect(jobEngineText(Job(id: 1, engine: "local")) == "на Mac")
+    let swap = EngineFallback(reason: "не хватило памяти")
+    #expect(
+      jobEngineText(Job(id: 1, engine: "local", model: "gigaam", modelFallback: swap))
+        == "на Mac (GigaAM: Parakeet не хватило памяти)")
     #expect(jobFallbackNote(Job(id: 1, engine: "local")) == nil)
   }
 

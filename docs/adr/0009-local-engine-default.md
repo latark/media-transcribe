@@ -16,7 +16,8 @@ ADR 0001 делал Krisp единственным движком: без акк
 - Что делать в `auto` при сбое Krisp — настройка `krisp_failure`: `local` (по умолчанию: задание расшифровывается
   на Mac, пометка `engine_fallback` в `meta.json`, `show --json` и уведомлении) | `pause` (очередь на паузу, как до
   этого решения). Явный `krisp` при сбое — тоже пауза.
-- Модель на Mac — настройка `local_model`: `parakeet` (Parakeet v3, `parakeet-mlx`) | `gigaam` (GigaAM v3,
+- Модель на Mac — настройка `local_model`: `auto` (с 25.12.2026 по умолчанию: Parakeet, если хватает памяти, иначе
+  GigaAM; правило — `core/engine.pick_model`, docs/usage.md) | `parakeet` (Parakeet v3, `parakeet-mlx`) | `gigaam` (GigaAM v3,
   `onnx-asr`). Замер 25.12.2026 на записях владельца: ошибка слов (WER) у обеих 2,1–2,4 %; Parakeet ~6 мин на час
   звука и до 5,4 ГБ памяти, GigaAM ~18 мин на час и 1,1–1,3 ГБ.
 - Модель работает в отдельном процессе со своим окружением Python 3.12 (`media-transcribe setup`), с `nice -n 19`,
@@ -33,6 +34,6 @@ ADR 0001 делал Krisp единственным движком: без акк
   ошибку, и отдельно проверяет расшифровку на Mac.
 - Модели нужно ~6 ГБ на диске и `setup` с сетью один раз; дальше расшифровка без сети (`HF_HUB_OFFLINE=1`).
 - `words.json` той же схемы: `engine` — имя модели, один спикер «Спикер 1». Проверка качества та же.
-- Протокол: в каждом `--json` и `status` — `contract` (сейчас `1.1`), в задании — `engine`, `model`,
+- Протокол: в каждом `--json` и `status` — `contract` (сейчас `1.2`), в задании — `engine`, `model`,
   `engine_fallback`; новая возможность `engine` в `hello`.
 - Спикеров без Krisp пока нет ([improvements.md](../improvements.md), п. 20).

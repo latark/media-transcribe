@@ -30,7 +30,7 @@ positional arguments:
     settings            настройки службы: без аргументов — показать; ключ значение — изменить
     doctor              проверить установку: программы, службу, Krisp, мост, приложение; у каждой
                         проверки — как исправить
-    setup               поставить расшифровку на Mac: окружение Python и модель (один раз, нужна
+    setup               поставить расшифровку на Mac: окружение Python и модели (один раз, нужна
                         сеть)
     serve               служба (её запускает launchd)
     install             поставить LaunchAgent
@@ -270,8 +270,8 @@ usage: media-transcribe settings [-h] [--json] [key] [value]
 krisp_limit_bytes (байт; 0 или пусто — вернуть умолчание), engine (auto — Krisp, если подключён,
 иначе на Mac; local — всегда на Mac; krisp — только Krisp), krisp_failure (что делать, когда Krisp
 отказал, при engine auto: local — расшифровать на Mac с пометкой; pause — пауза очереди),
-local_model (parakeet — быстрее, до 6 ГБ памяти; gigaam — медленнее, до 2 ГБ). Пусто — вернуть
-умолчание.
+local_model (auto — по свободной памяти в начале расшифровки; parakeet — быстрее, до 6 ГБ памяти;
+gigaam — медленнее, до 2 ГБ). Пусто — вернуть умолчание.
 
 positional arguments:
   key         extra_hosts | krisp_limit_bytes | engine | krisp_failure | local_model
@@ -299,16 +299,21 @@ options:
 ## media-transcribe setup
 
 ```
-usage: media-transcribe setup [-h] [--model {parakeet,gigaam}] [--json]
+usage: media-transcribe setup [-h] [--model {parakeet,gigaam}] [--pot] [--json]
 
-Ставит окружение в ~/.local/share/media-transcribe (MT_ASR меняет папку) и скачивает модель;
-проверяет место на диске. Повтор безопасен: готовое пропускается. Служба не нужна.
+Ставит окружение в ~/.local/share/media-transcribe (MT_ASR меняет папку), веса моделей — в общий
+кэш Hugging Face (HF_HUB_CACHE, HF_HOME/hub, иначе ~/.cache/huggingface/hub): модель, которая там
+уже есть той же ревизии, не качается заново. Проверяет место на диске и sha256 весов. Повтор
+безопасен: готовое пропускается. Служба не нужна.
 
 options:
   -h, --help            show this help message and exit
   --model {parakeet,gigaam}
-                        parakeet (по умолчанию, ~6 мин на час звука, до 6 ГБ памяти) или gigaam
-                        (~18 мин, до 2 ГБ)
+                        только эта модель (можно дважды); без флага — обе: parakeet (~6 мин на час
+                        звука, до 6 ГБ памяти) и gigaam (~18 мин, до 2 ГБ); модель задания
+                        выбирает настройка local_model
+  --pot                 ещё генератор PO-токенов YouTube (bgutil на Deno): реже проверка «вы не
+                        бот»; по желанию
   --json                машиночитаемый ответ: один JSON-объект в stdout
 ```
 

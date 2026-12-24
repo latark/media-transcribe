@@ -1,12 +1,10 @@
 """Порт `Audio` службы: звук для Krisp, тишина в нём и куски (docs/architecture.md, «Krisp: куски»).
 
-- `extract` — те же параметры ffmpeg, что у `ffmpeg.make_audio` (`ffmpeg.AUDIO_ARGS`: mp3 64 кбит/с, моно), но
-  через `proc.run`: своя группа процессов, отмена и пауза задания останавливают ffmpeg.
+- `extract` — параметры ffmpeg `ffmpeg.AUDIO_ARGS` (mp3 64 кбит/с, моно) через `proc.run`: своя группа процессов,
+  отмена и пауза задания останавливают ffmpeg.
 - `silences` — `ffmpeg silencedetect` по всему звуку (порог `NOISE`, пауза не короче `MIN_PAUSE`) и длительность
   (ffprobe). Где резать и где кончается речь, решает `core/chunks.py`.
 - `cut` — кусок `[start, end)` без перекодирования (`-c copy`, граница — по кадру mp3, ~26 мс).
-
-Куски `make_audio` для expert-corpus (`audio_<n>.mp3` ровно по 2 ч) — другой путь, этот модуль его не трогает.
 """
 
 import re
@@ -18,7 +16,7 @@ from ..core import errors as E
 from ..core.errors import MTError
 from . import ffmpeg, proc
 
-TIMEOUT = 3 * 3600.0  # как у make_audio
+TIMEOUT = 3 * 3600.0  # звук из записи до 8 ч (`ffmpeg.MAX_SECONDS`): обычно минуты
 NOISE = "-35dB"  # тише — тишина (синтетический синус — около −3 дБ, речь в записи лекции — −30…−10 дБ)
 MIN_PAUSE = 0.5  # с: паузы короче не ищем — рез посреди слова хуже, чем рез ровно по пределу
 _START = re.compile(r"silence_start:\s*(-?[\d.]+)")

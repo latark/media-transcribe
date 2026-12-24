@@ -98,7 +98,7 @@ struct ProtocolFixturesTests {
       settings.knownSites.first?.site == "youtube" && settings.knownSites.first?.title == "YouTube")
     #expect(settings.hasEngine && settings.engine == EngineMode.auto)
     #expect(
-      settings.krispFailure == KrispFailure.local && settings.localModel == LocalModel.parakeet)
+      settings.krispFailure == KrispFailure.local && settings.localModel == LocalModel.auto)
     #expect(settings.localHint.isEmpty)
     for name in [
       "pause", "resume", "cancel", "retry", "decide", "forget", "settings_set", "subscribe",

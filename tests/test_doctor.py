@@ -17,7 +17,8 @@ import pytest
 
 from media_transcribe import __version__, cli
 from media_transcribe.adapters import doctor, launchagent
-from media_transcribe.adapters.local_asr import MacAsr
+from media_transcribe.adapters.local_asr import MacAsr, asr_root
+from media_transcribe.adapters.pot import SCRIPT, WHEEL_NAME, Pot
 from media_transcribe.adapters.socket_client import NotRunning
 from media_transcribe.app.paths import Paths
 from media_transcribe.core import errors as E
@@ -171,6 +172,7 @@ def world(tmp_path: Path) -> World:
     (skill / "SKILL.md").write_text("---\n", encoding="utf-8")
     (root / "user" / ".claude" / "skills").mkdir(parents=True)
     (root / "user" / ".claude" / "skills" / "media-transcribe").symlink_to(skill)
+    pot_ready(Pot(asr_root()))  # генератор PO-токенов поставлен (`setup --pot`)
     run = FakeRun(
         answers={
             "ffmpeg -version": (0, "ffmpeg version 7.1 Copyright"),
@@ -197,6 +199,14 @@ def world(tmp_path: Path) -> World:
     return World(root, run, FakeLink(hello, status), _bridge_ok)
 
 
+def pot_ready(pot: Pot) -> None:
+    for f in (pot.plugins / WHEEL_NAME, pot.server / SCRIPT):
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text("")
+    (pot.server / "node_modules").mkdir(exist_ok=True)
+    pot.marker.write_text(json.dumps({"version": "2.0.2"}))
+
+
 def _status_of(world: World) -> dict[str, str]:
     return {name: c.status for name, c in world.checks().items()}
 
@@ -207,12 +217,12 @@ def _status_of(world: World) -> dict[str, str]:
 def test_healthy_install_all_ok(world: World, capsys: pytest.CaptureFixture[str]) -> None:
     statuses = _status_of(world)
     assert set(statuses.values()) == {doctor.OK}, statuses
-    assert len(statuses) == 18
+    assert len(statuses) == 19
     assert world.link.closed  # соединение со службой закрыто
     code = cli.run_doctor(cli.build_parser().parse_args(["doctor"]), world.env())
     assert code == 0
     out = capsys.readouterr().out
-    assert out.rstrip().endswith("итог: ok 18, warn 0, fail 0")
+    assert out.rstrip().endswith("итог: ok 19, warn 0, fail 0")
     assert "исправить:" not in out
 
 
@@ -224,7 +234,7 @@ def test_json_shape_and_exit_code_on_fail(world: World, capsys: pytest.CaptureFi
     assert data["ok"] is False
     assert data["error"]["code"] == "DOCTOR_FAIL"
     assert "socket" in data["error"]["message"]
-    assert data["summary"] == {"ok": 15, "warn": 0, "fail": 3, "off": 0}
+    assert data["summary"] == {"ok": 16, "warn": 0, "fail": 3, "off": 0}
     for check in data["checks"]:
         assert set(check) == {"name", "title", "status", "detail", "fix"}
         assert check["status"] in ("ok", "warn", "fail", "off")
@@ -238,7 +248,7 @@ def test_json_ok_and_warn_only_exit_zero(world: World, capsys: pytest.CaptureFix
     assert code == 0  # warn не меняет код выхода
     data = json.loads(capsys.readouterr().out)
     assert data["ok"] is True and "error" not in data
-    assert data["summary"] == {"ok": 17, "warn": 1, "fail": 0, "off": 0}
+    assert data["summary"] == {"ok": 18, "warn": 1, "fail": 0, "off": 0}
 
 
 def test_main_dispatches_doctor_without_service(
@@ -431,6 +441,7 @@ def test_key_missing_or_keychain_locked(world: World) -> None:
 def test_without_krisp_and_bridge_doctor_is_ok(world: World, capsys: pytest.CaptureFixture[str]) -> None:
     world.run.answers["security find-generic-password"] = (doctor.ITEM_NOT_FOUND, "")
     (world.root / "bridge").rmdir()
+    Pot(asr_root()).marker.unlink()  # и PO-токенов нет: всё это по желанию
 
     def never(op: str, args: dict[str, Any]) -> object:
         raise AssertionError("мост не спрашивают, когда его нет")
@@ -441,11 +452,11 @@ def test_without_krisp_and_bridge_doctor_is_ok(world: World, capsys: pytest.Capt
     data = json.loads(capsys.readouterr().out)
     assert data["ok"] is True and "error" not in data
     off = [c["name"] for c in data["checks"] if c["status"] == "off"]
-    assert off == ["krisp_key", "bridge_krisp", "youtube", "krisp_probe"]
-    assert data["summary"] == {"ok": 14, "warn": 0, "fail": 0, "off": 4}
+    assert off == ["pot", "krisp_key", "bridge_krisp", "youtube", "krisp_probe"]
+    assert data["summary"] == {"ok": 14, "warn": 0, "fail": 0, "off": 5}
     text = doctor.format_checks(doctor.run_checks(world.env()))
     assert "off   ключ Krisp в Связке" in text and "подключить: security add-generic-password" in text
-    assert text.endswith("итог: ok 14, warn 0, fail 0, не подключено 4")
+    assert text.endswith("итог: ok 14, warn 0, fail 0, не подключено 5")
 
 
 def test_bridge_absent_with_krisp_key_is_off(world: World) -> None:
@@ -707,7 +718,8 @@ def test_command_only_in_project_venv_is_warn(world: World) -> None:
 
 def test_engine_states(world: World, tmp_path: Path) -> None:
     c = world.checks()["engine"]
-    assert (c.status, c.detail.split(":")[0]) == (doctor.OK, "engine auto, модель parakeet")
+    assert (c.status, c.detail.split(":")[0]) == (doctor.OK, "engine auto, local_model auto")
+    assert "parakeet готова; gigaam готова" in c.detail
     bare = MacAsr(tmp_path / "no-asr")
 
     def with_asr(asr: MacAsr) -> doctor.Check:
@@ -716,7 +728,7 @@ def test_engine_states(world: World, tmp_path: Path) -> None:
         return {x.name: x for x in doctor.run_checks(env)}["engine"]
 
     c = with_asr(bare)  # модели нет, Krisp есть — запасной путь пуст: warn
-    assert c.status == doctor.WARN and c.fix == "media-transcribe setup --model parakeet"
+    assert c.status == doctor.WARN and c.fix == "media-transcribe setup"
     world.run.answers["security find-generic-password"] = (doctor.ITEM_NOT_FOUND, "")
     c = with_asr(bare)  # ни Krisp, ни модели — расшифровывать нечем
     assert c.status == doctor.FAIL and "расшифровывать нечем" in c.detail
@@ -728,3 +740,27 @@ def test_engine_states(world: World, tmp_path: Path) -> None:
     assert c.status == doctor.FAIL and c.fix == "media-transcribe setup --model gigaam"
     world.connect_error = OSError("нет сокета")
     assert with_asr(MacAsr(Path(str(bare.root)))).status == doctor.FAIL  # служба не запущена: умолчания, модели нет
+
+
+def test_engine_auto_with_one_model_and_broken_weights(world: World) -> None:
+    """`auto`: готова одна модель — warn «работает только она»; вес подменён (тот же размер, время другое) — sha256
+    не сошёлся, модель не готова."""
+    asr = MacAsr(asr_root())
+    asr.marker("parakeet").unlink()
+    c = world.checks()["engine"]
+    assert c.status == doctor.WARN and "работает только gigaam" in c.detail and c.fix == "media-transcribe setup"
+    weights = asr.snapshot("gigaam") / "v3_e2e_rnnt_encoder.onnx"
+    os.utime(weights, ns=(1, 1))
+    c = world.checks()["engine"]
+    assert "gigaam: веса не сошлись с закреплёнными" in c.detail
+    assert c.status == doctor.WARN  # Krisp есть — запасной путь пуст
+
+
+def test_pot_is_optional(world: World) -> None:
+    pot = Pot(asr_root())
+    pot.marker.unlink()
+    c = world.checks()["pot"]
+    assert c.status == doctor.OFF and c.fix == "media-transcribe setup --pot"
+    pot_ready(pot)
+    c = world.checks()["pot"]
+    assert c.status == doctor.OK and c.detail.startswith("bgutil 2.0.2")

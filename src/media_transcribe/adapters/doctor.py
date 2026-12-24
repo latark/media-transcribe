@@ -13,9 +13,12 @@
 - текст с кадров — Apple Vision (`ocrmac`) умеет русский (`adapters/ocr.py`);
 - LaunchAgent: plist есть, `plutil -lint` чистый, python из `ProgramArguments` существует; служба в launchd в
   состоянии `running`; сокет отвечает на `hello`, версия службы и `caps` — как у этого кода;
-- движок расшифровки — настройка `engine` службы (`queue.engine` ответа `status`) и модель на Mac: окружение
-  `media-transcribe setup` и отметка готовой модели (`local_asr.MacAsr.ready`). Нет модели — `fail`, если
-  расшифровывать нечем (engine local или Krisp не подключён), иначе `warn` (запасной путь при отказе Krisp);
+- движок расшифровки — настройки `engine` и `local_model` службы (`queue.engine` ответа `status`) и модели на Mac:
+  окружение `media-transcribe setup`, отметка модели (`local_asr.MacAsr.ready`) и снимок закреплённой ревизии в
+  общем кэше Hugging Face со сверкой sha256 (`MacAsr.verify`; файл, не менявшийся с отметки, заново не читается).
+  Строка — какие модели готовы. Ни одной из нужных настройке — `fail`, если расшифровывать нечем (engine local или
+  Krisp не подключён), иначе `warn`; у `auto` готова одна из двух — `warn` (работает только она);
+- PO-токены YouTube (`setup --pot`, `adapters/pot.py`) — по желанию: не поставлены — `off`;
 - ключ Krisp в Связке — только наличие записи: `security find-generic-password` без `-w` и без `-g`, значение не
   читается и на экран не выходит;
 - мост — через адаптер `bridge.Bridge` (тот же путь, что у службы): `krisp.list` на одну строку отвечает — модуль
@@ -54,6 +57,7 @@ from . import launchagent, ocr, proc
 from .bridge import Bridge, installed, socket_dir
 from .krisp_api import ITEM_NOT_FOUND, KEYCHAIN_SERVICE, KEYCHAIN_SERVICE_OLD
 from .local_asr import MacAsr, asr_root
+from .pot import Pot
 from .socket_client import Client, NotRunning
 
 OK: Final = "ok"
@@ -140,6 +144,7 @@ class Env:
     uid: int = field(default_factory=os.getuid)
     path_env: str = field(default_factory=_path_env)
     asr: MacAsr = field(default_factory=lambda: MacAsr(asr_root()))
+    pot: Pot = field(default_factory=lambda: Pot(asr_root()))
 
     @property
     def app(self) -> Path:
@@ -162,6 +167,7 @@ def run_checks(env: Env) -> list[Check]:
         _guard("ffprobe", "ffprobe", lambda: _program(env, path, "ffprobe", ["-version"], "brew install ffmpeg")),
         _guard("ocr", "текст с кадров (Apple Vision, русский)", lambda: _ocr(env)),
         _guard("deno", "deno", lambda: _program(env, path, "deno", ["--version"], "brew install deno")),
+        _guard("pot", "PO-токены YouTube (по желанию)", lambda: _pot(env)),
         _guard("plist", "LaunchAgent службы", lambda: _plist(env)),
         _guard("launchd", "служба в launchd", lambda: _launchd(env)),
     ]
@@ -421,16 +427,37 @@ def _engine(env: Env, status: JSON | None, krisp_off: bool) -> Outcome:
     conf = cast(JSON, raw) if isinstance(raw, dict) else {}
     mode = str(conf.get("mode") or engine.DEFAULTS[engine.ENGINE_SETTING])
     model = str(conf.get("model") or engine.DEFAULTS[engine.MODEL_SETTING])
-    head = f"engine {mode}, модель {model}"
+    head = f"engine {mode}, local_model {model}"
     if mode == engine.KRISP:
         return OK, f"{head}: только Krisp, модель на Mac не нужна", None
-    missing = env.asr.ready(model)
-    if missing is None:
-        return OK, f"{head}: модель готова ({env.asr.root})", None
-    fix = f"media-transcribe setup --model {model}"
+    need = engine.candidates(model)
+    states = {m: _model_state(env.asr, m) for m in need}
+    usable = [m for m in need if states[m] is None]
+    line = "; ".join(f"{m} готова" if why is None else f"{m}: {why}" for m, why in states.items())
+    cache = env.asr.model_cache(usable[0]) if usable else env.asr.cache
+    if len(usable) == len(need):
+        return OK, f"{head}: {line} (веса в {cache})", None
+    fix = "media-transcribe setup" + ("" if model == engine.MODEL_AUTO else f" --model {model}")
+    if usable:
+        return WARN, f"{head}: {line}; работает только {usable[0]}", fix
     if mode == engine.LOCAL or krisp_off:
-        return FAIL, f"{head}: {missing}; расшифровывать нечем", fix
-    return WARN, f"{head}: {missing}; при отказе Krisp расшифровать будет нечем", fix
+        return FAIL, f"{head}: {line}; расшифровывать нечем", fix
+    return WARN, f"{head}: {line}; при отказе Krisp расшифровать будет нечем", fix
+
+
+def _model_state(asr: MacAsr, model: str) -> str | None:
+    """Модель готова: отметка и размеры (`ready`), затем sha256 весов в кэше (`verify`). None — да."""
+    missing = asr.ready(model)
+    if missing is not None:
+        return missing
+    why = asr.verify(model, asr.model_cache(model), asr.known(model))
+    return None if why is None else f"веса не сошлись с закреплёнными ({why}), запустите media-transcribe setup"
+
+
+def _pot(env: Env) -> Outcome:
+    if not env.pot.ready():
+        return OFF, "не поставлены — YouTube чаще просит «подтвердите, что вы не бот»", "media-transcribe setup --pot"
+    return OK, f"bgutil {env.pot.version() or '?'} ({env.pot.home})", None
 
 
 def _krisp_probe(env: Env, status: JSON | None, status_error: str, krisp_off: bool) -> Outcome:

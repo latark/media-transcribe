@@ -369,7 +369,7 @@ def test_add_engine_local_and_show_engine(home: Path, capsys: pytest.CaptureFixt
         code, data = run_json(
             ["add", URL, "--frames", "none", "--engine", "local", "--wait", "--timeout", "30"], capsys
         )
-        assert code == 0 and data["contract"] == "1.1" and data["schema"] == 1
+        assert code == 0 and data["contract"] == "1.2" and data["schema"] == 1
         assert (data["job"]["engine"], data["job"]["model"], data["job"]["engine_fallback"]) == (
             "local", "parakeet", None)  # fmt: skip
         assert fakes.calls["upload"] == 0 and fakes.calls["local"] == 1
@@ -379,9 +379,9 @@ def test_add_engine_local_and_show_engine(home: Path, capsys: pytest.CaptureFixt
         code, shown = run_json(["show", "1"], capsys)
         assert code == 0 and shown["result"]["engine"] == "parakeet" and shown["result"]["engine_fallback"] is None
         code, status = run_json(["status"], capsys)
-        assert status["contract"] == "1.1" and status["queue"]["engine"]["mode"] == "auto"
+        assert status["contract"] == "1.2" and status["queue"]["engine"]["mode"] == "auto"
         assert main(["status"]) == 0
-        assert "движок: auto, при отказе Krisp — local, модель parakeet" in capsys.readouterr().out
+        assert "движок: auto, при отказе Krisp — local, модель auto" in capsys.readouterr().out
 
 
 def test_add_wait_reports_fallback(home: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -402,21 +402,32 @@ def test_add_engine_bad_choice_is_usage(capsys: pytest.CaptureFixture[str]) -> N
         main(["add", URL, "--engine", "whisper", "--json"])
     assert e.value.code == EXIT_USAGE
     data = json.loads(capsys.readouterr().out)
-    assert data["error"]["code"] == "USAGE" and data["contract"] == "1.1"
+    assert data["error"]["code"] == "USAGE" and data["contract"] == "1.2"
 
 
 def test_setup_command(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
-    seen: list[str] = []
+    seen: list[list[str]] = []
+    pots: list[object] = []
 
-    def fake(asr: object, model: str, say: object) -> dict[str, object]:
-        seen.append(model)
-        if model == "gigaam":
+    def fake(asr: object, models: list[str], say: object) -> dict[str, object]:
+        seen.append(list(models))
+        if models == ["gigaam"]:
             raise MTError(E.DISK_FULL, "нужно 4 ГБ на диске")
-        return {"model": model, "root": "/x", "installed": True}
+        return {"models": [{"model": m} for m in models or ["parakeet", "gigaam"]], "root": "/x", "cache": "/c",
+                "installed": True}  # fmt: skip
+
+    def fake_pot(pot: object, say: object) -> dict[str, object]:
+        pots.append(pot)
+        return {"version": "2.0.2"}
 
     monkeypatch.setattr(asr_setup, "setup", fake)
+    monkeypatch.setattr(cli, "setup_pot", fake_pot)
     code, data = run_json(["setup"], capsys)
-    assert (code, data["model"], data["contract"]) == (0, "parakeet", "1.1")
+    assert (code, data["models"], data["contract"]) == (0, [{"model": "parakeet"}, {"model": "gigaam"}], "1.2")
+    assert "pot" not in data and pots == []
     assert main(["setup", "--model", "gigaam"]) == EXIT_ERROR
     assert "setup: нужно 4 ГБ на диске" in capsys.readouterr().err
-    assert seen == ["parakeet", "gigaam"]
+    assert main(["setup", "--model", "parakeet", "--pot"]) == 0
+    assert "модели готовы (parakeet): веса в /c" in capsys.readouterr().out
+    assert len(pots) == 1
+    assert seen == [[], ["gigaam"], ["parakeet"]]

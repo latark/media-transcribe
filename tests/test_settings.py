@@ -27,7 +27,7 @@ def test_get_defaults_and_roundtrip(home: Path) -> None:
                 "krisp_limit_default_bytes": DEFAULT,
                 "engine": "auto",
                 "krisp_failure": "local",
-                "local_model": "parakeet",
+                "local_model": "auto",
                 "local_hint": "в этой службе нет расшифровки на Mac",
                 "known_sites": [
                     {"site": site, "title": jobkey.SITE_TITLES[site], "domains": list(domains)}
@@ -197,7 +197,7 @@ def test_cli_engine_settings(home: Path, capsys: pytest.CaptureFixture[str]) -> 
         out = capsys.readouterr().out
         assert "engine\tauto (по умолчанию)" in out
         assert "krisp_failure\tlocal (по умолчанию)" in out
-        assert "local_model\tparakeet (по умолчанию)" in out
+        assert "local_model\tauto (по умолчанию)" in out
         assert "расшифровка на Mac\tв этой службе нет расшифровки на Mac" in out
         assert main(["settings", "engine", "local"]) == 0
         assert "engine\tlocal\n" in capsys.readouterr().out
@@ -206,7 +206,7 @@ def test_cli_engine_settings(home: Path, capsys: pytest.CaptureFixture[str]) -> 
         assert main(["settings", "engine", ""]) == 0
         assert "engine\tauto (по умолчанию)" in capsys.readouterr().out
         assert main(["settings", "local_model", "whisper"]) == EXIT_ERROR
-        assert "local_model — одно из: parakeet, gigaam" in capsys.readouterr().err
+        assert "local_model — одно из: auto, parakeet, gigaam" in capsys.readouterr().err
         assert main(["settings", "--json"]) == 0
         got = json.loads(capsys.readouterr().out)
-        assert (got["contract"], got["settings"]["engine"]) == ("1.1", "auto")
+        assert (got["contract"], got["settings"]["engine"]) == ("1.2", "auto")

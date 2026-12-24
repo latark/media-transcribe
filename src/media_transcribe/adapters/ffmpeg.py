@@ -1,26 +1,19 @@
 # Ответы ffprobe — JSON без схемы, поэтому строгий pyright не требует здесь типов у их полей (остальное — strict).
 # pyright: reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false
-"""ffprobe и ffmpeg: проверка медиа до разбора, длительность, звук для Krisp, кадры слайдов и их текст."""
+"""ffprobe и ffmpeg: проверка медиа до разбора, длительность, параметры звука для Krisp (`AUDIO_ARGS`)."""
 
 import json
 import subprocess
-import sys
 from pathlib import Path
 from typing import Any
 
 from ..core.errors import MediaError
 from . import proc
-from .common import Log, log
-from .ocr import macos_ocr, ready
 
 MAX_BYTES = 12 * 1024**3  # больше 12 ГБ записей у нас не бывало (вебинар 4 ч в 1080p — около 3 ГБ)
 MAX_SECONDS = 8 * 3600  # предел до разбора: «бомба» длиной в сутки не должна уйти в ffmpeg и OCR
 FORMATS = {"mov", "mp4", "m4a", "matroska", "webm", "mp3", "ogg", "wav", "flac", "aac"}  # format_name ffprobe
-KRISP_CHUNK = (
-    7200  # Krisp не берёт длинные записи («Recording exceeds maximum duration» на 4 ч 06 мин, 2 ч 08 мин — берёт)
-)
-AUDIO_ARGS = ("-vn", "-ac", "1", "-b:a", "64k")  # звук для Krisp: mp3 64 кбит/с, моно; его же берёт служба
-SLIDES_SCRIPT = Path(__file__).with_name("slide_frames.py")  # кадры слайдов: отдельный процесс, Pillow и numpy
+AUDIO_ARGS = ("-vn", "-ac", "1", "-b:a", "64k")  # звук для Krisp и Mac: mp3 64 кбит/с, моно (`audio.FfmpegAudio`)
 
 
 class ProbeError(MediaError):
@@ -92,63 +85,3 @@ def has_video(path: Path) -> bool:
     except subprocess.TimeoutExpired:
         return False
     return "video" in r.stdout
-
-
-def make_audio(media: Path, work: Path, total: float | None = None, log: Log = log) -> Path:
-    """Звук для Krisp (mp3 64 кбит/с, моно) и куски по KRISP_CHUNK — шаг обработки, без сети и ключей."""
-    audio = work / "audio.mp3"
-    if not audio.exists():
-        log("звук для Krisp (mp3 64 кбит/с, моно)")
-        proc.call(
-            ["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", str(media), *AUDIO_ARGS, str(audio)],
-            timeout=3 * 3600,
-            text=False,
-            check=True,
-        )
-    total = total or duration(audio) or 0
-    count = max(1, -(-int(total) // KRISP_CHUNK))
-    for i in range(count if count > 1 else 0):
-        piece = work / f"audio_{i + 1}.mp3"
-        if not piece.exists():  # кусок по времени, без перекодирования
-            proc.call(
-                [
-                    "ffmpeg",
-                    "-nostdin",
-                    "-v",
-                    "error",
-                    "-y",
-                    "-ss",
-                    str(i * KRISP_CHUNK),
-                    "-t",
-                    str(KRISP_CHUNK),
-                    "-i",
-                    str(audio),
-                    "-c",
-                    "copy",
-                    str(piece),
-                ],
-                timeout=3600,
-                text=False,
-                check=True,
-            )
-    return audio
-
-
-def make_slides(media: Path, out: Path, log: Log = log, script: Path = SLIDES_SCRIPT) -> int:
-    """Кадры слайдов и их текст в `out/` (slide_*.jpg, _times.tsv, _ocr.txt) — шаг обработки, без сети.
-    Возвращает число кадров. `script` — нарезка кадров (по умолчанию `slide_frames.py` пакета)."""
-    ready()
-    out.mkdir(parents=True, exist_ok=True)
-    log("слайды: кадр каждые 2 с, смена слайда")
-    proc.call([sys.executable, str(script), str(media), str(out)], timeout=6 * 3600, text=False, check=True)
-    times: dict[str, str] = {}
-    if (out / "_times.tsv").exists():
-        for line in (out / "_times.tsv").read_text(encoding="utf-8").splitlines():
-            parts = line.split("\t")
-            if len(parts) >= 3:
-                times[parts[0]] = parts[2]
-    frames = sorted(out.glob("slide_*.jpg"))
-    log(f"слайды: {len(frames)}, распознаю текст")
-    chunks = [f"--- {f.name} [{times.get(f.name, '—')}] ---\n{macos_ocr(f).strip()}\n" for f in frames]
-    (out / "_ocr.txt").write_text("\n".join(chunks), encoding="utf-8")
-    return len(frames)

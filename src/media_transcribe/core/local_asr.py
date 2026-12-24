@@ -31,6 +31,42 @@ PAD: Final = 0.2  # с запаса с каждой стороны участк�
 CHUNK_SECONDS: Final[dict[str, float]] = {"parakeet": 120.0, "gigaam": 20.0}
 UNKNOWN: Final = "<unk>"
 
+# Веса моделей — в общем кэше Hugging Face (`~/.cache/huggingface/hub`, как у других программ на Mac), ревизия
+# закреплена: то, что сверил `setup`, — то и грузит процесс. Файл — (размер, sha256); у мелких файлов без LFS sha256
+# в API нет — только размер. Ревизия — `main` на 25.12.2026 (API Hugging Face `/api/models/<repo>`), sha256 весов —
+# `lfs.sha256` из `/api/models/<repo>/tree/<ревизия>`. GigaAM — файлы, которые onnx-asr берёт для
+# `gigaam-v3-e2e-rnnt` (`onnx_asr/model_specs.py`: `rnnt_files("v3_e2e_rnnt", vocab=...)`), без копий int8.
+type Pin = dict[str, tuple[int, str | None]]
+MODEL_REPOS: Final[dict[str, tuple[str, str]]] = {
+    "parakeet": ("mlx-community/parakeet-tdt-0.6b-v3", "ed2b7e8c15f9aaa0b5772e2efb986255eaef7e15"),
+    "gigaam": ("istupakov/gigaam-v3-onnx", "7f6d12bba540bd0b3bb1c198ad18d7e5b0f043c2"),
+}
+MODEL_FILES: Final[dict[str, Pin]] = {
+    "parakeet": {
+        "config.json": (244093, None),
+        "model.safetensors": (2508288736, "05e01c7f396c298cf7d23f61da7b504adeab698f0aaeafd9c82d198625464592"),
+    },
+    "gigaam": {
+        "config.json": (169, None),
+        "v3_e2e_rnnt_vocab.txt": (13354, None),
+        "v3_e2e_rnnt_encoder.onnx": (885084534, "cd60b3764a832e8560ae6d3ad0b10adc1a42ffae412b9476f25620aae4f4a508"),
+        "v3_e2e_rnnt_decoder.onnx": (4599910, "7b0a16d67fd2cb37061decc93c69e364a9ab27afee3c57495d55b1c974cf7231"),
+        "v3_e2e_rnnt_joint.onnx": (2712896, "602ff7017a93311aad34df1437c8d7f49911353c13d6eae7a6ee7b041339465c"),
+    },
+}
+
+
+def repo_folder(repo: str) -> str:
+    """Папка репозитория в кэше Hugging Face: `models--<владелец>--<имя>`."""
+    return "models--" + repo.replace("/", "--")
+
+
+def snapshot_parts(model: str) -> tuple[str, str, str]:
+    """(папка репозитория, `snapshots`, ревизия) — путь снимка закреплённой ревизии внутри кэша."""
+    repo, revision = MODEL_REPOS[model]
+    return repo_folder(repo), "snapshots", revision
+
+
 type Span = tuple[float, float]
 
 

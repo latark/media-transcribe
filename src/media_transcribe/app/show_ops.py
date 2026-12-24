@@ -17,7 +17,8 @@ def result_view(d: Path, lang: str | None = None) -> JSON | None:
     """Что лежит в папке результата `d`: пути файлов (нет файла — `null`), число кадров, сведения из `meta.json`
     и подписи спикеров из `words.json`. Папки нет — `None`. `lang` — язык подписей, иначе из `meta.json`.
     `engine` — чем получен текст (`krisp`, `parakeet`, `gigaam`, `subtitles`; из `words.json`), `engine_fallback` —
-    почему расшифровано на Mac, а не в Krisp (`{"from", "reason", "message", ...}`; не было подмены — `null`)."""
+    почему расшифровано на Mac, а не в Krisp (`{"from", "reason", "message", ...}`; не было подмены — `null`),
+    `model_fallback` — почему Parakeet заменён на GigaAM посреди задания (`{"from", "reason", ...}`; иначе `null`)."""
     if not d.is_dir():
         return None
     meta = _read(d / "meta.json")
@@ -46,6 +47,7 @@ def result_view(d: Path, lang: str | None = None) -> JSON | None:
         "speakers": speakers,
         "engine": _text(words.get("engine")),
         "engine_fallback": fallback if isinstance(fallback := meta.get("engine_fallback"), dict) else None,
+        "model_fallback": swap if isinstance(swap := meta.get("model_fallback"), dict) else None,
     }
 
 

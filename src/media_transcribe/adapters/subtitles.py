@@ -3,9 +3,16 @@
 Один заход: `yt-dlp --skip-download --write-subs [--write-auto-subs] --dump-json --no-simulate` — описание ролика
 (какие дорожки есть) и сами файлы субтитров. Выбор дорожки и разбор — `core/subtitles.py`.
 
-Гостем (без входа). Cookies — только если гость получил «Sign in to confirm» или закрытый ролик (`needs_login`,
-`fetch_with_login_fallback`): тогда cookies профиля `youtube` берутся у моста (`adapters/youtube_cookies.py`) во
-временный файл и идут как `--cookies <файл>`. Папку Chrome служба не читает (ADR 0006); CDP не используется.
+Гостем (без входа), лестницей `guest_ladder` — её же проходят сведения и скачивание (`fetchers.YtDlpMedia`):
+1. гость с клиентами yt-dlp по умолчанию;
+2. YouTube просит «подтвердить, что вы не бот» (`bot_check`) — один повтор гостем с другими клиентами плеера
+   (`OTHER_CLIENTS`);
+3. снова проверка и генератор PO-токенов поставлен (`setup --pot`, `adapters/pot.py`) — повтор гостем с токеном
+   (`POT_CLIENTS`); сбой генератора yt-dlp переживает сам и идёт без токена;
+4. гость упёрся во вход (`needs_login`: проверка на бота, возраст, закрытый ролик) и мост есть — один заход с
+   cookies профиля `youtube` из моста (`adapters/youtube_cookies.py`) во временном файле (`--cookies <файл>`);
+5. иначе — ошибка этого задания, очередь идёт дальше.
+Папку Chrome служба не читает (ADR 0006); CDP не используется.
 Отказ «слишком много запросов» (429) cookies не лечит, а аккаунт под ним рискует: на него cookies не подставляются,
 ошибка — `RateLimited` (перерыв в обращениях к YouTube, `core/cooldown.py`).
 """
@@ -14,7 +21,7 @@ import json
 import re
 import subprocess
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from contextlib import AbstractContextManager
 from pathlib import Path
 from typing import Any, cast
@@ -30,6 +37,18 @@ from .common import NO_SPACE, cookies_args, ytdlp_command
 SLEEP = ["--sleep-requests", "1", "--sleep-interval", "5", "--max-sleep-interval", "10"]
 SUB_LANGS = "ru.*,en.*"
 TIMEOUT = 600
+
+# Другие клиенты плеера для повтора гостя после проверки на бота — по исходнику yt-dlp 2026.12.06
+# (`yt_dlp/extractor/youtube/_base.py`, `_video.py`), не наугад. По умолчанию yt-dlp идёт клиентами `tv_samsung` и
+# `visionos` (`_video.py:144`, `_DEFAULT_CLIENTS`). Без входа и без PO-токена работают те, у кого нет своей
+# `GVS_PO_TOKEN_POLICY` с `required=True` и нет `REQUIRE_AUTH` (умолчания — `_base.py:449-457`): `tv` (TVHTML5 7.x,
+# `_base.py:361`; нужен плеер JS — Deno из Brewfile) и `ios_producer` (`_base.py:296-297`: «Only H.264 and mp4a
+# formats are available with this client» — для звука и mp4 до 720p хватает, плеер JS не нужен). Клиенты web, mweb,
+# android, android_vr, ios, tv_simply без PO-токена форматы не отдают, web_creator требует вход.
+OTHER_CLIENTS: tuple[str, ...] = ("--extractor-args", "youtube:player_client=tv,ios_producer")
+# Ступень с PO-токеном: клиенты, которым токен нужен (`mweb`, `web`: `GVS_PO_TOKEN_POLICY` с `required=True`,
+# `_base.py:330-358`, `WEB_PO_TOKEN_POLICIES`), и `fetch_pot=always` — токен и на запрос плеера, где проверка на бота.
+POT_CLIENTS: tuple[str, ...] = ("--extractor-args", "youtube:player_client=mweb,web;fetch_pot=always")
 
 # Гость упёрся во вход: повторить с cookies имеет смысл.
 LOGIN_MARKERS = (
@@ -63,6 +82,10 @@ _NETWORK = re.compile(
 )
 
 type Runner = Callable[[list[str]], subprocess.CompletedProcess[str]]
+# Команда захода: файл cookies (None — гость) и лишние флаги ступени (другие клиенты, PO-токен).
+type Build = Callable[[Path | None, Sequence[str]], list[str]]
+# Флаги генератора PO-токенов (`pot.Pot.args`); пусто — не поставлен.
+type PotArgs = Callable[[], list[str]]
 # Источник файла cookies: контекстный менеджер с путём к `cookies.txt` (удаляется на выходе); ошибки моста — `MTError`.
 type CookieSource = Callable[[], AbstractContextManager[Path]]
 
@@ -75,7 +98,13 @@ def needs_login(output: str) -> bool:
     return any(m in low for m in LOGIN_MARKERS)
 
 
-def command(url: str, out_dir: Path, auto: bool, cookies: Path | None) -> list[str]:
+def bot_check(output: str) -> bool:
+    """YouTube просит гостя «подтвердить, что вы не бот» (а не возраст или закрытый ролик): лечат другой клиент и
+    PO-токен. Отказ по частоте запросов (429) — не она: там нужен перерыв, а не новые заходы."""
+    return not _RATE.search(output) and "not a bot" in output.lower().replace("’", "'")
+
+
+def command(url: str, out_dir: Path, auto: bool, cookies: Path | None, extra: Sequence[str] = ()) -> list[str]:
     """Команда одного захода. `--write-auto-subs` — только при `subs=auto`: иначе yt-dlp зря качал бы лишнюю дорожку."""
     cmd = ytdlp_command(
         "--no-progress",
@@ -97,7 +126,7 @@ def command(url: str, out_dir: Path, auto: bool, cookies: Path | None) -> list[s
     )
     if cookies is not None:
         cmd += cookies_args(cookies)
-    return [*cmd, "--", url]
+    return [*cmd, *extra, "--", url]
 
 
 def reason(output: str) -> str:
@@ -126,18 +155,37 @@ def failure(output: str, cookies_used: bool) -> MTError:
     return MTError(E.INTERNAL, f"yt-dlp: {tail}")
 
 
-def fetch_with_login_fallback(
-    url: str, out_dir: Path, auto: bool, run: Runner, cookies: CookieSource | None = None
+def guest_ladder(
+    url: str, build: Build, run: Runner, cookies: CookieSource | None = None, pot: PotArgs | None = None
 ) -> tuple[subprocess.CompletedProcess[str], bool]:
-    """Заход гостем; отказ «нужен вход» — один повторный заход с cookies из моста (мост зовём только тогда).
-    Возвращает ответ и «были ли cookies». Нет входа или сбой моста — `MTError` с кодом моста.
-    Cookies YouTube — только для ссылок YouTube, как в загрузке медиа (fetchers)."""
-    first = run(command(url, out_dir, auto, None))
-    youtube = jobkey.site_of(url) == "youtube"
-    if first.returncode == 0 or cookies is None or not youtube or not needs_login(first.stderr + first.stdout):
-        return first, False
+    """Лестница гостя (шапка модуля): гость → другие клиенты → PO-токен (если поставлен) → cookies из моста (если
+    гость упёрся во вход и мост есть; мост зовём только тогда). Возвращает ответ и «были ли cookies». Нет входа или
+    сбой моста — `MTError` с кодом моста. Ступени после первой — только у ссылок YouTube."""
+    done = run(build(None, ()))
+    if done.returncode == 0 or jobkey.site_of(url) != "youtube":
+        return done, False
+    login = needs_login(done.stderr + done.stdout)
+    for step in (OTHER_CLIENTS, POT_CLIENTS):
+        if not bot_check(done.stderr + done.stdout):
+            break
+        token = pot() if pot is not None and step is POT_CLIENTS else []
+        if step is POT_CLIENTS and not token:
+            break  # генератор не поставлен — ступень пропускается
+        done = run(build(None, (*token, *step)))
+        if done.returncode == 0:
+            return done, False
+        login = login or needs_login(done.stderr + done.stdout)
+    if cookies is None or not login:
+        return done, False
     with cookies() as path:
-        return run(command(url, out_dir, auto, path)), True
+        return run(build(path, ())), True
+
+
+def fetch_with_login_fallback(  # noqa: PLR0913 — генератор PO-токенов именованный, после *
+    url: str, out_dir: Path, auto: bool, run: Runner, cookies: CookieSource | None = None, *, pot: PotArgs | None = None
+) -> tuple[subprocess.CompletedProcess[str], bool]:
+    """Субтитры лестницей гостя (`guest_ladder`)."""
+    return guest_ladder(url, lambda c, extra: command(url, out_dir, auto, c, extra), run, cookies, pot)
 
 
 def parse_info(stdout: str) -> dict[str, Any]:
@@ -198,9 +246,12 @@ class YtDlpSubtitles:
     По умолчанию yt-dlp идёт через `proc.run`: своя группа процессов, отмена и пауза задания останавливают его
     (как ffmpeg кадров). `run` подменяют тесты."""
 
-    def __init__(self, run: Runner | None = None, cookies: CookieSource | None = None) -> None:
+    def __init__(
+        self, run: Runner | None = None, cookies: CookieSource | None = None, pot: PotArgs | None = None
+    ) -> None:
         self._run = run
         self._cookies = cookies
+        self._pot = pot
 
     def subtitles(self, source: str, auto: bool, ctx: StepContext) -> JSON | None:
         ctx.progress(None, "Субтитры: ищу")
@@ -208,7 +259,7 @@ class YtDlpSubtitles:
         with tempfile.TemporaryDirectory(prefix="subs-") as tmp:
             out_dir = Path(tmp)
             try:
-                done, cookies = fetch_with_login_fallback(source, out_dir, auto, run, self._cookies)
+                done, cookies = fetch_with_login_fallback(source, out_dir, auto, run, self._cookies, pot=self._pot)
             except subprocess.TimeoutExpired:
                 raise MTError(E.NETWORK, "yt-dlp: субтитры не получены за 10 минут") from None
             if done.returncode != 0:

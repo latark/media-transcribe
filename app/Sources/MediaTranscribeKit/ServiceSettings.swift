@@ -49,7 +49,7 @@ public nonisolated struct ServiceSettings: Codable, Sendable, Equatable {
   public init(
     extraHosts: [String] = [], krispLimitBytes: Int, krispLimitDefaultBytes: Int,
     knownSites: [KnownSite] = [], engine: String = EngineMode.auto,
-    krispFailure: String = KrispFailure.local, localModel: String = LocalModel.parakeet,
+    krispFailure: String = KrispFailure.local, localModel: String = LocalModel.auto,
     localHint: String = ""
   ) {
     self.extraHosts = extraHosts
@@ -72,6 +72,7 @@ public nonisolated struct ServiceSettings: Codable, Sendable, Equatable {
     hasEngine = c.contains(.engine)
     engine = try c.decodeIfPresent(String.self, forKey: .engine) ?? EngineMode.krisp
     krispFailure = try c.decodeIfPresent(String.self, forKey: .krispFailure) ?? KrispFailure.pause
+    // служба контракта 1.1 поля auto не знает: без поля — прежнее умолчание
     localModel = try c.decodeIfPresent(String.self, forKey: .localModel) ?? LocalModel.parakeet
     localHint = try c.decodeIfPresent(String.self, forKey: .localHint) ?? ""
   }
@@ -102,16 +103,18 @@ public nonisolated enum KrispFailure {
 
 /// Модель расшифровки на Mac (`local_model`).
 public nonisolated enum LocalModel {
+  public static let auto = "auto"
   public static let parakeet = "parakeet"
   public static let gigaam = "gigaam"
   public static let choices: [(value: String, title: String)] = [
+    (auto, "Авто (по свободной памяти)"),
     (parakeet, "Parakeet v3 — быстрее, нужно ~6 ГБ памяти"),
     (gigaam, "GigaAM v3 — медленнее, ~2 ГБ памяти"),
   ]
 }
 
 /// Подпись движка задания для строки и подробностей: «Krisp», «на Mac (Parakeet)»,
-/// «на Mac вместо Krisp: <причина>»; движок ещё не выбран — `nil`.
+/// «на Mac (GigaAM: Parakeet не хватило памяти)», «на Mac вместо Krisp: <причина>»; движок ещё не выбран — `nil`.
 public nonisolated func jobEngineText(_ job: Job) -> String? {
   guard let engine = job.engine else { return nil }
   if engine == EngineMode.krisp { return "Krisp" }
@@ -122,7 +125,8 @@ public nonisolated func jobEngineText(_ job: Job) -> String? {
     case let other?: other
     case nil: ""
     }
-  let base = name.isEmpty ? "на Mac" : "на Mac (\(name))"
+  let swap = job.modelFallback.map { ": Parakeet \($0.reason)" } ?? ""
+  let base = name.isEmpty ? "на Mac" : "на Mac (\(name)\(swap))"
   guard let fallback = job.engineFallback else { return base }
   return "\(base) вместо Krisp: \(humanError(code: fallback.reason, message: fallback.message))"
 }

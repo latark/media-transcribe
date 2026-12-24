@@ -7,7 +7,7 @@
   "response": {
     "ok": true,
     "result": {
-      "contract": "1.1",
+      "contract": "1.2",
       "queue": {
         "paused": false,
         "pause_reasons": [],
@@ -24,7 +24,7 @@
         "engine": {
           "mode": "auto",
           "krisp_failure": "local",
-          "model": "parakeet",
+          "model": "auto",
           "krisp_down_until": null
         }
       },
@@ -54,7 +54,8 @@
           "side": null,
           "engine": null,
           "model": null,
-          "engine_fallback": null
+          "engine_fallback": null,
+          "model_fallback": null
         }
       ]
     }

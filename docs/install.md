@@ -60,8 +60,9 @@ ffprobe -version | head -1         # ffprobe version …
 deno --version | head -1           # deno …
 ```
 
-Зачем: `ffmpeg`/`ffprobe` — звук и кадры; `deno` — по умолчанию yt-dlp запускает с
-ним проверки YouTube (в коде проекта `deno` не вызывается, потребность yt-dlp — не проверено).
+Зачем: `ffmpeg`/`ffprobe` — звук и кадры; `deno` — yt-dlp решает им задачи плеера YouTube (без него
+скачивание с YouTube ломается чаще), на нём же работает генератор PO-токенов (`setup --pot`, по желанию,
+[usage.md](usage.md#youtube-подтвердите-что-вы-не-бот)). `doctor` показывает версию Deno.
 Служба берёт программы из `/opt/homebrew/bin` — не из вашего `PATH`.
 Текст на кадрах (режим `--frames describe`) читает встроенное распознавание macOS — Apple Vision через пакет
 `ocrmac`, его ставит `uv sync` (шаг 2); Homebrew для этого не нужен. Tesseract не используется с 22.12.2026: на кадрах
@@ -101,19 +102,32 @@ launchctl print gui/$(id -u)/com.latark.media-transcribe | grep -E "state|progra
 ## 3а. Расшифровка на Mac
 
 ```bash
-uv run media-transcribe setup                   # Parakeet v3: ~6 ГБ на диске, ~6 мин на час звука, до ~6 ГБ памяти
-uv run media-transcribe setup --model gigaam    # GigaAM v3: ~4 ГБ на диске, ~18 мин на час, ~1,3 ГБ памяти
+uv run media-transcribe setup                   # обе модели: Parakeet v3 (~2,5 ГБ) и GigaAM v3 (~0,9 ГБ)
+uv run media-transcribe setup --model gigaam    # только одна модель
+uv run media-transcribe setup --pot             # по желанию: PO-токены YouTube (usage.md, «YouTube»)
 ```
 
-`setup` ставит своё окружение Python 3.12 (`uv venv`, версии пакетов закреплены) и скачивает веса модели в
-`~/.local/share/media-transcribe` (с `MT_ASR` — в неё). Нужны сеть и `uv`; ход скачивания виден в терминале.
-Повтор безопасен: готовое пропускается. Ожидаемо в конце: `Готово: модель parakeet стоит`. Проверка —
-`media-transcribe doctor`, строка «расшифровка на Mac»: `ok`.
+`setup` ставит своё окружение Python 3.12 (`uv venv`, версии пакетов закреплены) в `~/.local/share/media-transcribe`
+(с `MT_ASR` — в неё) и веса моделей в общий кэш Hugging Face: `HF_HUB_CACHE`, иначе `HF_HOME/hub`, иначе
+`~/.cache/huggingface/hub` — тот же, что у других программ на `huggingface_hub`. Ревизия каждой модели закреплена,
+у весов сверяется sha256. Та же ревизия уже есть в кэше (её скачала другая программа) — `setup` пишет «модель уже
+есть: <путь>, не скачиваю» и второй копии не делает. Нужны сеть и `uv`; ход скачивания виден в терминале. Повтор
+безопасен: готовое пропускается. Проверка — `media-transcribe doctor`, строка «расшифровка на Mac»: `ok`.
 
-Какую модель брать — настройка `local_model` (`media-transcribe settings local_model gigaam`, в приложении —
-«Настройки» → «Расшифровка»). Точность у обеих на замере одинаковая (ошибка слов 2,1–2,4 %). Parakeet быстрее,
-но перед загрузкой ждёт 6 ГБ свободной памяти: на Mac с 16 ГБ при открытых тяжёлых программах задание может
-подолгу стоять в «Жду свободной памяти» — тогда GigaAM. Удаление — папка `~/.local/share/media-transcribe`.
+Веса, скачанные до 25.12.2026 в `~/.local/share/media-transcribe/models`, `setup` переносит в общий кэш
+переименованием (без копии, если кэш на том же диске) и удаляет старую папку только после сверки sha256 перенесённых
+весов; в конце пишет размеры до и после. Служба кэш только читает (`HF_HUB_OFFLINE=1`) и токен Hugging Face не
+получает: процессу модели передаётся только `HF_HUB_CACHE`.
+
+Какую модель брать — настройка `local_model`: по умолчанию `auto`, выбор по свободной памяти в начале каждого
+задания ([usage.md](usage.md#чем-расшифровывать)); явно — `media-transcribe settings local_model gigaam`, в
+приложении — «Настройки» → «Расшифровка». Точность у обеих на замере одинаковая (ошибка слов 2,1–2,4 %). Parakeet
+быстрее (~6 мин на час звука против ~18), но ему нужно ~6 ГБ свободной памяти, GigaAM — ~2 ГБ.
+
+Удаление — папка `~/.local/share/media-transcribe`. Общий кэш моделей ни `uninstall`, ни `--purge` не трогают:
+им могут пользоваться другие программы. Освободить место — `hf cache ls` и `hf cache rm <модель>` (пакет
+`huggingface_hub`) или удалить папки `models--senstella--parakeet-tdt-0.6b-v3-mlx`,
+`models--istupakov--gigaam-v3-onnx` в кэше.
 
 ## 4. Ключ Krisp
 
@@ -400,8 +414,8 @@ uv run media-transcribe status
 
 ### Расшифровка на Mac не поставлена
 
-Задание `dead` с `LOCAL_NOT_READY` — нет окружения или модели. `media-transcribe setup` (или `setup --model
-gigaam`, если выбрана она), затем `media-transcribe retry <номер>`.
+Задание `dead` с `LOCAL_NOT_READY` — нет окружения или ни одной нужной модели. `media-transcribe setup` (или
+`setup --model gigaam`, если выбрана она), затем `media-transcribe retry <номер>`.
 
 ### Нет места в Krisp
 

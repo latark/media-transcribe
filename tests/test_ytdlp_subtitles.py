@@ -162,18 +162,51 @@ def test_needs_login_markers() -> None:
     assert not ad.needs_login("ERROR: [youtube] abc: Video unavailable")
 
 
-def test_bot_check_retries_once_with_cookies(tmp_path: Path) -> None:
-    f = FakeYtDlp(fail(BOT), info=info(["ru"], []))
+def test_bot_check_tries_other_clients_then_cookies(tmp_path: Path) -> None:
+    f = FakeYtDlp(fail(BOT), fail(BOT), info=info(["ru"], []))
     f.files = {"s.ru.vtt": VTT}
     cookies = FakeCookies(tmp_path)
     data = ask(f, cookies)
     assert data is not None
-    assert len(f.calls) == 2 and cookies.asked == 1
+    assert len(f.calls) == 3 and cookies.asked == 1
     assert not any(a.startswith("--cookies") for a in f.calls[0])  # гость — без cookies
-    second = f.calls[1]
+    assert "youtube:player_client=tv,ios_producer" in f.calls[1]
+    assert not any(a.startswith("--cookies") for a in f.calls[1])
+    second = f.calls[2]
     assert second[second.index("--cookies") + 1] == str(cookies.path)
     assert "--cookies-from-browser" not in second
     assert not cookies.path.exists()  # файл убран
+
+
+def test_other_clients_pass_without_bridge(tmp_path: Path) -> None:
+    f = FakeYtDlp(fail(BOT), info=info(["ru"], []))
+    f.files = {"s.ru.vtt": VTT}
+    cookies = FakeCookies(tmp_path)
+    assert ask(f, cookies) is not None
+    assert cookies.asked == 0 and len(f.calls) == 2
+
+
+def test_pot_step_between_clients_and_cookies(tmp_path: Path) -> None:
+    f = FakeYtDlp(fail(BOT), fail(BOT), info=info(["ru"], []))
+    f.files = {"s.ru.vtt": VTT}
+    cookies = FakeCookies(tmp_path)
+    data = ad.YtDlpSubtitles(f, cookies, lambda: ["--plugin-dirs", "/p"]).subtitles(
+        "https://www.youtube.com/watch?v=abcdefghijk", False, QuietCtx()
+    )
+    assert data is not None and cookies.asked == 0
+    third = f.calls[2]
+    assert third[third.index("--plugin-dirs") + 1] == "/p"
+    assert "youtube:player_client=mweb,web;fetch_pot=always" in third
+
+
+def test_bot_check_and_429_is_not_retried() -> None:
+    """429 вместе с «не бот» — перерыв, а не новые заходы другими клиентами."""
+    f = FakeYtDlp(fail(BOT + "\nERROR: HTTP Error 429: Too Many Requests"))
+    with pytest.raises(MTError):
+        ask(f)
+    assert len(f.calls) == 1
+    assert not ad.bot_check("ERROR: Sign in to confirm your age")
+    assert ad.bot_check(BOT.replace("’", "'"))
 
 
 def test_guest_success_does_not_call_bridge(tmp_path: Path) -> None:
@@ -185,28 +218,28 @@ def test_guest_success_does_not_call_bridge(tmp_path: Path) -> None:
 
 
 def test_no_login_from_bridge_is_not_logged_in(tmp_path: Path) -> None:
-    f = FakeYtDlp(fail(BOT))
+    f = FakeYtDlp(fail(BOT), fail(BOT))
     cookies = FakeCookies(tmp_path, MTError(NOT_LOGGED_IN, "YouTube: нет входа — войдите в Chrome в профиле youtube"))
     with pytest.raises(MTError) as e:
         ask(f, cookies)
     assert e.value.code == NOT_LOGGED_IN and "профиле youtube" in e.value.message
-    assert len(f.calls) == 1
+    assert len(f.calls) == 2
 
 
 def test_bridge_error_keeps_its_code(tmp_path: Path) -> None:
-    f = FakeYtDlp(fail(BOT))
+    f = FakeYtDlp(fail(BOT), fail(BOT))
     with pytest.raises(MTError) as e:
         ask(f, FakeCookies(tmp_path, MTError("PROFILE_NOT_RUNNING", "мост: профиль не запущен")))
     assert e.value.code == "PROFILE_NOT_RUNNING"
 
 
 def test_bot_check_with_cookies_still_failing_is_not_logged_in(tmp_path: Path) -> None:
-    f = FakeYtDlp(fail(BOT), fail(BOT))
+    f = FakeYtDlp(fail(BOT), fail(BOT), fail(BOT))
     with pytest.raises(MTError) as e:
         ask(f, FakeCookies(tmp_path))
     assert e.value.code == NOT_LOGGED_IN
     assert "профиле youtube" in e.value.message
-    assert len(f.calls) == 2
+    assert len(f.calls) == 3
 
 
 def test_private_video_with_cookies_is_unavailable(tmp_path: Path) -> None:

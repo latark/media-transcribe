@@ -40,7 +40,8 @@ src/media_transcribe/
               `result.py` (папка результата), `jobfiles.py` (файлы папки задания), `options.py` (проверка
               ввода); `host.py` — что части берут у фасада. Порты (`ports.py`), пути (`paths.py`), запуск
               профиля (`profile_wake.py`). Процессы, сеть и база — только через порты (import-linter).
-  adapters/   ytdlp, ffmpeg, krisp_api (официальный), bridge (мост: krisp.tree, krisp.trash), slide_frames,
+  adapters/   ytdlp, ffmpeg, krisp_api (официальный), bridge (мост: krisp.tree, krisp.trash), pot
+              (PO-токены YouTube, по желанию), local_asr, asr_worker и asr_setup (расшифровка на Mac),
               store (SQLite), files, socket_server и socket_client, launchagent (plist службы), doctor
               (проверки установки для `media-transcribe doctor`); порты службы —
               fetchers (yt-dlp, файл), subtitles, audio, frames, krisp_steps; proc (единая точка запуска
@@ -56,7 +57,7 @@ app/          SwiftPM-пакет MediaTranscribeBar (строка меню).
 | Порт | Адаптер |
 |---|---|
 | `fetcher` | `fetchers.MediaFetcher`: путь — `LocalMedia` (ffprobe-проверка, жёсткая ссылка или копия); ссылка — `YtDlpMedia` (`-J`, mp4 до 720p — кадры всё равно 1280 px; без кадров (`frames=none`) и без `keep_media` — только звук `ba[ext=m4a]/ba`, шаг звука работает от аудиофайла; cookies из моста (`--cookies <временный файл>`) только у YouTube и только после отказа гостю). Субтитры — `subtitles.YtDlpSubtitles`, только у ссылок yt-dlp; у файла — нет. |
-| `audio` | `audio.FfmpegAudio`: звук с параметрами `make_audio` (`ffmpeg.AUDIO_ARGS`), но отмена останавливает ffmpeg; тишина (`silencedetect`) и куски для Krisp без перекодирования (раздел «Krisp: куски»). |
+| `audio` | `audio.FfmpegAudio`: звук с параметрами `ffmpeg.AUDIO_ARGS` (mp3 64 кбит/с, моно), отмена останавливает ffmpeg; тишина (`silencedetect`) и куски для Krisp без перекодирования (раздел «Krisp: куски»). |
 | `frames` | `frames.FfmpegFrames` |
 | `transcriber`, `cleaner`, `krisp` | `krisp_steps.from_home(paths.home)` |
 
@@ -220,20 +221,36 @@ ADR [0009](adr/0009-local-engine-default.md). Выбор — `core/engine.py` (�
 
 Расшифровка на Mac — шаг `transcribing_local` на своём ресурсе `asr` (одна за раз):
 
-1. Ждёт свободной памяти (`kern.memorystatus_level` × `hw.memsize`): Parakeet — 6 ГБ, GigaAM — 2 ГБ
-   (`engine.MEMORY_NEED`). Подпись шага — «Жду свободной памяти: нужно 6 ГБ, свободно 1.0 ГБ», отмена и пауза
-   работают. На M3 с 16 ГБ замер без этого кончился нехваткой памяти.
-2. Запускает `adapters/asr_worker.py` в окружении `<MT_ASR>/asr-venv` (Python 3.12, ставит `media-transcribe
+1. Выбирает модель (`engine.pick_model`, 25.12.2026): явная настройка — она; `auto` — по памяти
+   (`MacAsr.memory`: доступно = free + inactive + speculative из `vm_stat`, `hw.memsize`,
+   `kern.memorystatus_vm_pressure_level`). Parakeet — если доступно ≥ 6 ГБ и давление в норме (при «предупреждении»
+   +1 ГБ запаса; «критично» или не прочиталось — GigaAM); Mac ≤ 8 ГБ — всегда GigaAM; готова одна модель — она.
+   Выбор пишется в `meta.json` (`model`) один раз, повтор шага его не меняет.
+2. Ждёт свободной памяти для выбранной модели: Parakeet — 6 ГБ, GigaAM — 2 ГБ (`engine.MEMORY_NEED`). Подпись
+   шага — «Жду свободной памяти: нужно 6 ГБ, свободно 1.0 ГБ», отмена и пауза работают. На M3 с 16 ГБ замер без
+   этого кончился нехваткой памяти.
+3. Запускает `adapters/asr_worker.py` в окружении `<MT_ASR>/asr-venv` (Python 3.12, ставит `media-transcribe
    setup`) через `proc.run` с `nice -n 19` и пределом 12 ч. Процесс один раз декодирует звук в 16 кГц моно (видео
    для расшифровки не декодируется), находит речь Silero VAD v6 (`assets/silero-vad`, sha256 проверяется),
    режет по паузам на куски до 120 с (Parakeet) или 20 с (GigaAM) и отдаёт модели только речь: на тишине модели
    выдумывают текст. Правила VAD и кусков — `core/local_asr.py`, общие для службы и процесса.
-3. Ход — строки JSON в файл (`{"progress", "label"}`), итог — `{"words", "duration", "pieces"}`. Служба пишет
+4. Ход — строки JSON в файл (`{"progress", "label"}`), итог — `{"words", "duration", "pieces"}`. Служба пишет
    `words.json` той же схемы, что у Krisp: `engine` — имя модели, один спикер «Спикер 1» (спикеров модель не
    различает, [improvements.md](improvements.md), п. 20). Проверка качества та же.
 
-Сеть нужна только `setup`; в работе — `HF_HUB_OFFLINE=1`. Модель не готова — `LOCAL_NOT_READY` (задание `dead` с
-подсказкой `setup`). `doctor` проверяет окружение и модель; Krisp без ключа — «не подключено».
+5. Parakeet упал от нехватки памяти (`OutOfMemory`: код 3 процесса, признаки в stderr или смерть от сигнала,
+   `engine.out_of_memory`) — шаг один раз повторяется на GigaAM, в `meta.json` — `model_fallback {from, reason,
+   message, at}`, уведомление `warning`. Только при `auto` и готовой GigaAM: явный `parakeet` — выбор владельца,
+   задание падает с этой ошибкой.
+
+Веса — в общем кэше Hugging Face (`adapters/local_asr.hub_cache`: `HF_HUB_CACHE` → `HF_HOME/hub` →
+`~/.cache/huggingface/hub`), ревизии и sha256 закреплены в `core/local_asr.py` (`MODEL_REPOS`, `MODEL_FILES`).
+Отметка `<MT_ASR>/ready-<модель>.json` хранит ревизию, путь кэша (служба под launchd не видит переменных оболочки)
+и размер и время каждого файла: `ready` сверяет размеры, `verify` (doctor, `setup`) читает sha256 только у
+изменившихся файлов. Процессу модели передаётся только `HF_HUB_CACHE`, не `HF_HOME`: там лежит токен.
+
+Сеть нужна только `setup`; в работе — `HF_HUB_OFFLINE=1`. Ни одна нужная модель не готова — `LOCAL_NOT_READY`
+(задание `dead` с подсказкой `setup`). `doctor` проверяет окружение и модели; Krisp без ключа — «не подключено».
 
 ## Krisp
 
@@ -328,8 +345,8 @@ ADR [0009](adr/0009-local-engine-default.md). Выбор — `core/engine.py` (�
 ### Krisp: куски
 
 Krisp не берёт длинные записи: 4 ч 06 мин отклонена («Recording exceeds maximum duration»), 2 ч 08 мин принята
-(проверено в expert-corpus). Поэтому служба режет звук длиннее `core/chunks.KRISP_CHUNK` (7200 с — то же число,
-что у `make_audio`) на куски не длиннее него. Код: `core/chunks.py` (план, конец речи, склейка), `adapters/audio.py`
+(проверено в expert-corpus). Поэтому служба режет звук длиннее `core/chunks.KRISP_CHUNK` (7200 с)
+на куски не длиннее него. Код: `core/chunks.py` (план, конец речи, склейка), `adapters/audio.py`
 (`silences`, `cut`), шаги службы `audio` → `uploading` → `transcribing` → `words` → `verifying` → `cleaning`.
 
 - **Шаг `audio`**: после `audio.mp3` — один проход `ffmpeg silencedetect` (тише −35 дБ не короче 0,5 с — тишина) и
@@ -392,8 +409,14 @@ Krisp не берёт длинные записи: 4 ч 06 мин отклоне
   `subs=off` — не искать. У авто-субтитров YouTube в списке есть машинные переводы (`ru` у английского ролика):
   если есть `*-orig`, берутся только они. Авто-VTT YouTube «нарастает» — повторы убираются (`dedupe_rolling`).
   Файл не скачался при том, что дорожка в списке, — как «субтитров нет» (дальше Krisp).
-- Вход (`fetch_with_login_fallback`): сначала гостем; только отказ с «Sign in to confirm», «Private video»,
-  «members-only», «Join this channel» (при ненулевом коде выхода) — один повторный заход с
+- Лестница гостя (`guest_ladder`, общая для сведений, скачивания и субтитров, 25.12.2026): гость → при «not a bot»
+  (`bot_check`, без 429) гость с `player_client=tv,ios_producer` (у них нет политики PO-токена,
+  yt_dlp/extractor/youtube/_base.py:296, 361) → если поставлен генератор (`adapters/pot.py`, `setup --pot`) — гость
+  с PO-токеном bgutil, `player_client=mweb,web;fetch_pot=always` → cookies моста. Ступени — только у ссылок YouTube.
+  Моста нет (не поставлен) — после гостевых ступеней ошибка только этого задания (`UNAVAILABLE`,
+  `youtube_cookies.NO_BRIDGE_LOGIN`), пауза очереди не ставится.
+- Вход (`fetch_with_login_fallback`): только отказ с «Sign in to confirm», «Private video»,
+  «members-only», «Join this channel» (при ненулевом коде выхода) после гостевых ступеней — один заход с
   `--cookies <файл>` (файл — из моста). Мост ответил «нет входа» (`logged_in: false` или пусто) или cookies всё
   равно не помогли — `NOT_LOGGED_IN` («YouTube: нет входа — войдите в Chrome в профиле youtube», пауза очереди);
   прочие ошибки моста — со своими кодами; закрытый ролик при входе — `UNAVAILABLE`; 5xx, обрыв — `NETWORK`.
@@ -502,7 +525,7 @@ Krisp не берёт длинные записи: 4 ч 06 мин отклоне
   рассылает `job.updated` с прежней подписью не чаще раза в секунду на задание (`PROGRESS_EVERY`); новая подпись —
   сразу.
 - `describe` без `ocrmac` — `BAD_REQUEST` до запуска ffmpeg («только macOS», `ocrmac` — зависимость только для
-  darwin). Формат `_ocr.txt` — как у старого `make_slides`: `--- <кадр> [ЧЧ:ММ:СС] ---` и текст.
+  darwin). Формат `_ocr.txt`: `--- <кадр> [ЧЧ:ММ:СС] ---` и текст.
 - ffmpeg идёт в своей группе процессов; отмена — по схеме из «Нагрузки».
 
 ## Нагрузка
@@ -521,7 +544,7 @@ ffmpeg — в своей группе процессов; отмена: `q` → 
 `SIGTERM` группе → 5 с → `SIGKILL`, затем `wait`), `spawn` — долгий процесс с трубами (кадры). Вне службы
 (CLI) журнал выключен, но группа и предел те же; Ctrl-C посреди вызова тоже убивает группу.
 Страж: ruff `TID251` запрещает `subprocess.run/Popen/call/check_*` и `os.system/popen` в `src` (исключения в
-`pyproject.toml`: сам `proc.py` и `slide_frames.py` — он идёт внутри группы вызова `make_slides`, и его ffmpeg гасится
+`pyproject.toml`: сам `proc.py` и `asr_worker.py` — он идёт внутри группы вызова `proc.run`, и его ffmpeg гасится
 вместе с ней) и `tests/test_proc_call.py` (то же через AST, плюс «у каждого `proc.call` назван `timeout`»).
 
 **Сироты внешних программ** (ревью 10.12, надёжность п.5). yt-dlp, ffmpeg и короткие вызовы идут в своих

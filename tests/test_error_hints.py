@@ -198,7 +198,7 @@ def test_cli_success_json_has_schema_and_job_errors_have_hints(home: Path, capsy
     with Background(home, fakes, workers=True):
         assert main(["status", "--json"]) == 0
         ok = _json(capsys)
-        assert ok["ok"] is True and ok["schema"] == 1 and ok["contract"] == "1.1"
+        assert ok["ok"] is True and ok["schema"] == 1 and ok["contract"] == "1.2"
         assert main(["add", URL, "--wait", "--json"]) == EXIT_JOB_FAILED
         err = _json(capsys)["error"]
         assert err["code"] == "JOB_DEAD" and err["retryable"] is False and "media-transcribe retry" in err["hint"]

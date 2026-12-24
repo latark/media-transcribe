@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol, Unpack
 
+from ..core.engine import Memory
 from ..core.jobs import JSON, Attempt, Job, JobChanges, JobFields, NewJob, Options, RegistryEntry
 from ..core.states import State
 
@@ -120,15 +121,15 @@ class LocalAsr(Protocol):
         """None — окружение и веса модели `model` поставлены; иначе причина для человека (что запустить)."""
         ...
 
-    def free_memory(self) -> int | None:
-        """Сколько памяти Mac можно занять сейчас, байт (свободная и вытесняемая); None — неизвестно."""
+    def memory(self) -> Memory:
+        """Память Mac на сейчас (`engine.Memory`: доступная, объём, давление); что не прочиталось — None."""
         ...
 
     def transcribe(self, audio: Path, work: Path, model: str, ctx: StepContext) -> JSON:
         """Итог процесса модели для записи `audio`: `words` — [{"w", "s", "e"}] со временем от начала записи,
         `duration`, `pieces`, `speech_seconds`, `peak_bytes`; в `words.json` его переводит шаг (`engine.local_words`).
         `work` — пустая папка для служебных файлов процесса. Отмена (`ctx.cancelled`) гасит процесс —
-        `StepInterrupted`."""
+        `StepInterrupted`; процессу не хватило памяти — `OutOfMemory`."""
         ...
 
 

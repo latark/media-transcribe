@@ -13,7 +13,7 @@ from media_transcribe.app import jobfiles as F
 from media_transcribe.app.steps import Steps
 from media_transcribe.core import engine
 from media_transcribe.core import errors as E
-from media_transcribe.core.errors import MTError, StepInterrupted
+from media_transcribe.core.errors import MTError, OutOfMemory, StepInterrupted
 from media_transcribe.core.states import State
 
 S = State
@@ -212,7 +212,7 @@ def test_setting_change_swaps_snapshot_whole(tmp_path: Path, monkeypatch: pytest
     with pytest.raises(RuntimeError):
         setting(env, "local_model", "gigaam")
     conf = env.service.engine_conf()
-    assert (conf.mode, conf.model) == ("local", "parakeet")  # прежний снимок цел
+    assert (conf.mode, conf.model) == ("local", "auto")  # прежний снимок цел
     monkeypatch.setattr(env.store, "setting", real)
     setting(env, "local_model", "gigaam")
     assert (env.service.engine_conf().mode, env.service.engine_conf().model) == ("local", "gigaam")
@@ -340,16 +340,112 @@ def test_model_not_ready_is_dead_with_hint(tmp_path: Path) -> None:
     assert env.service.settings_get()["local_hint"] == env.fakes.local_ready
 
 
+def labels(env: Env) -> list[str]:
+    return [str(d.get("step_label")) for e, d in env.events if e == "job.updated"]
+
+
 def test_waits_for_memory_then_runs(tmp_path: Path) -> None:
+    """`auto`: мало даже для GigaAM — ждёт; освободилось 2 ГБ — GigaAM, а не дальше ждать Parakeet."""
     env = local_env(tmp_path, krisp=False)
     env.service._steps.memory_poll = 0.001  # pyright: ignore[reportPrivateUsage]
     env.fakes.free = [1 * G, 2 * G, 10 * G]
     job = env.add()
     env.drain()
-    assert_local(env, job.id)
-    labels = [str(d.get("step_label")) for e, d in env.events if e == "job.updated"]
-    assert any(label.startswith("Жду свободной памяти: нужно 6 ГБ, свободно 1.0 ГБ") for label in labels)
+    assert_local(env, job.id, "gigaam")
+    assert any(label.startswith("Жду свободной памяти: нужно 2 ГБ, свободно 1.0 ГБ") for label in labels(env))
+    assert env.fakes.free == [10 * G]
+    meta = result(env, job.id, "meta.json")
+    assert meta["model_setting"] == "auto" and "model_fallback" not in meta
+
+
+def test_manual_parakeet_waits_for_its_memory(tmp_path: Path) -> None:
+    env = local_env(tmp_path, krisp=False)
+    env.service._steps.memory_poll = 0.001  # pyright: ignore[reportPrivateUsage]
+    setting(env, "local_model", "parakeet")
+    env.fakes.free = [1 * G, 4 * G, 10 * G]
+    job = env.add()
+    env.drain()
+    assert_local(env, job.id, "parakeet")
+    assert any(label.startswith("Жду свободной памяти: нужно 6 ГБ, свободно 4.0 ГБ") for label in labels(env))
     assert env.fakes.free == []
+
+
+@pytest.mark.parametrize(
+    ("available", "total", "pressure", "want"),
+    [
+        (12 * G, 16 * G, 1, "parakeet"),
+        (4 * G, 16 * G, 1, "gigaam"),  # Parakeet не помещается — сразу GigaAM, без ожидания
+        (12 * G, 8 * G, 1, "gigaam"),  # Mac на 8 ГБ — всегда GigaAM
+        (12 * G, 16 * G, 4, "gigaam"),  # давление критично
+        (12 * G, 16 * G, None, "gigaam"),  # давление не прочиталось
+        (int(6.5 * G), 16 * G, 2, "gigaam"),  # предупреждение: нужен запас 1 ГБ
+        (int(7.5 * G), 16 * G, 2, "parakeet"),
+    ],
+)
+def test_auto_picks_model_by_memory(
+    tmp_path: Path, available: int, total: int, pressure: int | None, want: str
+) -> None:
+    env = local_env(tmp_path, krisp=False)
+    env.fakes.available, env.fakes.total, env.fakes.pressure = available, total, pressure
+    job = env.add()
+    env.drain()
+    assert_local(env, job.id, want)
+    assert env.fakes.local_models == [want]
+    assert not any(label.startswith("Жду свободной памяти") for label in labels(env))
+    assert env.service.job_view(env.job(job.id))["model"] == want
+
+
+def test_auto_uses_the_only_ready_model(tmp_path: Path) -> None:
+    env = local_env(tmp_path, krisp=False)
+    env.fakes.not_ready = {"parakeet": NOT_READY}
+    assert env.service.settings_get()["local_hint"] == ""  # одна готова — расшифровывать есть чем
+    job = env.add()
+    env.drain()
+    assert_local(env, job.id, "gigaam")
+
+
+def test_manual_model_not_ready_has_hint(tmp_path: Path) -> None:
+    env = local_env(tmp_path, krisp=False)
+    env.fakes.not_ready = {"parakeet": NOT_READY}
+    setting(env, "local_model", "parakeet")
+    assert env.service.settings_get()["local_hint"] == NOT_READY
+    job = env.add()
+    env.drain()
+    assert env.job(job.id).error_code == E.LOCAL_NOT_READY
+    assert env.fakes.local_models == []
+
+
+def test_parakeet_out_of_memory_retries_on_gigaam(tmp_path: Path) -> None:
+    """Parakeet, выбранный `auto`, упал от нехватки памяти — тот же шаг дорасшифровывает GigaAM, с пометкой."""
+    env = local_env(tmp_path, krisp=False)
+    env.fakes.fail["local"] = [OutOfMemory("parakeet: MemoryError", "не хватило памяти")]
+    job = env.add()
+    env.drain()
+    assert_local(env, job.id, "gigaam")
+    assert env.fakes.local_models == ["parakeet", "gigaam"]
+    meta = result(env, job.id, "meta.json")
+    swap = meta["model_fallback"]
+    assert isinstance(swap, dict)
+    assert (swap["from"], swap["reason"], swap["message"]) == ("parakeet", "не хватило памяти", "parakeet: MemoryError")
+    assert ("warning", E.INTERNAL) in [(a["level"], a["code"]) for a in env.alerts()]
+    view = env.service.job_view(env.job(job.id))
+    assert view["model"] == "gigaam" and view["model_fallback"] == swap
+
+
+@pytest.mark.parametrize("case", ["manual", "no_gigaam"])
+def test_out_of_memory_without_fallback(tmp_path: Path, case: str) -> None:
+    """Parakeet выбран вручную или GigaAM не готова — замены нет: ошибка шага, а не молчаливая другая модель."""
+    env = local_env(tmp_path, krisp=False)
+    if case == "manual":
+        setting(env, "local_model", "parakeet")
+    else:
+        env.fakes.not_ready = {"gigaam": "модель gigaam не готова"}
+    env.fakes.fail["local"] = [OutOfMemory("parakeet: MemoryError", "не хватило памяти")] * 5
+    job = env.add()
+    env.drain()
+    assert "gigaam" not in env.fakes.local_models
+    assert env.job(job.id).state is not S.DONE
+    assert env.service.job_view(env.job(job.id))["model_fallback"] is None
 
 
 class StopRun:
@@ -365,29 +461,33 @@ class StopRun:
 def test_memory_wait_is_cancellable(tmp_path: Path) -> None:
     env = local_env(tmp_path)
     steps: Steps = env.service._steps  # pyright: ignore[reportPrivateUsage]
+    local = env.fakes.ports.local
+    assert local is not None
+    env.fakes.free = [1 * G]
     run = StopRun()
     with pytest.raises(StepInterrupted):
-        steps._wait_memory(lambda: 1 * G, 6 * G, run)  # pyright: ignore[reportPrivateUsage, reportArgumentType]
+        steps._wait_memory(local, "parakeet", run)  # pyright: ignore[reportPrivateUsage, reportArgumentType]
     assert run.labels and "Жду свободной памяти" in str(run.labels[0])
-    steps._wait_memory(lambda: None, 6 * G, run)  # pyright: ignore[reportPrivateUsage, reportArgumentType] — неизвестно: не держит
+    env.fakes.available = None
+    steps._wait_memory(local, "parakeet", run)  # pyright: ignore[reportPrivateUsage, reportArgumentType] — неизвестно: не держит
 
 
 def test_settings_roundtrip_and_views(tmp_path: Path) -> None:
     env = local_env(tmp_path)
     got = env.service.settings_get()
     assert (got["engine"], got["krisp_failure"], got["local_model"], got["local_hint"]) == (
-        "auto", "local", "parakeet", "")  # fmt: skip
+        "auto", "local", "auto", "")  # fmt: skip
     setting(env, "engine", "krisp")
     setting(env, "krisp_failure", "pause")
     assert env.service.queue_view()["engine"] == {
-        "mode": "krisp", "krisp_failure": "pause", "model": "parakeet", "krisp_down_until": None}  # fmt: skip
+        "mode": "krisp", "krisp_failure": "pause", "model": "auto", "krisp_down_until": None}  # fmt: skip
     setting(env, "engine", None)
     assert env.service.settings_get()["engine"] == "auto"
     with pytest.raises(MTError) as err:
         setting(env, "local_model", "whisper")
     assert err.value.code == E.BAD_REQUEST
     assert Env(tmp_path / "bare").service.settings_get()["local_hint"] == "в этой службе нет расшифровки на Mac"
-    assert env.service.status()["contract"] == "1.1"
+    assert env.service.status()["contract"] == "1.2"
 
 
 def test_engine_survives_service_restart(tmp_path: Path) -> None:

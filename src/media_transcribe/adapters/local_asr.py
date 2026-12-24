@@ -1,28 +1,39 @@
 """Порт `LocalAsr`: расшифровка на Mac отдельным процессом (ADR 0009, docs/architecture.md, «Движок расшифровки»).
 
-Где что лежит — корень `MT_ASR` (по умолчанию `~/.local/share/media-transcribe`, `asr_root`):
-- `asr-venv/` — окружение Python 3.12 с моделями (`parakeet-mlx`, `onnx-asr`, `onnxruntime`), ставит `setup`
-  (`adapters/asr_setup.py`); у программы своих тяжёлых зависимостей нет;
-- `models/` — веса моделей (`HF_HOME` процесса); в работе сеть не нужна (`HF_HUB_OFFLINE=1`);
-- `ready-<модель>.json` — отметка `setup`: веса скачаны и модель грузится.
+Где что лежит:
+- корень `MT_ASR` (по умолчанию `~/.local/share/media-transcribe`, `asr_root`): `asr-venv/` — окружение Python 3.12
+  с моделями (`parakeet-mlx`, `onnx-asr`, `onnxruntime`), ставит `setup` (`adapters/asr_setup.py`); у программы
+  своих тяжёлых зависимостей нет; `ready-<модель>.json` — отметка `setup`: какой кэш, ревизия и файлы сверены;
+- веса — в общем кэше Hugging Face (`hub_cache`: `HF_HUB_CACHE`, `HF_HOME/hub`, иначе `~/.cache/huggingface/hub`),
+  ревизия закреплена (`core/local_asr.MODEL_REPOS`, `MODEL_FILES`): та же модель другой программы второй раз не
+  качается. У службы под launchd переменных оболочки нет, поэтому кэш берётся из отметки `setup`. Процессу
+  задаётся только `HF_HUB_CACHE` (не `HF_HOME`: там токен) и `HF_HUB_OFFLINE=1` — в работе сеть не нужна.
+
+Готовность (`ready`) — дёшево, без чтения весов: отметка той же ревизии и файлы снимка на месте с размером из
+закрепления. Полная сверка sha256 (`verify`) — в `setup` и `doctor`; повторно файл читается, только если его размер
+или время изменения разошлись с отметкой.
 
 Процесс (`adapters/asr_worker.py`) идёт через `proc.run` — своя группа процессов, отмена и пауза его гасят — с
 `nice -n 19`: расшифровка не мешает остальной работе Mac. Ход процесс пишет строками JSON в файл, шаг читает новые
-строки на каждом опросе. Детектор речи Silero VAD v6.3 лежит в пакете (`assets/silero-vad`, лицензия MIT) и
-сверяется по sha256 перед загрузкой.
+строки на каждом опросе. Упал от нехватки памяти (`engine.out_of_memory`) — `OutOfMemory`: шаг решит, повторить ли
+на GigaAM. Детектор речи Silero VAD v6.3 лежит в пакете (`assets/silero-vad`, лицензия MIT) и сверяется по sha256
+перед загрузкой. Память (`memory`) — `vm_stat` (свободные, неактивные, спекулятивные страницы) и `sysctl`
+(`hw.memsize`, `kern.memorystatus_vm_pressure_level`).
 """
 
+import hashlib
 import json
 import os
 import subprocess
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Final
+from typing import Final, cast
 
 from ..app.ports import JSON, StepContext
 from ..core import engine
 from ..core import errors as E
-from ..core.errors import MTError
+from ..core import local_asr as rules
+from ..core.errors import MTError, OutOfMemory
 from . import proc
 
 WORKER: Final = Path(__file__).with_name("asr_worker.py")
@@ -33,6 +44,7 @@ VAD_SHA256: Final = "f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e
 # медленный Mac. Предел — от сбоя, который повис бы навсегда, а не от длинной записи.
 TIMEOUT: Final = 12 * 3600.0
 MEMORY_TIMEOUT: Final = 10.0
+NOT_READY: Final = "модель {model} не готова, запустите media-transcribe setup"
 
 
 def asr_root(env: Mapping[str, str] | None = None) -> Path:
@@ -40,11 +52,38 @@ def asr_root(env: Mapping[str, str] | None = None) -> Path:
     return Path(e["MT_ASR"]) if e.get("MT_ASR") else Path.home() / ".local" / "share" / "media-transcribe"
 
 
-class MacAsr:
-    """Расшифровка на этом Mac. `root` — корень `MT_ASR`."""
+def hub_cache(env: Mapping[str, str] | None = None) -> Path:
+    """Общий кэш Hugging Face — в том же порядке, что у `huggingface_hub` (`constants.py`): `HF_HUB_CACHE`,
+    `HUGGINGFACE_HUB_CACHE`, `HF_HOME/hub`, `XDG_CACHE_HOME/huggingface/hub`, `~/.cache/huggingface/hub`."""
+    e = os.environ if env is None else env
 
-    def __init__(self, root: Path) -> None:
+    def path(v: str) -> Path:
+        return Path(os.path.expandvars(v)).expanduser()
+
+    for key in ("HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE"):
+        if e.get(key):
+            return path(e[key])
+    if e.get("HF_HOME"):
+        return path(e["HF_HOME"]) / "hub"
+    base = path(e["XDG_CACHE_HOME"]) if e.get("XDG_CACHE_HOME") else Path.home() / ".cache"
+    return base / "huggingface" / "hub"
+
+
+def sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        while chunk := f.read(8 << 20):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+class MacAsr:
+    """Расшифровка на этом Mac. `root` — корень `MT_ASR`; `cache` — общий кэш Hugging Face для `setup` (служба
+    берёт кэш из отметки модели)."""
+
+    def __init__(self, root: Path, cache: Path | None = None) -> None:
         self.root = root
+        self.cache = cache if cache is not None else hub_cache()
 
     @property
     def venv(self) -> Path:
@@ -55,44 +94,106 @@ class MacAsr:
         return self.venv / "bin" / "python"
 
     @property
-    def models(self) -> Path:
+    def old_models(self) -> Path:
+        """Свои веса до 25.12.2026 (`HF_HOME` процесса); `setup` переносит их в общий кэш и удаляет."""
         return self.root / "models"
 
     def marker(self, model: str) -> Path:
         return self.root / f"ready-{model}.json"
 
-    def ready(self, model: str) -> str | None:
+    def mark(self, model: str) -> JSON:
+        """Отметка `setup` модели; нет или не читается — пусто."""
+        try:
+            data = json.loads(self.marker(model).read_text(encoding="utf-8"))
+        except OSError, ValueError:
+            return {}
+        return cast(JSON, data) if isinstance(data, dict) else {}
+
+    def known(self, model: str) -> Mapping[str, object] | None:
+        """Файлы из отметки `setup` (`{имя: [размер, время]}`) для `verify`; нет — None."""
+        files = self.mark(model).get("files")
+        return cast(Mapping[str, object], files) if isinstance(files, dict) else None
+
+    def model_cache(self, model: str) -> Path:
+        """Кэш модели: из отметки `setup`, а без неё — `self.cache`."""
+        got = self.mark(model).get("cache")
+        return Path(got) if isinstance(got, str) and got else self.cache
+
+    def snapshot(self, model: str, cache: Path | None = None) -> Path:
+        """Папка снимка закреплённой ревизии в кэше."""
+        return (cache or self.model_cache(model)).joinpath(*rules.snapshot_parts(model))
+
+    def ready(self, model: str) -> str | None:  # noqa: PLR0911 — причина неготовности на каждую проверку
         if model not in engine.MODELS:
             return f"неизвестная модель {model}: одна из {', '.join(engine.MODELS)}"
         if not self.python.is_file():
             return f"расшифровка на Mac не поставлена ({self.venv}): выполните media-transcribe setup"
-        if not self.marker(model).is_file():
-            return f"модель {model} не скачана: выполните media-transcribe setup --model {model}"
         if not VAD.is_file():
             return f"нет детектора речи {VAD}: переустановите media-transcribe"
+        mark = self.mark(model)
+        if mark.get("revision") != rules.MODEL_REPOS[model][1]:
+            return NOT_READY.format(model=model)
+        snap = self.snapshot(model)
+        for name, (size, _sha) in rules.MODEL_FILES[model].items():
+            try:
+                if (snap / name).stat().st_size != size:
+                    return NOT_READY.format(model=model)
+            except OSError:
+                return NOT_READY.format(model=model)
         return None
 
-    def free_memory(self) -> int | None:
-        try:
-            r = proc.call(["/usr/sbin/sysctl", "-n", "kern.memorystatus_level", "hw.memsize"], timeout=MEMORY_TIMEOUT)
-        except OSError, subprocess.TimeoutExpired:
-            return None
-        return engine.memory_available(r.stdout or "") if r.returncode == 0 else None
+    def verify(self, model: str, cache: Path | None = None, known: Mapping[str, object] | None = None) -> str | None:
+        """Снимок закреплённой ревизии в кэше целый: размеры и sha256 весов совпали. None — да, иначе какой файл не
+        тот. `known` — файлы из отметки (`{имя: [размер, время]}`): совпал размер и время — sha256 не считается."""
+        snap = self.snapshot(model, cache)
+        for name, (size, want) in rules.MODEL_FILES[model].items():
+            f = snap / name
+            try:
+                st = f.stat()
+            except OSError:
+                return f"нет файла {name}"
+            if st.st_size != size:
+                return f"{name}: {st.st_size} байт вместо {size}"
+            seen = (known or {}).get(name)
+            if want is not None and seen != [st.st_size, st.st_mtime_ns] and sha256(f) != want:
+                return f"{name}: sha256 не совпал с закреплённым"
+        return None
 
-    def command(self, *args: str) -> list[str]:
-        """Запуск процесса расшифровки: низкий приоритет, свои веса, без сети."""
-        return [
-            "/usr/bin/nice", "-n", "19", "/usr/bin/env", f"HF_HOME={self.models}", "HF_HUB_OFFLINE=1",
-            str(self.python), "-I", str(WORKER), *args,
-        ]  # fmt: skip
+    def stamp(self, model: str, cache: Path) -> dict[str, list[int]]:
+        """Размер и время изменения файлов снимка — для отметки: по ним `verify` не читает веса заново."""
+        snap = self.snapshot(model, cache)
+        out: dict[str, list[int]] = {}
+        for name in rules.MODEL_FILES[model]:
+            st = (snap / name).stat()
+            out[name] = [st.st_size, st.st_mtime_ns]
+        return out
+
+    def memory(self) -> engine.Memory:
+        def call(cmd: list[str]) -> str:
+            try:
+                r = proc.call(cmd, timeout=MEMORY_TIMEOUT)
+            except OSError, subprocess.TimeoutExpired:
+                return ""
+            return (r.stdout or "") if r.returncode == 0 else ""
+
+        total, pressure = engine.parse_sysctl(
+            call(["/usr/sbin/sysctl", "-n", "hw.memsize", "kern.memorystatus_vm_pressure_level"])
+        )
+        return engine.Memory(engine.parse_vm_stat(call(["/usr/bin/vm_stat"])), total, pressure)
+
+    def command(self, *args: str, cache: Path | None = None, offline: bool = True) -> list[str]:
+        """Запуск процесса расшифровки: низкий приоритет, общий кэш весов (`HF_HUB_CACHE`), в работе — без сети."""
+        env = [f"HF_HUB_CACHE={cache or self.cache}", *(["HF_HUB_OFFLINE=1"] if offline else [])]
+        return ["/usr/bin/nice", "-n", "19", "/usr/bin/env", *env, str(self.python), "-I", str(WORKER), *args]
 
     def transcribe(self, audio: Path, work: Path, model: str, ctx: StepContext) -> JSON:
         out, progress = work / "words.json", work / "progress.jsonl"
         progress.touch()
         reader = _Progress(progress, ctx)
         cmd = self.command(
-            "transcribe", "--model", model, "--audio", str(audio), "--out", str(out), "--progress", str(progress),
-            "--vad", str(VAD), "--vad-sha", VAD_SHA256,
+            "transcribe", "--model", model, "--model-dir", str(self.snapshot(model)), "--audio", str(audio),
+            "--out", str(out), "--progress", str(progress), "--vad", str(VAD), "--vad-sha", VAD_SHA256,
+            cache=self.model_cache(model),
         )  # fmt: skip
         try:
             done = proc.run(cmd, ctx, timeout=TIMEOUT, tick=reader.read)
@@ -100,9 +201,14 @@ class MacAsr:
             raise MTError(E.INTERNAL, f"расшифровка на Mac не кончилась за {TIMEOUT / 3600:.0f} ч") from None
         reader.read()
         if done.returncode != 0 or not out.is_file():
-            tail = (done.stderr or "").strip().splitlines()
+            err = (done.stderr or "").strip()
+            tail = err.splitlines()
             why = tail[-1][:300] if tail else f"код {done.returncode}"
-            raise MTError(E.INTERNAL, f"расшифровка на Mac ({model}) не удалась: {why}")
+            message = f"расшифровка на Mac ({model}) не удалась: {why}"
+            oom = engine.out_of_memory(done.returncode, "\n".join(tail[-20:]))
+            if oom:
+                raise OutOfMemory(message, oom)
+            raise MTError(E.INTERNAL, message)
         try:
             data = json.loads(out.read_text(encoding="utf-8"))
         except ValueError as exc:

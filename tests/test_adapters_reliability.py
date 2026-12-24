@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from media_transcribe.adapters import common, fetchers, ffmpeg, krisp_api, store, subtitles, ytdlp
+from media_transcribe.adapters import common, fetchers, ffmpeg, krisp_api, store, subtitles
 from media_transcribe.adapters.errors import to_mt
 from media_transcribe.core import errors as E
 from media_transcribe.core.errors import MediaError
@@ -93,7 +93,7 @@ def test_other_ytdlp_failure_is_not_disk_full() -> None:
 # --- yt-dlp из окружения службы ---
 
 
-def test_ytdlp_runs_as_module_of_service_python(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_ytdlp_runs_as_module_of_service_python(tmp_path: Path) -> None:
     """Все запуски yt-dlp — `<python службы> -m yt_dlp`, а не первый `yt-dlp` из PATH (под launchd он другой)."""
     prefix = [sys.executable, "-m", "yt_dlp"]
     assert list(common.YTDLP) == prefix
@@ -104,20 +104,10 @@ def test_ytdlp_runs_as_module_of_service_python(tmp_path: Path, monkeypatch: pyt
         fetchers.fetch_command(url, tmp_path, cookies),
         subtitles.command(url, tmp_path, False, cookies),
     ]
-    calls: list[list[str]] = []
-
-    def run(cmd: list[str], **_kw: object) -> subprocess.CompletedProcess[str]:
-        calls.append(cmd)
-        return subprocess.CompletedProcess(cmd, 1, "", "")
-
-    monkeypatch.setattr(ytdlp.proc, "call", run)
-    ytdlp.youtube_meta(url)
-    with pytest.raises(MediaError):
-        ytdlp.download_video(url, tmp_path / "dl", cookies)
-    for cmd in [*built, *calls]:
+    for cmd in built:
         assert cmd[:3] == prefix, cmd
         assert "yt-dlp" not in cmd
-    assert calls[1][3:5] == ["--cookies", str(cookies)]  # cookies — после запуска модуля, а не внутри него
+    assert "--cookies" in built[1][3:]  # cookies — после запуска модуля, а не внутри него
 
 
 # --- транзакция SQLite ---
@@ -155,20 +145,3 @@ def test_tx_error_inside_keeps_original_exception(deferred_fk_db: sqlite3.Connec
         raise KeyError("исходная")
     assert not db.in_transaction
     assert db.execute("SELECT count(*) FROM parent").fetchone()[0] == 0
-
-
-# --- скачивание вне шага: предел времени и понятная ошибка ---
-
-
-def test_downloads_have_limit_and_report_timeout(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """yt-dlp вне шага (`corpus add`) шли без предела; теперь — 4 ч и `MediaError`, а не вечный процесс."""
-    seen: list[object] = []
-
-    def run(cmd: list[str], **kw: object) -> subprocess.CompletedProcess[str]:
-        seen.append(kw.get("timeout"))
-        return _hang(cmd, **kw)
-
-    monkeypatch.setattr(ytdlp.proc, "call", run)
-    with pytest.raises(MediaError, match="yt-dlp: не закончил за 4 ч"):
-        ytdlp.download_video("https://www.youtube.com/watch?v=abcdefghijk", tmp_path / "dl")
-    assert seen == [4 * 3600.0]

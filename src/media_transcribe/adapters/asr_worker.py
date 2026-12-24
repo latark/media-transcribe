@@ -5,8 +5,12 @@ onnx-asr не входят в зависимости программы. Пак�
 (`core/local_asr.py`) грузятся по пути файла.
 
 Команды:
-- `prepare --model M` — скачать веса модели (ход — в stderr) и проверить, что она грузится; для `setup`.
-- `transcribe --model M --audio A --out O --progress P --vad V --vad-sha H` — звук задания → слова в `O` (JSON).
+- `fetch --model M [--force]` — веса закреплённой ревизии (`core/local_asr.MODEL_REPOS`, `MODEL_FILES`) в общий кэш
+  Hugging Face (`HF_HUB_CACHE`): сначала `snapshot_download(local_files_only=True)` — есть, ничего не качает; нет —
+  скачивает (ход — в stderr). `--force` — скачать заново (sha256 файла в кэше не совпал); для `setup`.
+- `prepare --model M --model-dir D` — проверить, что модель из папки снимка `D` грузится и проходит кусок тишины.
+- `transcribe --model M --model-dir D --audio A --out O --progress P --vad V --vad-sha H` — звук задания → слова в
+  `O` (JSON). Модель грузится из папки снимка `D`, без обращения к Hugging Face.
 
 `transcribe`:
 1. Звук декодируется один раз: ffmpeg → 16 кГц моно float32 (видео сюда не попадает: шаг звука уже взял только
@@ -18,7 +22,8 @@ onnx-asr не входят в зависимости программы. Пак�
 4. Итог — `{"model", "words", "pieces", "speech_seconds", "duration", "load_seconds", "wall_seconds",
    "peak_bytes"}` в `O` атомарно (через `O.part`).
 
-Ошибка — текст последней строкой stderr и код 1. ffmpeg идёт внутри группы процессов вызова (`proc.run`): отмена
+Ошибка — текст последней строкой stderr и код 1; `MemoryError` — код 3 (служба повторит на GigaAM,
+`engine.OOM_EXIT`). ffmpeg идёт внутри группы процессов вызова (`proc.run`): отмена
 задания гасит его вместе с этим процессом.
 """
 
@@ -39,8 +44,9 @@ from typing import Any
 np: Any = importlib.import_module("numpy")
 
 RULES = Path(__file__).resolve().parent.parent / "core" / "local_asr.py"
-# Какие веса берёт модель: одно место для `prepare` и `transcribe`.
-MODEL_IDS: dict[str, str] = {"parakeet": "mlx-community/parakeet-tdt-0.6b-v3", "gigaam": "gigaam-v3-e2e-rnnt"}
+MODELS = ("gigaam", "parakeet")
+GIGAAM_NAME = "gigaam-v3-e2e-rnnt"  # имя модели в onnx-asr: по нему он знает, какие файлы папки брать
+MLX_CACHE_LIMIT = 256 << 20  # кэш буферов MLX: без предела он держит гигабайты между кусками (замер finances)
 DECODE_TIMEOUT = 3 * 3600.0
 
 
@@ -104,12 +110,13 @@ def vad_probs(samples: Any, model: Path, sha: str, r: ModuleType) -> list[float]
 class Parakeet:
     """Parakeet TDT v3 на MLX: время каждого токена (начало и конец)."""
 
-    def __init__(self) -> None:
+    def __init__(self, folder: Path) -> None:
         self.mx = importlib.import_module("mlx.core")
-        self.mx.set_cache_limit(256 << 20)  # кэш MLX не копится между кусками
+        self.mx.set_cache_limit(MLX_CACHE_LIMIT)  # кэш MLX не копится между кусками
         parakeet = importlib.import_module("parakeet_mlx")
         self.audio = importlib.import_module("parakeet_mlx.audio")
-        self.model = parakeet.from_pretrained(MODEL_IDS["parakeet"])
+        # папка снимка: config.json и model.safetensors; веса from_pretrained сам приводит к bf16
+        self.model = parakeet.from_pretrained(str(folder))
 
     def tokens(self, samples: Any, rate: int) -> list[tuple[str, float, float]]:
         mel = self.audio.get_logmel(self.mx.array(samples), self.model.preprocessor_config)
@@ -126,9 +133,11 @@ class GigaAM:
     """GigaAM v3 (end-to-end RNN-T, с пунктуацией) через onnx-asr: только начало токена, конец — начало
     следующего."""
 
-    def __init__(self) -> None:
+    def __init__(self, folder: Path) -> None:
         onnx_asr = importlib.import_module("onnx_asr")
-        self.model = onnx_asr.load_model(MODEL_IDS["gigaam"], providers=["CPUExecutionProvider"]).with_timestamps()
+        # папка есть — onnx-asr работает без сети и берёт из неё файлы fp32 (без int8-копий)
+        model = onnx_asr.load_model(GIGAAM_NAME, str(folder), providers=["CPUExecutionProvider"])
+        self.model = model.with_timestamps()
         self.r = rules()
 
     def tokens(self, samples: Any, rate: int) -> list[tuple[str, float, float]]:
@@ -144,11 +153,13 @@ class GigaAM:
         return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss  # байт на macOS
 
 
-def load(model: str) -> Parakeet | GigaAM:
+def load(model: str, folder: Path) -> Parakeet | GigaAM:
+    if not folder.is_dir():
+        raise RuntimeError(f"нет папки модели {folder}: запустите media-transcribe setup")
     if model == "parakeet":
-        return Parakeet()
+        return Parakeet(folder)
     if model == "gigaam":
-        return GigaAM()
+        return GigaAM(folder)
     raise RuntimeError(f"неизвестная модель {model}")
 
 
@@ -165,7 +176,7 @@ def transcribe(args: argparse.Namespace) -> None:
     speech = sum(e - s for s, e in plan) or 1.0
     say.say(0.0, "Загружаю модель")
     t1 = time.monotonic()
-    engine = load(args.model)
+    engine = load(args.model, Path(args.model_dir))
     loaded = time.monotonic() - t1
     words: list[dict[str, Any]] = []
     done = 0.0
@@ -198,19 +209,43 @@ def transcribe(args: argparse.Namespace) -> None:
 
 
 def prepare(args: argparse.Namespace) -> None:
-    """Скачать веса и проверить: короткий кусок тишины проходит через модель."""
-    engine = load(args.model)
+    """Проверить модель: короткий кусок тишины проходит через неё."""
+    engine = load(args.model, Path(args.model_dir))
     engine.tokens(np.zeros(16000, dtype=np.float32), 16000)
-    print(json.dumps({"model": args.model, "id": MODEL_IDS[args.model], "ok": True}))
+    print(json.dumps({"model": args.model, "dir": args.model_dir, "ok": True}))
+
+
+def fetch(args: argparse.Namespace) -> None:
+    """Веса закреплённой ревизии в общий кэш (`HF_HUB_CACHE`): есть целиком — ничего не качает."""
+    hub = importlib.import_module("huggingface_hub")
+    errors = importlib.import_module("huggingface_hub.errors")
+    r = rules()
+    repo, revision = r.MODEL_REPOS[args.model]
+    files = sorted(r.MODEL_FILES[args.model])
+    if not args.force:
+        try:
+            path = hub.snapshot_download(repo, revision=revision, allow_patterns=files, local_files_only=True)
+            if all((Path(path) / f).is_file() for f in files):
+                print(json.dumps({"model": args.model, "dir": str(path), "downloaded": False}))
+                return
+        except errors.LocalEntryNotFoundError:
+            pass
+    path = hub.snapshot_download(repo, revision=revision, allow_patterns=files, force_download=args.force)
+    print(json.dumps({"model": args.model, "dir": str(path), "downloaded": True}))
 
 
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="asr_worker")
     sub = p.add_subparsers(dest="cmd", required=True)
+    get = sub.add_parser("fetch")
+    get.add_argument("--model", choices=MODELS, required=True)
+    get.add_argument("--force", action="store_true")
     prep = sub.add_parser("prepare")
-    prep.add_argument("--model", choices=sorted(MODEL_IDS), required=True)
+    prep.add_argument("--model", choices=MODELS, required=True)
+    prep.add_argument("--model-dir", required=True)
     tr = sub.add_parser("transcribe")
-    tr.add_argument("--model", choices=sorted(MODEL_IDS), required=True)
+    tr.add_argument("--model", choices=MODELS, required=True)
+    tr.add_argument("--model-dir", required=True)
     tr.add_argument("--audio", required=True)
     tr.add_argument("--out", required=True)
     tr.add_argument("--progress")
@@ -218,7 +253,7 @@ def main(argv: list[str] | None = None) -> int:
     tr.add_argument("--vad-sha", required=True)
     args = p.parse_args(argv)
     try:
-        (prepare if args.cmd == "prepare" else transcribe)(args)
+        {"fetch": fetch, "prepare": prepare, "transcribe": transcribe}[args.cmd](args)
     except MemoryError:
         print("расшифровка на Mac: не хватило памяти", file=sys.stderr)
         return 3
