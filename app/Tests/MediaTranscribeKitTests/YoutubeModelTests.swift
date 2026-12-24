@@ -82,7 +82,8 @@ struct YouTubeLoginModelTests {
     let model = AppModel(client: makeClient(server))
     model.start()
     defer { model.stop() }
-    #expect(await waitUntil { model.connection == .connected })
+    // Без снимка очереди из bootstrap итог проверки некуда записать: ждём и его.
+    #expect(await waitUntil { model.connection == .connected && model.queue != nil })
     await model.checkYouTubeLogin()
     let status = model.queue?.youtube
     #expect(status?.reason == youtubeNoAnswerReason)

@@ -9,8 +9,9 @@
   `MIN_SPEECH` — не речь. Параметры — как у голосового ввода finances (`scripts/voice.py`), запас по краям `PAD`
   шире: слово на краю участка не теряется.
 - Куски — участки речи подряд, пока кусок не длиннее `CHUNK_SECONDS` модели; рез — в паузе между участками
-  (как WhisperX). Участок длиннее предела режется ровно по пределу. Тишину модель не получает: на тишине модели
-  выдумывают текст.
+  (как WhisperX). Участок длиннее предела режется на равные части не длиннее его; модель с перекрытием
+  (`OVERLAP_SECONDS`, Parakeet) получает его целиком и проходит окнами `windows` — резать речь без паузы встык
+  нельзя. Тишину модель не получает: на тишине модели выдумывают текст.
 - Слова — из токенов модели (текст, начало, конец): новое слово начинается с пробела (`▁` у SentencePiece);
   `<unk>` выбрасывается. Время — секунды от начала записи (сдвиг куска прибавлен).
 """
@@ -26,9 +27,12 @@ NEG_GAP: Final = 0.15
 MIN_SILENCE: Final = 0.1  # с
 MIN_SPEECH: Final = 0.25  # с
 PAD: Final = 0.2  # с запаса с каждой стороны участка речи
-# Предел куска, с, на модель — одно место (замер 25.12.2026): Parakeet на куске 120 с — пик памяти 5,4 ГБ и та же
-# точность, что на всей записи; GigaAM обучен на коротких фразах — куски до 20 с, как VAD onnx-asr в замере.
-CHUNK_SECONDS: Final[dict[str, float]] = {"parakeet": 120.0, "gigaam": 20.0}
+# Предел куска, с, на модель — одно место (замер 25.12.2026 на 10-минутной лекции, кэш MLX выключен): Parakeet на
+# куске 60 с — пик памяти ~2,8 ГБ и та же точность, что на 120 с (5,4 ГБ с кэшем), 30 с уже режет фразы; GigaAM
+# обучен на коротких фразах — куски до 20 с, как VAD onnx-asr в замере.
+CHUNK_SECONDS: Final[dict[str, float]] = {"parakeet": 60.0, "gigaam": 20.0}
+# Перекрытие окон, с, внутри участка речи длиннее предела; 0 — такой участок режется встык (`pieces`).
+OVERLAP_SECONDS: Final[dict[str, float]] = {"parakeet": 15.0, "gigaam": 0.0}
 UNKNOWN: Final = "<unk>"
 
 # Веса моделей — в общем кэше Hugging Face (`~/.cache/huggingface/hub`, как у других программ на Mac), ревизия
@@ -103,17 +107,29 @@ def speech_spans(probs: Sequence[float], samples: int) -> list[Span]:
     return spans
 
 
-def pieces(spans: Iterable[Span], chunk: float) -> list[Span]:
+def pieces(spans: Iterable[Span], chunk: float, *, split: bool = True) -> list[Span]:
     """Участки речи → куски для модели не длиннее `chunk` с: подряд идущие участки — в один кусок, пока он
-    помещается; рез — в паузе между участками; участок длиннее предела — ровными частями не длиннее его."""
+    помещается; рез — в паузе между участками; участок длиннее предела — ровными частями не длиннее его, а при
+    `split=False` — одним куском: его проходят окнами с перекрытием (`windows`)."""
     out: list[Span] = []
     for s, e in spans:
         if out and e - out[-1][0] <= chunk:
             out[-1] = (out[-1][0], e)
             continue
-        n = max(1, -int(-(e - s) // chunk))  # сколько частей не длиннее предела
+        n = max(1, -int(-(e - s) // chunk)) if split else 1  # сколько частей не длиннее предела
         step = (e - s) / n
         out.extend((round(s + k * step, 3), round(s + (k + 1) * step if k < n - 1 else e, 3)) for k in range(n))
+    return out
+
+
+def windows(length: int, size: int, overlap: int) -> list[tuple[int, int]]:
+    """Кусок в `length` отсчётов → окна не длиннее `size`, соседние перекрываются на `overlap`; последнее кончается
+    концом куска и длиннее перекрытия. Кусок не длиннее `size` — одно окно."""
+    out: list[tuple[int, int]] = []
+    for start in range(0, length, size - overlap):
+        out.append((start, min(start + size, length)))
+        if start + size >= length:
+            break
     return out
 
 

@@ -362,11 +362,11 @@ def test_manual_parakeet_waits_for_its_memory(tmp_path: Path) -> None:
     env = local_env(tmp_path, krisp=False)
     env.service._steps.memory_poll = 0.001  # pyright: ignore[reportPrivateUsage]
     setting(env, "local_model", "parakeet")
-    env.fakes.free = [1 * G, 4 * G, 10 * G]
+    env.fakes.free = [1 * G, 3 * G, 10 * G]
     job = env.add()
     env.drain()
     assert_local(env, job.id, "parakeet")
-    assert any(label.startswith("Жду свободной памяти: нужно 6 ГБ, свободно 4.0 ГБ") for label in labels(env))
+    assert any(label.startswith("Жду свободной памяти: нужно 4 ГБ, свободно 3.0 ГБ") for label in labels(env))
     assert env.fakes.free == []
 
 
@@ -374,12 +374,12 @@ def test_manual_parakeet_waits_for_its_memory(tmp_path: Path) -> None:
     ("available", "total", "pressure", "want"),
     [
         (12 * G, 16 * G, 1, "parakeet"),
-        (4 * G, 16 * G, 1, "gigaam"),  # Parakeet не помещается — сразу GigaAM, без ожидания
+        (3 * G, 16 * G, 1, "gigaam"),  # Parakeet не помещается — сразу GigaAM, без ожидания
         (12 * G, 8 * G, 1, "gigaam"),  # Mac на 8 ГБ — всегда GigaAM
         (12 * G, 16 * G, 4, "gigaam"),  # давление критично
         (12 * G, 16 * G, None, "gigaam"),  # давление не прочиталось
-        (int(6.5 * G), 16 * G, 2, "gigaam"),  # предупреждение: нужен запас 1 ГБ
-        (int(7.5 * G), 16 * G, 2, "parakeet"),
+        (int(4.5 * G), 16 * G, 2, "gigaam"),  # предупреждение: нужен запас 1 ГБ
+        (int(5.5 * G), 16 * G, 2, "parakeet"),
     ],
 )
 def test_auto_picks_model_by_memory(

@@ -12,8 +12,8 @@
   выбранный явно Krisp не подменяется молча.
 - Настройка `local_model`: `auto` (по умолчанию) — модель по свободной памяти в момент старта шага расшифровки
   (`pick_model`), `parakeet` (Parakeet TDT v3 на MLX) или `gigaam` (GigaAM v3, ONNX) — всегда эта. Замер 25.12.2026
-  на записях владельца: точность одна (WER 2,1–2,4 %); Parakeet ~6 мин на час звука и до 5,4 ГБ памяти, GigaAM
-  ~18 мин и 1,1–1,3 ГБ.
+  на записях владельца: точность одна (WER 2,1–2,4 %); Parakeet ~4–5 мин на час звука и до ~2,8 ГБ памяти
+  (куски 60 с, кэш MLX выключен), GigaAM ~18 мин и 1,1–1,3 ГБ.
 - Правило `auto` (решение владельца 25.12.2026): Mac с памятью не больше `SMALL_MAC` — всегда GigaAM; Parakeet —
   если доступно не меньше `MEMORY_NEED[parakeet]` при давлении памяти macOS «норма», не меньше порога плюс
   `PRESSURE_WARN_MARGIN` при «предупреждении» (на Mac владельца уровень скачет между 1 и 2 и в обычной работе); при
@@ -49,11 +49,11 @@ CHOICES: Final[dict[str, tuple[str, ...]]] = {
     MODEL_SETTING: MODEL_CHOICES,
 }
 
-# Сколько свободной памяти нужно до загрузки модели, байт: пик замера 25.12.2026 (Parakeet 5,4 ГБ на куске 120 с,
-# GigaAM 1,3 ГБ) с запасом. Меньше — задание ждёт, а не роняет Mac (M3 с 16 ГБ в замере память исчерпал).
-# Пороги выбора `auto` — здесь же, одно место (предварительные: замер Parakeet на меньших кусках и в bf16 ещё идёт).
+# Сколько свободной памяти нужно до загрузки модели, байт: пик замера 25.12.2026 (Parakeet ~2,8 ГБ на куске 60 с с
+# выключенным кэшем MLX, GigaAM 1,3 ГБ) с запасом. Меньше — задание ждёт, а не роняет Mac (M3 с 16 ГБ в замере
+# память исчерпал). Пороги выбора `auto` — здесь же, одно место.
 GB: Final = 1 << 30
-MEMORY_NEED: Final[dict[str, int]] = {PARAKEET: 6 * GB, GIGAAM: 2 * GB}
+MEMORY_NEED: Final[dict[str, int]] = {PARAKEET: 4 * GB, GIGAAM: 2 * GB}
 SMALL_MAC: Final = 8 * GB  # памяти у Mac не больше — `auto` всегда берёт GigaAM: Parakeet загнал бы его в подкачку
 # Давление памяти macOS (`kern.memorystatus_vm_pressure_level`): 1 — норма, 2 — предупреждение, 4 — критично.
 PRESSURE_NORMAL, PRESSURE_WARN, PRESSURE_CRITICAL = 1, 2, 4
@@ -145,7 +145,7 @@ def local_words(words: Sequence[Mapping[str, Any]], model: str, lang: str, durat
 
 @dataclass(frozen=True, slots=True)
 class Memory:
-    """Память Mac на сейчас: `available` — свободная, неактивная и спекулятивная (`vm_stat`), байт; `total` — объём
+    """Память Mac на сейчас: `available` — доступная по `vm_stat` (`parse_vm_stat`), байт; `total` — объём
     (`hw.memsize`); `pressure` — уровень давления macOS (`PRESSURE_NORMAL` — норма). Не прочиталось — None."""
 
     available: int | None
@@ -203,15 +203,17 @@ def out_of_memory(returncode: int, stderr: str) -> str | None:
 
 
 def parse_vm_stat(text: str) -> int | None:
-    """Вывод `vm_stat` → доступная память, байт: свободные, неактивные и спекулятивные страницы. Не тот — None."""
+    """Вывод `vm_stat` → доступная память, байт. Не тот — None."""
     size = re.search(r"page size of (\d+) bytes", text)
     if size is None:
         return None
     pages: dict[str, int] = {}
-    for name, count in re.findall(r"^Pages (free|inactive|speculative):\s+(\d+)\.?$", text, re.MULTILINE):
+    for name, count in re.findall(r"^Pages (free|inactive|speculative|purgeable):\s+(\d+)\.?$", text, re.MULTILINE):
         pages[name] = int(count)
-    if len(pages) != 3:
+    if not {"free", "inactive", "speculative"} <= pages.keys():
         return None
+    # доступно = (free + inactive + speculative + purgeable) × размер страницы: всё это macOS отдаёт без подкачки
+    # (purgeable программы сами разрешили выбросить). `kern.memorystatus_level` даёт больше, но не описан — не берём.
     return sum(pages.values()) * int(size.group(1))
 
 

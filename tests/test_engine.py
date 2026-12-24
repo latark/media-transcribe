@@ -2,7 +2,10 @@
 
 import ast
 import itertools
+import runpy
+import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -65,9 +68,9 @@ def test_job_engine_and_memory_need() -> None:
     assert engine.job_engine({}) == "krisp"  # задания до ADR 0009
     assert engine.job_engine({"engine": "local"}) == "local"
     assert engine.job_engine({"engine": "krisp"}) == "krisp"
-    assert engine.memory_need("parakeet") == 6 * G
+    assert engine.memory_need("parakeet") == 4 * G
     assert engine.memory_need("gigaam") == 2 * G
-    assert engine.memory_need("other") == 6 * G
+    assert engine.memory_need("other") == 4 * G
 
 
 VM_STAT = """Mach Virtual Memory Statistics: (page size of 16384 bytes)
@@ -83,6 +86,7 @@ Pages wired down:                        100000.
     ("text", "want"),
     [
         (VM_STAT, 35000 * 16384),
+        (VM_STAT + "Pages purgeable:                           700.\n", 35700 * 16384),  # тоже доступны
         (VM_STAT.replace("Pages speculative:                         5000.\n", ""), None),  # не все строки
         (VM_STAT.replace("page size of 16384 bytes", "page size unknown"), None),
         ("", None),
@@ -117,13 +121,13 @@ BOTH = ("parakeet", "gigaam")
         ("auto", (), engine.Memory(20 * G, 32 * G, 1), None),
         ("auto", ("gigaam",), engine.Memory(20 * G, 32 * G, 1), "gigaam"),  # готова одна — она
         ("auto", ("parakeet",), engine.Memory(1 * G, 16 * G, 4), "parakeet"),
-        ("auto", BOTH, engine.Memory(6 * G, 16 * G, 1), "parakeet"),  # ровно порог
-        ("auto", BOTH, engine.Memory(6 * G - 1, 16 * G, 1), "gigaam"),
+        ("auto", BOTH, engine.Memory(4 * G, 16 * G, 1), "parakeet"),  # ровно порог
+        ("auto", BOTH, engine.Memory(4 * G - 1, 16 * G, 1), "gigaam"),
         ("auto", BOTH, engine.Memory(20 * G, 8 * G, 1), "gigaam"),  # Mac на 8 ГБ
         ("auto", BOTH, engine.Memory(20 * G, 8 * G + 1, 1), "parakeet"),
         ("auto", BOTH, engine.Memory(20 * G, None, 1), "parakeet"),  # объём не прочитан — по памяти
-        ("auto", BOTH, engine.Memory(7 * G, 16 * G, 2), "parakeet"),  # предупреждение: порог + 1 ГБ
-        ("auto", BOTH, engine.Memory(7 * G - 1, 16 * G, 2), "gigaam"),
+        ("auto", BOTH, engine.Memory(5 * G, 16 * G, 2), "parakeet"),  # предупреждение: порог + 1 ГБ
+        ("auto", BOTH, engine.Memory(5 * G - 1, 16 * G, 2), "gigaam"),
         ("auto", BOTH, engine.Memory(20 * G, 16 * G, 4), "gigaam"),  # критично
         ("auto", BOTH, engine.Memory(20 * G, 16 * G, None), "gigaam"),  # давление неизвестно
         ("auto", BOTH, engine.Memory(20 * G, 16 * G, 3), "gigaam"),  # незнакомое значение
@@ -274,3 +278,66 @@ def test_worker_parses_on_python_312() -> None:
     """Сам процесс модели тоже идёт на Python 3.12 (окружение `setup`)."""
     path = Path(engine.__file__).parent.parent / "adapters" / "asr_worker.py"
     ast.parse(path.read_text(encoding="utf-8"), feature_version=(3, 12))
+
+
+def test_long_span_whole_for_overlapping_model_and_windows() -> None:
+    assert L.CHUNK_SECONDS["parakeet"] == 60.0 and L.OVERLAP_SECONDS == {"parakeet": 15.0, "gigaam": 0.0}
+    assert L.pieces([(0.0, 10.0), (12.0, 140.0)], 60.0, split=False) == [(0.0, 10.0), (12.0, 140.0)]
+    assert L.windows(60, 60, 15) == [(0, 60)]
+    assert L.windows(61, 60, 15) == [(0, 60), (45, 61)]
+    assert L.windows(150, 60, 15) == [(0, 60), (45, 105), (90, 150)]
+    assert L.windows(0, 60, 15) == []
+
+
+def test_worker_parakeet_long_piece_goes_by_windows(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Кусок длиннее предела — окна по 60 с с перекрытием 15 с, времена со сдвигом окна, склейка библиотеки (при
+    RuntimeError — запасная); кэш MLX выключен. Модель и MLX — подделки."""
+    limits: list[int] = []
+    merged: list[str] = []
+    sizes: list[int] = []
+
+    def token(n: int) -> SimpleNamespace:
+        return SimpleNamespace(text=f" w{n}", start=1.0, duration=0.5, end=1.5)
+
+    def generate(mel: list[int]) -> list[SimpleNamespace]:
+        sizes.append(len(mel))
+        return [SimpleNamespace(tokens=[token(len(sizes))])]
+
+    def contiguous(a: list[object], b: list[object], *, overlap_duration: float) -> list[object]:
+        assert overlap_duration == 15.0
+        if not merged:
+            merged.append("contiguous")
+            return a + b
+        raise RuntimeError("нет общего отрезка")
+
+    def subsequence(a: list[object], b: list[object], *, overlap_duration: float) -> list[object]:
+        merged.append("subsequence")
+        return a + b
+
+    def same(x: object, *_: object) -> object:
+        return x
+
+    def done() -> None:
+        pass
+
+    model = SimpleNamespace(generate=generate, preprocessor_config=None)
+
+    def from_pretrained(_folder: str) -> SimpleNamespace:
+        return model
+
+    fakes: dict[str, object] = {
+        "numpy": SimpleNamespace(),
+        "mlx.core": SimpleNamespace(set_cache_limit=limits.append, clear_cache=done, array=same),
+        "parakeet_mlx": SimpleNamespace(from_pretrained=from_pretrained),
+        "parakeet_mlx.audio": SimpleNamespace(get_logmel=same),
+        "parakeet_mlx.alignment": SimpleNamespace(
+            merge_longest_contiguous=contiguous, merge_longest_common_subsequence=subsequence
+        ),
+    }
+    for name, fake in fakes.items():
+        monkeypatch.setitem(sys.modules, name, fake)
+    path = Path(engine.__file__).parent.parent / "adapters" / "asr_worker.py"
+    worker = runpy.run_path(str(path))
+    got = worker["Parakeet"](Path("x")).tokens(range(150), 1)  # 150 отсчётов при 1 Гц = 150 с
+    assert limits == [0] and sizes == [60, 60, 60] and merged == ["contiguous", "subsequence"]
+    assert got == [(" w1", 1.0, 1.5), (" w2", 46.0, 46.5), (" w3", 91.0, 91.5)]
