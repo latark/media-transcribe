@@ -8,6 +8,7 @@
 import asyncio
 from typing import Protocol
 
+from ..core.errors import MTError
 from ..core.jobs import JSON, Job
 from .paths import Paths
 from .ports import Ports, Store
@@ -40,6 +41,14 @@ class Host(Protocol):
 
     def event_loop(self) -> asyncio.AbstractEventLoop | None:
         """Цикл службы, когда он уже известен (из потоков шагов пишем через него)."""
+        ...
+
+    def krisp_failed(self, err: MTError) -> bool:
+        """Отказ Krisp системной ошибкой: True — режим `auto` расшифровывает на Mac, пауза очереди не нужна."""
+        ...
+
+    def krisp_ok(self) -> None:
+        """Krisp снова отвечает (проба прошла)."""
         ...
 
     def duration(self, job: Job) -> float | None:

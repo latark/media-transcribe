@@ -45,6 +45,7 @@ from ..app.ports import JSON, StepContext
 from ..core import chunks, krisp_space, krisp_tree, retry
 from ..core import errors as E
 from ..core.errors import MTError, StepInterrupted
+from . import bridge as bridge_mod
 from . import krisp_api
 from .bridge import Bridge
 from .common import net_reason
@@ -238,6 +239,10 @@ class _Waiter:
 # --- Transcriber ---
 
 
+def _configured() -> bool:
+    return bridge_mod.installed(bridge_mod.socket_dir()) and krisp_api.configured()
+
+
 class KrispTranscriber:
     """Порт `Transcriber`: загрузка (официальный API), ожидание текста, слова (мост)."""
 
@@ -250,10 +255,12 @@ class KrispTranscriber:
         put: Put = put_file,
         sleep: Sleep = time.sleep,
         clock: Clock = time.time,
+        ready: Callable[[], bool] | None = None,
     ) -> None:
         self.journal = journal
         self.bridge = bridge
         self.api = api
+        self._ready = ready or _configured
         self.put = put
         self.wait_ = _Waiter(sleep, clock)
         self.clock = clock
@@ -277,6 +284,10 @@ class KrispTranscriber:
         if not isinstance(res, dict):  # pyright: ignore[reportUnnecessaryIsInstance] — ответ сети, а не тип
             raise _shape(f"{method} {path.split('?', maxsplit=1)[0]}: ответ — не объект")
         return res
+
+    def configured(self) -> bool:
+        """Krisp подключён: ключ в Связке есть и мост на этой машине ставили (без него нет слов и уборки)."""
+        return self._ready()
 
     # загрузка
 

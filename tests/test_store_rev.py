@@ -40,14 +40,14 @@ def test_migration_6_adds_rev_to_v5_base(tmp_path: Path) -> None:
     assert db.execute("PRAGMA user_version").fetchone()[0] == 5
     db.close()
     store = SQLiteStore(path)
-    assert store.schema_version() == SCHEMA_VERSION == 6
+    assert store.schema_version() == SCHEMA_VERSION == 7
     [old] = store.active()
     assert (old.title, old.state, old.rev) == ("старое", S.PROBING, 0)  # данные на месте, версия с нуля
     moved = store.update(old.id, S.PROBING, NOW, rev=0, state=S.SUBTITLES, step=S.SUBTITLES)
     assert moved is not None and moved.rev == 1
     store.close()
     again = SQLiteStore(path)  # повторное открытие миграцию не повторяет
-    assert again.schema_version() == 6
+    assert again.schema_version() == SCHEMA_VERSION
     job = again.get(old.id)
     assert job is not None and job.rev == 1
 

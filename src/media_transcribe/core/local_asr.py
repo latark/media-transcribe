@@ -1,0 +1,112 @@
+"""Расшифровка на Mac: где речь и как её резать, слова из токенов (docs/architecture.md, «Движок расшифровки»).
+
+Чистые функции без ввода-вывода. Их зовёт процесс расшифровки (`adapters/asr_worker.py`): он идёт в своём
+окружении (Python 3.12, `media-transcribe setup`) и грузит этот файл по пути, без пакета. Поэтому здесь только
+стандартная библиотека и синтаксис Python 3.12 — это проверяет `tests/test_engine.py`.
+
+- Детектор речи — Silero VAD (окно `FRAME` отсчётов при 16 кГц): вероятность речи на каждое окно. Речь начинается
+  с `THRESHOLD`, кончается, когда вероятность ниже `THRESHOLD − NEG_GAP` дольше `MIN_SILENCE`; участок короче
+  `MIN_SPEECH` — не речь. Параметры — как у голосового ввода finances (`scripts/voice.py`), запас по краям `PAD`
+  шире: слово на краю участка не теряется.
+- Куски — участки речи подряд, пока кусок не длиннее `CHUNK_SECONDS` модели; рез — в паузе между участками
+  (как WhisperX). Участок длиннее предела режется ровно по пределу. Тишину модель не получает: на тишине модели
+  выдумывают текст.
+- Слова — из токенов модели (текст, начало, конец): новое слово начинается с пробела (`▁` у SentencePiece);
+  `<unk>` выбрасывается. Время — секунды от начала записи (сдвиг куска прибавлен).
+"""
+
+from collections.abc import Iterable, Sequence
+from typing import Any, Final
+
+RATE: Final = 16000  # Гц: модели и детектор речи ждут 16 кГц моно
+FRAME: Final = 512  # отсчётов на окно детектора (32 мс)
+CONTEXT: Final = 64  # отсчётов прошлого окна, которые Silero v6 берёт вместе с новым
+THRESHOLD: Final = 0.4
+NEG_GAP: Final = 0.15
+MIN_SILENCE: Final = 0.1  # с
+MIN_SPEECH: Final = 0.25  # с
+PAD: Final = 0.2  # с запаса с каждой стороны участка речи
+# Предел куска, с, на модель — одно место (замер 25.12.2026): Parakeet на куске 120 с — пик памяти 5,4 ГБ и та же
+# точность, что на всей записи; GigaAM обучен на коротких фразах — куски до 20 с, как VAD onnx-asr в замере.
+CHUNK_SECONDS: Final[dict[str, float]] = {"parakeet": 120.0, "gigaam": 20.0}
+UNKNOWN: Final = "<unk>"
+
+type Span = tuple[float, float]
+
+
+def speech_spans(probs: Sequence[float], samples: int) -> list[Span]:
+    """Вероятности речи по окнам `FRAME` → участки речи `(начало, конец)` в секундах, с запасом `PAD`, без
+    наложений. `samples` — длина звука в отсчётах (конец последнего участка не дальше конца звука)."""
+    raw: list[tuple[int, int]] = []
+    start: int | None = None
+    quiet: int | None = None
+    for i, p in enumerate(probs):
+        at = i * FRAME
+        if p >= THRESHOLD:
+            if start is None:
+                start = at
+            quiet = None
+        elif start is not None and p < THRESHOLD - NEG_GAP:
+            if quiet is None:
+                quiet = at
+            if at + FRAME - quiet >= MIN_SILENCE * RATE:
+                raw.append((start, quiet))
+                start = quiet = None
+    if start is not None:
+        raw.append((start, quiet if quiet is not None else samples))
+    total = samples / RATE
+    spans: list[Span] = []
+    for a, b in raw:
+        if b - a < MIN_SPEECH * RATE:
+            continue
+        s, e = max(0.0, a / RATE - PAD), min(total, min(b, samples) / RATE + PAD)
+        if spans and s <= spans[-1][1]:
+            spans[-1] = (spans[-1][0], max(spans[-1][1], e))
+        else:
+            spans.append((s, e))
+    return spans
+
+
+def pieces(spans: Iterable[Span], chunk: float) -> list[Span]:
+    """Участки речи → куски для модели не длиннее `chunk` с: подряд идущие участки — в один кусок, пока он
+    помещается; рез — в паузе между участками; участок длиннее предела — ровными частями не длиннее его."""
+    out: list[Span] = []
+    for s, e in spans:
+        if out and e - out[-1][0] <= chunk:
+            out[-1] = (out[-1][0], e)
+            continue
+        n = max(1, -int(-(e - s) // chunk))  # сколько частей не длиннее предела
+        step = (e - s) / n
+        out.extend((round(s + k * step, 3), round(s + (k + 1) * step if k < n - 1 else e, 3)) for k in range(n))
+    return out
+
+
+def words(tokens: Iterable[tuple[str, float, float]], offset: float = 0.0) -> list[dict[str, Any]]:
+    """Токены `(текст, начало, конец)` куска → слова `{"w", "s", "e"}` со сдвигом `offset` с. Слово начинается с
+    токена, у которого в начале пробел или `▁`; `<unk>` и пустые токены пропускаются."""
+    out: list[dict[str, Any]] = []
+    joined = False  # следующий токен продолжает последнее слово
+    for raw, s, e in tokens:
+        text = raw.replace("▁", " ").replace(UNKNOWN, "")
+        body = text.strip()
+        if not body:
+            joined = False
+            continue
+        if out and joined and not text.startswith(" "):
+            out[-1]["w"] += body
+            out[-1]["e"] = round(e + offset, 3)
+        else:
+            out.append({"w": body, "s": round(s + offset, 3), "e": round(e + offset, 3)})
+        joined = not text.endswith(" ")
+    return [w for w in out if w["e"] >= w["s"]]
+
+
+def ends_from_starts(starts: Sequence[float], length: float) -> list[float]:
+    """Конец каждого токена, когда модель даёт только начала (GigaAM): начало следующего, у последнего — конец
+    куска `length`."""
+    return [*starts[1:], max(length, starts[-1])] if starts else []
+
+
+def ordered(items: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Слова всех кусков по порядку начала (проверка качества ждёт слова по порядку)."""
+    return sorted(items, key=lambda w: (float(w["s"]), float(w["e"])))

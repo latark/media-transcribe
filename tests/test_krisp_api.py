@@ -46,7 +46,9 @@ def test_key_falls_back_to_old_name(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_key_absent_is_not_configured(monkeypatch: pytest.MonkeyPatch) -> None:
     _keychain(monkeypatch, {})
-    with pytest.raises(krisp.NotConfigured, match=r"Krisp не подключён.*media-transcribe-krisp.*локальной моделью"):
+    with pytest.raises(
+        krisp.NotConfigured, match=r"Krisp не подключён.*media-transcribe-krisp.*расшифровываются на Mac"
+    ):
         krisp._key()  # pyright: ignore[reportPrivateUsage]
 
 

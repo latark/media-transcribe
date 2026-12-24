@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from media_transcribe.adapters import chrome_profile
+from media_transcribe.adapters import chrome_profile, krisp_api
 from media_transcribe.adapters.store import SQLiteStore
 
 
@@ -39,6 +39,29 @@ def no_real_open(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
 
     monkeypatch.setattr(chrome_profile, "_run", forbidden)
     monkeypatch.setenv("BRIDGE_CONFIG", str(tmp_path / "no-bridge-config.json"))
+
+
+@pytest.fixture(autouse=True)
+def bridge_and_krisp_present(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Мост «поставлен» (папка сокетов есть) и ключ Krisp «есть»: тесты не смотрят в Связку ключей и папки этого Mac,
+    а движок `auto` выбирает Krisp, как до ADR 0009. Тесты без моста и Krisp задают своё."""
+    bridge = tmp_path / "bridge-sockets"
+    bridge.mkdir(exist_ok=True)
+    monkeypatch.setenv("BRIDGE_DIR", str(bridge))
+    monkeypatch.setattr(krisp_api, "configured", lambda: True)
+
+
+@pytest.fixture(autouse=True)
+def asr_ready(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    """Расшифровка на Mac «поставлена» в пустой папке теста (MT_ASR): окружение и обе модели отмечены готовыми.
+    Настоящее окружение `~/.local/share/media-transcribe` тесты не видят; тесты без него задают своё."""
+    root = tmp_path / "asr-ready"
+    (root / "asr-venv" / "bin").mkdir(parents=True, exist_ok=True)
+    (root / "asr-venv" / "bin" / "python").write_text("", encoding="utf-8")
+    for model in ("parakeet", "gigaam"):
+        (root / f"ready-{model}.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setenv("MT_ASR", str(root))
+    return root
 
 
 @pytest.fixture(autouse=True)

@@ -499,7 +499,7 @@ def test_clean_refuses_without_passed_quality(tmp_path: Path) -> None:
     """Страж уборки: quality.json не `ok: true` — встречу не трогаем (QUALITY), даже если шаг дошёл до уборки."""
     env = Env(tmp_path)
     job = env.add()
-    env.drain(max_steps=len(STEPS) - 1)  # всё до уборки
+    env.drain(max_steps=len(STEPS) - 2)  # всё до уборки: шаг transcribing_local у Krisp не идёт
     assert env.job(job.id).state is S.CLEANING
     d = env.paths.job_dir(job.id)
     (d / "quality.json").write_text(json.dumps({"ok": False}), encoding="utf-8")

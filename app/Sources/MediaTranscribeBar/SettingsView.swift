@@ -15,6 +15,7 @@ struct SettingsView: View {
   @State private var hostsError: String?
   @State private var limitError: String?
   @State private var saved: String?
+  @State private var engineError: String?
 
   private var loginItem: LoginItemPresentation { loginItemPresentation(status: loginStatus) }
 
@@ -79,6 +80,7 @@ struct SettingsView: View {
           .help(loginError)
       }
       serviceSection
+      engineSection
     }
     .task(id: model.connection) {
       await model.loadServiceSettings()
@@ -140,6 +142,52 @@ struct SettingsView: View {
       if let saved {
         Text(saved).font(.caption).foregroundStyle(.secondary)
       }
+    }
+  }
+
+  /// Чем расшифровывать (ADR 0009): Krisp — разгрузка Mac, по умолчанию расшифровка на Mac. У старой службы
+  /// настроек движка нет — раздела нет.
+  @ViewBuilder
+  private var engineSection: some View {
+    if let s = model.serviceSettings, s.hasEngine {
+      Section("Расшифровка") {
+        enginePicker(
+          "Чем расшифровывать", key: "engine", value: s.engine, choices: EngineMode.choices)
+        if s.engine == EngineMode.auto {
+          enginePicker(
+            "Если Krisp не ответил", key: "krisp_failure", value: s.krispFailure,
+            choices: KrispFailure.choices)
+        }
+        if s.engine != EngineMode.krisp {
+          enginePicker(
+            "Модель на Mac", key: "local_model", value: s.localModel, choices: LocalModel.choices)
+        }
+        if let hint = localHintText(s) {
+          Text(hint).font(.caption).foregroundStyle(.secondary).fixedSize(
+            horizontal: false, vertical: true)
+        }
+        if let engineError {
+          Text(engineError).font(.caption).foregroundStyle(.red).fixedSize(
+            horizontal: false, vertical: true)
+        }
+      }
+      .disabled(!connected)
+    }
+  }
+
+  private func enginePicker(
+    _ title: String, key: String, value: String, choices: [(value: String, title: String)]
+  ) -> some View {
+    Picker(
+      title,
+      selection: Binding(
+        get: { value },
+        set: { newValue in
+          guard newValue != value else { return }
+          Task { engineError = await model.saveEngineSetting(key, newValue) }
+        })
+    ) {
+      ForEach(choices, id: \.value) { choice in Text(choice.title).tag(choice.value) }
     }
   }
 

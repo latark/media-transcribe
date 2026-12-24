@@ -23,7 +23,7 @@
 | 0006 | Cookies YouTube — через мост (`youtube.cookies`) во временный `cookies.txt`; чтение папки Chrome отклонено (macOS блокирует службу). |
 | 0007 | Репозиторий публичный на время разработки; в нём только синтетика. Пересмотр — при первой рабочей версии. |
 | 0008 | Реестр «уже расшифровывали» — отдельная таблица `registry`; повтор по ключу — сразу, похожее по названию и длительности — пауза до решения; только с `add.check` (приложение, CLI), expert-corpus не задет. Отпечаток звука — нет: нужна закачка. |
-| 0009 | План: по умолчанию расшифровка на Mac локальной моделью, Krisp — необязательная разгрузка; движок (`auto`/`local`/`krisp`) и реакция на сбой Krisp — настройки. Локального движка в коде ещё нет. |
+| 0009 | По умолчанию расшифровка на Mac локальной моделью (Parakeet v3 или GigaAM v3), Krisp — необязательная разгрузка; движок (`auto`/`local`/`krisp`), реакция на сбой Krisp и модель — настройки. Раздел «Движок расшифровки». |
 
 ## Слои
 
@@ -90,6 +90,8 @@ Instagram — сразу `UNAVAILABLE` без повторов (частые з�
 ```
 queued → probing → subtitles → fetching → audio → uploading → transcribing → words → verifying → cleaning → done
                                                   └──── кадры рядом (фоновая часть) ────┘    ↑ ждёт кадров
+движок local:  audio → transcribing_local → verifying (кадры рядом так же)
+отказ Krisp в auto: uploading | transcribing | words → transcribing_local (engine_fallback в meta.json)
 субтитры нашлись: fetching → frames → verifying (кадры — обычным шагом, Krisp не нужен)
 любое рабочее → paused | failed(attempt) → (повтор того же шага) | dead
 любое, кроме done → cancelled
@@ -189,10 +191,49 @@ done → cancelled (переделка: add --again, add с check)
 
 ## Формат результата
 
-`words.json` — `{"engine": "krisp|subtitles", "language": "ru", "duration": сек, "speakers": {"1": "Имя"},
+`words.json` — `{"engine": "krisp|subtitles|parakeet|gigaam", "language": "ru", "duration": сек, "speakers": {"1": "Имя"},
 "words": [{"w": "слово", "s": начало_сек, "e": конец_сек, "sp": "1"}]}`. Ключ спикера — раздел «Спикеры».
 `transcript.md` — абзацы по спикеру, метка `**Имя | ЧЧ:ММ:СС**` в начале каждого абзаца и не реже раза в 60 с.
 Формат `transcript.md` читают клиенты (expert-corpus): он не меняется без причины.
+
+## Движок расшифровки
+
+ADR [0009](adr/0009-local-engine-default.md). Выбор — `core/engine.py` (чистые правила), шаг звука
+(`app/steps.py`, `choose_engine`) пишет итог в `meta.json` задания один раз: `engine` (`krisp` или `local`),
+`engine_mode`, `model`. Повтор шага и снятие паузы выбор не меняют. Настройки движка шаги читают из снимка в памяти
+службы (`Service.engine_conf`): `_pick` читает базу до запуска шага, смена настройки заменяет снимок целиком одним
+присваиванием; снимка нет — `INTERNAL` с повтором, а не умолчание `auto`.
+
+- `auto` (по умолчанию): Krisp, если ключ в Связке есть и Krisp не отказывал последний час
+  (`engine.KRISP_DOWN_HOLD`); иначе Mac. Без ключа Krisp — всегда Mac. Krisp недоступен, а модель не готова —
+  всё равно Krisp: нечем заменить.
+- `local` — только Mac; `krisp` — только Krisp, как до ADR 0009.
+- Отказ Krisp в `auto` (`krisp_failure: local`): системный код или `KRISP_NOT_CONFIGURED` на шагах Krisp
+  (`engine.FALLBACK_CODES`) — задание идёт в `transcribing_local`, в `meta.json` — `engine_fallback {from, reason,
+  message, step, at, meetings_left?}`, уведомление `warning`; очередь не встаёт. Модель на Mac не готова — пауза,
+  как прежде. `krisp_failure: pause` и явный `krisp` — тоже пауза.
+- Встречи кусков, уже загруженных до отказа, остаются в `krisp.json` и уходят в корзину на уборке после проверки
+  качества расшифровки на Mac. Корзина и тут не ответила (тот же класс отказа) — задание всё равно `done`, встречи
+  ждут самоуборки: у `done` с `engine_fallback` она идёт сразу, без 7 суток. До того `forget` отказывает
+  («сначала уборка»), `cancel` и самоуборка видят их как обычно.
+- Удачная проба Krisp снимает «недоступен» раньше часа.
+
+Расшифровка на Mac — шаг `transcribing_local` на своём ресурсе `asr` (одна за раз):
+
+1. Ждёт свободной памяти (`kern.memorystatus_level` × `hw.memsize`): Parakeet — 6 ГБ, GigaAM — 2 ГБ
+   (`engine.MEMORY_NEED`). Подпись шага — «Жду свободной памяти: нужно 6 ГБ, свободно 1.0 ГБ», отмена и пауза
+   работают. На M3 с 16 ГБ замер без этого кончился нехваткой памяти.
+2. Запускает `adapters/asr_worker.py` в окружении `<MT_ASR>/asr-venv` (Python 3.12, ставит `media-transcribe
+   setup`) через `proc.run` с `nice -n 19` и пределом 12 ч. Процесс один раз декодирует звук в 16 кГц моно (видео
+   для расшифровки не декодируется), находит речь Silero VAD v6 (`assets/silero-vad`, sha256 проверяется),
+   режет по паузам на куски до 120 с (Parakeet) или 20 с (GigaAM) и отдаёт модели только речь: на тишине модели
+   выдумывают текст. Правила VAD и кусков — `core/local_asr.py`, общие для службы и процесса.
+3. Ход — строки JSON в файл (`{"progress", "label"}`), итог — `{"words", "duration", "pieces"}`. Служба пишет
+   `words.json` той же схемы, что у Krisp: `engine` — имя модели, один спикер «Спикер 1» (спикеров модель не
+   различает, [improvements.md](improvements.md), п. 20). Проверка качества та же.
+
+Сеть нужна только `setup`; в работе — `HF_HUB_OFFLINE=1`. Модель не готова — `LOCAL_NOT_READY` (задание `dead` с
+подсказкой `setup`). `doctor` проверяет окружение и модель; Krisp без ключа — «не подключено».
 
 ## Krisp
 
@@ -469,7 +510,8 @@ Krisp не берёт длинные записи: 4 ч 06 мин отклоне
 LaunchAgent `com.latark.media-transcribe`: `ProcessType=Standard`, `LowPriorityIO`, `Nice=10`,
 `KeepAlive={Crashed:true, SuccessfulExit:false}`. Не `Background`: при нём macOS почти не даёт процессора и сети
 (06.12.2026: сведения yt-dlp не пришли за 5 мин дважды, вручную — 7 с; старт службы — ~2 мин). Одно тяжёлое действие за раз на ресурс: сеть (сведения,
-субтитры, скачивание) — 1, ffmpeg (звук, кадры) — 1, Krisp (загрузка, ожидание, слова, корзина) — 1; проверка
+субтитры, скачивание) — 1, ffmpeg (звук, кадры) — 1, Krisp (загрузка, ожидание, слова, корзина) — 1, расшифровка на Mac — 1 (`nice -n 19`,
+раздел «Движок расшифровки»); проверка
 качества — отдельно. Задание с `--now` идёт первым в очереди.
 ffmpeg — в своей группе процессов; отмена: `q` → ждать 5 с → `SIGTERM` группе → `SIGKILL`.
 

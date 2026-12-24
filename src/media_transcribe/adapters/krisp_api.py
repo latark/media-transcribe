@@ -73,7 +73,7 @@ def _key() -> str:
     if r.returncode == ITEM_NOT_FOUND:
         raise NotConfigured(
             f"Krisp не подключён: в Связке ключей нет ключа (служба {KEYCHAIN_SERVICE}), см. docs/krisp-api.md. "
-            "Расшифровка на Mac локальной моделью появится позже"
+            "Без Krisp задания расшифровываются на Mac (настройка engine)"
         )
     key = r.stdout.strip()
     if r.returncode != 0 or not key:
@@ -81,6 +81,19 @@ def _key() -> str:
     if not key.startswith("krsp_"):  # частая ошибка: в буфере обмена при сохранении был не ключ
         raise KrispError("в Связке ключей лежит не ключ Krisp (ключ начинается на krsp_) — сохраните заново")
     return key
+
+
+def configured() -> bool:
+    """Ключ Krisp есть в Связке под одним из имён. Значение не читается (`security` без `-w`): окна доступа к
+    Связке нет, ключ не попадает в память службы. Для выбора движка (`core/engine.py`, режим `auto`)."""
+    for service in (KEYCHAIN_SERVICE, KEYCHAIN_SERVICE_OLD):
+        try:
+            r = proc.call(["security", "find-generic-password", "-s", service, "-a", "token"], timeout=KEY_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            return False
+        if r.returncode == 0:
+            return True
+    return False
 
 
 def call(method: str, path: str, body: dict[str, Any] | None = None) -> dict[str, Any]:

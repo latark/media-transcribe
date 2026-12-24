@@ -76,8 +76,10 @@ public nonisolated enum ServiceCap {
   public static let spaceCached = "space_cached"
   /// Операция `show`: сведения о задании или записи реестра (её читает CLI; приложение не использует).
   public static let show = "show"
+  /// Движок расшифровки (ADR 0009): настройки `engine`, `krisp_failure`, `local_model`, поля движка в задании.
+  public static let engine = "engine"
   /// Все возможности, которые приложение знает.
-  public static let all = [check, decide, again, keepMedia, lang, spaceCached, show]
+  public static let all = [check, decide, again, keepMedia, lang, spaceCached, show, engine]
 }
 
 /// Аргументы операции `add`: только то, что отличается от умолчаний службы, и `check` — сверка с реестром

@@ -52,7 +52,7 @@ struct ProtocolFixturesTests {
     // Приложение знает ровно те возможности, что называет служба: новая возможность — новая константа.
     let known: Set = [
       ServiceCap.check, ServiceCap.decide, ServiceCap.again, ServiceCap.keepMedia, ServiceCap.lang,
-      ServiceCap.spaceCached, ServiceCap.show,
+      ServiceCap.spaceCached, ServiceCap.show, ServiceCap.engine,
     ]
     #expect(Set(hello.caps) == known)
   }
@@ -96,6 +96,10 @@ struct ProtocolFixturesTests {
     #expect(settings.extraHosts == ["example.org"] && settings.krispLimitBytes == 10_000_000_000)
     #expect(
       settings.knownSites.first?.site == "youtube" && settings.knownSites.first?.title == "YouTube")
+    #expect(settings.hasEngine && settings.engine == EngineMode.auto)
+    #expect(
+      settings.krispFailure == KrispFailure.local && settings.localModel == LocalModel.parakeet)
+    #expect(settings.localHint.isEmpty)
     for name in [
       "pause", "resume", "cancel", "retry", "decide", "forget", "settings_set", "subscribe",
     ] {

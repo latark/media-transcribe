@@ -225,7 +225,9 @@ def test_killed_service_leaves_record_and_reap_kills_process(tmp_path: Path) -> 
 
 # запуск без `proc`: только скрипт кадров слайдов — он идёт внутри группы вызова `make_slides` (причина — в шапке файла
 # и в `pyproject.toml`), и предел времени у него есть
-DIRECT_ALLOWED = {"adapters/proc.py", "adapters/slide_frames.py"}
+# asr_worker.py — отдельная программа в своём окружении (asr-venv): пакета media_transcribe там нет, ffmpeg
+# она зовёт сама; её саму служба запускает через proc.run.
+DIRECT_ALLOWED = {"adapters/proc.py", "adapters/slide_frames.py", "adapters/asr_worker.py"}
 BANNED = {"run", "Popen", "call", "check_call", "check_output", "getoutput", "getstatusoutput"}
 
 

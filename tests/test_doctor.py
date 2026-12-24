@@ -17,6 +17,7 @@ import pytest
 
 from media_transcribe import __version__, cli
 from media_transcribe.adapters import doctor, launchagent
+from media_transcribe.adapters.local_asr import MacAsr
 from media_transcribe.adapters.socket_client import NotRunning
 from media_transcribe.app.paths import Paths
 from media_transcribe.core import errors as E
@@ -206,12 +207,12 @@ def _status_of(world: World) -> dict[str, str]:
 def test_healthy_install_all_ok(world: World, capsys: pytest.CaptureFixture[str]) -> None:
     statuses = _status_of(world)
     assert set(statuses.values()) == {doctor.OK}, statuses
-    assert len(statuses) == 17
+    assert len(statuses) == 18
     assert world.link.closed  # соединение со службой закрыто
     code = cli.run_doctor(cli.build_parser().parse_args(["doctor"]), world.env())
     assert code == 0
     out = capsys.readouterr().out
-    assert out.rstrip().endswith("итог: ok 17, warn 0, fail 0")
+    assert out.rstrip().endswith("итог: ok 18, warn 0, fail 0")
     assert "исправить:" not in out
 
 
@@ -223,7 +224,7 @@ def test_json_shape_and_exit_code_on_fail(world: World, capsys: pytest.CaptureFi
     assert data["ok"] is False
     assert data["error"]["code"] == "DOCTOR_FAIL"
     assert "socket" in data["error"]["message"]
-    assert data["summary"] == {"ok": 14, "warn": 0, "fail": 3, "off": 0}
+    assert data["summary"] == {"ok": 15, "warn": 0, "fail": 3, "off": 0}
     for check in data["checks"]:
         assert set(check) == {"name", "title", "status", "detail", "fix"}
         assert check["status"] in ("ok", "warn", "fail", "off")
@@ -237,7 +238,7 @@ def test_json_ok_and_warn_only_exit_zero(world: World, capsys: pytest.CaptureFix
     assert code == 0  # warn не меняет код выхода
     data = json.loads(capsys.readouterr().out)
     assert data["ok"] is True and "error" not in data
-    assert data["summary"] == {"ok": 16, "warn": 1, "fail": 0, "off": 0}
+    assert data["summary"] == {"ok": 17, "warn": 1, "fail": 0, "off": 0}
 
 
 def test_main_dispatches_doctor_without_service(
@@ -441,17 +442,17 @@ def test_without_krisp_and_bridge_doctor_is_ok(world: World, capsys: pytest.Capt
     assert data["ok"] is True and "error" not in data
     off = [c["name"] for c in data["checks"] if c["status"] == "off"]
     assert off == ["krisp_key", "bridge_krisp", "youtube", "krisp_probe"]
-    assert data["summary"] == {"ok": 13, "warn": 0, "fail": 0, "off": 4}
+    assert data["summary"] == {"ok": 14, "warn": 0, "fail": 0, "off": 4}
     text = doctor.format_checks(doctor.run_checks(world.env()))
     assert "off   ключ Krisp в Связке" in text and "подключить: security add-generic-password" in text
-    assert text.endswith("итог: ok 13, warn 0, fail 0, не подключено 4")
+    assert text.endswith("итог: ok 14, warn 0, fail 0, не подключено 4")
 
 
 def test_bridge_absent_with_krisp_key_is_off(world: World) -> None:
     (world.root / "bridge").rmdir()
     checks = world.checks()
     assert checks["bridge_krisp"].status == checks["youtube"].status == doctor.OFF
-    assert "очередь на паузу" in checks["bridge_krisp"].detail
+    assert "расшифровка идёт на Mac" in checks["bridge_krisp"].detail
     assert checks["krisp_key"].status == checks["krisp_probe"].status == doctor.OK
 
 
@@ -699,3 +700,31 @@ def test_command_only_in_project_venv_is_warn(world: World) -> None:
     c = world.checks()["command"]
     assert c.status == doctor.WARN
     assert "uv tool install -e" in str(c.fix)
+
+
+# --- расшифровка на Mac ---
+
+
+def test_engine_states(world: World, tmp_path: Path) -> None:
+    c = world.checks()["engine"]
+    assert (c.status, c.detail.split(":")[0]) == (doctor.OK, "engine auto, модель parakeet")
+    bare = MacAsr(tmp_path / "no-asr")
+
+    def with_asr(asr: MacAsr) -> doctor.Check:
+        env = world.env()
+        env.asr = asr
+        return {x.name: x for x in doctor.run_checks(env)}["engine"]
+
+    c = with_asr(bare)  # модели нет, Krisp есть — запасной путь пуст: warn
+    assert c.status == doctor.WARN and c.fix == "media-transcribe setup --model parakeet"
+    world.run.answers["security find-generic-password"] = (doctor.ITEM_NOT_FOUND, "")
+    c = with_asr(bare)  # ни Krisp, ни модели — расшифровывать нечем
+    assert c.status == doctor.FAIL and "расшифровывать нечем" in c.detail
+    queue = world.link.status["queue"]  # type: ignore[index]
+    queue["engine"] = {"mode": "krisp", "krisp_failure": "local", "model": "gigaam", "krisp_down_until": None}
+    assert with_asr(bare).status == doctor.OK  # только Krisp: модель не нужна
+    queue["engine"]["mode"] = "local"
+    c = with_asr(bare)
+    assert c.status == doctor.FAIL and c.fix == "media-transcribe setup --model gigaam"
+    world.connect_error = OSError("нет сокета")
+    assert with_asr(MacAsr(Path(str(bare.root)))).status == doctor.FAIL  # служба не запущена: умолчания, модели нет

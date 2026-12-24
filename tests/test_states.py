@@ -91,7 +91,8 @@ def test_next_state_walk_is_legal(subs_mode: str, subs_found: bool, frames_on: b
 
 def test_needed_steps_full_and_subs_only() -> None:
     full = needed_steps(subs_mode="manual", subs_found=False, frames_on=True)
-    assert full == tuple(s for s in STEPS if s is not S.FRAMES)  # кадры — фоновой частью (ALONGSIDE)
+    # кадры — фоновой частью (ALONGSIDE); расшифровки на Mac у задания с Krisp нет
+    assert full == tuple(s for s in STEPS if s not in (S.FRAMES, S.TRANSCRIBING_LOCAL))
     assert needed_steps(subs_mode="manual", subs_found=True, frames_on=True) == (
         S.PROBING, S.SUBTITLES, S.FETCHING, S.FRAMES, S.VERIFYING, S.CLEANING,
     )  # fmt: skip
@@ -104,6 +105,29 @@ def test_frames_alongside_krisp_and_join() -> None:
     кадров), идёт дальше в загрузку; ждёт кадров проверка качества — последний шаг из `ALONGSIDE`."""
     for step in (S.AUDIO, S.FRAMES):
         assert next_state(step, subs_mode="manual", subs_found=False, frames_on=True) is S.UPLOADING
-    assert frozenset({S.UPLOADING, S.TRANSCRIBING, S.WORDS, S.VERIFYING}) == ALONGSIDE
+    assert frozenset({S.UPLOADING, S.TRANSCRIBING, S.WORDS, S.TRANSCRIBING_LOCAL, S.VERIFYING}) == ALONGSIDE
     assert FRAMES_JOIN is S.VERIFYING and FRAMES_JOIN in ALONGSIDE
     assert S.CLEANING not in ALONGSIDE  # уборка удаляет запись: кадры к ней уже готовы
+
+
+@pytest.mark.parametrize("frames_on", [False, True])
+def test_local_engine_walk(frames_on: bool) -> None:
+    """Движок `local`: после звука — расшифровка на Mac, шагов Krisp нет; субтитры нашлись — её тоже нет."""
+    steps = needed_steps(subs_mode="manual", subs_found=False, frames_on=frames_on, engine="local")
+    assert steps == (S.PROBING, S.SUBTITLES, S.FETCHING, S.AUDIO, S.TRANSCRIBING_LOCAL, S.VERIFYING, S.CLEANING)
+    s = S.QUEUED
+    path: list[State] = []
+    while s is not S.DONE:
+        s = next_state(s, subs_mode="manual", subs_found=False, frames_on=frames_on, engine="local")
+        path.append(s)
+    assert path[:-1] == list(steps)
+    subs = needed_steps(subs_mode="manual", subs_found=True, frames_on=False, engine="local")
+    assert S.TRANSCRIBING_LOCAL not in subs
+
+
+def test_krisp_steps_can_hand_over_to_local() -> None:
+    """Отказ Krisp на любом его шаге уводит задание в расшифровку на Mac (служба, `_fall_back`)."""
+    for step in (S.UPLOADING, S.TRANSCRIBING, S.WORDS):
+        assert transition(step, S.TRANSCRIBING_LOCAL) is S.TRANSCRIBING_LOCAL
+    assert next_state(S.TRANSCRIBING_LOCAL, subs_mode="manual", subs_found=False, frames_on=True,
+                      engine="local") is S.VERIFYING  # fmt: skip

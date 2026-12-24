@@ -135,9 +135,12 @@ def call(
     return subprocess.CompletedProcess(cmd, p.returncode, so, se)
 
 
-def run(cmd: list[str], ctx: StepContext, *, timeout: float) -> subprocess.CompletedProcess[str]:
+def run(
+    cmd: list[str], ctx: StepContext, *, timeout: float, tick: Callable[[], None] | None = None
+) -> subprocess.CompletedProcess[str]:
     """Запуск до конца, отмены или предела. Отмена — `StepInterrupted` (служба не пишет попытку: задание уже
-    не в этом шаге); предел — `subprocess.TimeoutExpired`, как у `subprocess.run`."""
+    не в этом шаге); предел — `subprocess.TimeoutExpired`, как у `subprocess.run`. `tick` зовётся на каждом
+    опросе (раз в `POLL` с), пока программа идёт: так шаг читает ход из файла программы."""
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
         proc = spawn(cmd, stdin=subprocess.DEVNULL, stdout=out, stderr=err)
         try:
@@ -149,6 +152,8 @@ def run(cmd: list[str], ctx: StepContext, *, timeout: float) -> subprocess.Compl
                 if time.monotonic() > deadline:
                     stop(proc)
                     raise subprocess.TimeoutExpired(cmd, timeout)
+                if tick is not None:
+                    tick()
                 time.sleep(POLL)
         finally:
             release(proc)

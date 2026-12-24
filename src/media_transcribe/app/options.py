@@ -7,8 +7,8 @@ from dataclasses import replace
 from pathlib import Path
 from typing import cast
 
+from ..core import engine, language
 from ..core import errors as E
-from ..core import language
 from ..core.errors import MTError
 from ..core.jobs import Options
 
@@ -31,6 +31,8 @@ def check_options(o: Options) -> Options:
         raise MTError(E.BAD_REQUEST, "out — полный путь")
     if o.lang is not None:
         o = replace(o, lang=language.check(o.lang))
+    if o.engine is not None:
+        o = replace(o, engine=engine.check(engine.ENGINE_SETTING, o.engine))
     if o.frames == "interval" and o.every is None:
         return replace(o, every=DEFAULT_EVERY)
     return o

@@ -21,6 +21,7 @@ RESOURCE = {
     "wait": "krisp",
     "words": "krisp",
     "trash": "krisp",
+    "local": "asr",
 }
 
 
@@ -67,6 +68,8 @@ class Fakes:
         language: str | None = None,
         upload_date: str | None = None,
         channel: str | None = None,
+        local: bool = False,
+        krisp_configured: bool = True,
     ) -> None:
         self.subs = subs
         self.words = words  # ответ Transcriber.words; нет — synthetic_words()
@@ -80,6 +83,12 @@ class Fakes:
         self.channel = channel
         self.language = language  # язык записи по площадке — ответ Fetcher.probe
         self.title = title
+        self.local = local  # есть ли у службы расшифровка на Mac (порт `LocalAsr`)
+        self.krisp_configured = krisp_configured  # ответ Transcriber.configured
+        self.local_ready: str | None = None  # ответ LocalAsr.ready: None — модель готова
+        self.free: list[int | None] = []  # ответы LocalAsr.free_memory по очереди; кончились — None (неизвестно)
+        self.local_words: list[JSON] | None = None  # слова процесса модели; нет — три синтетических
+        self.local_models: list[str] = []
         self.sleep = sleep
         self.calls: Counter[str] = Counter()
         self.fail: defaultdict[str, list[BaseException | None]] = defaultdict(list)  # None — этот вызов без сбоя
@@ -119,6 +128,7 @@ class Fakes:
             transcriber=FakeTranscriber(self),
             cleaner=FakeCleaner(self),
             krisp=self.krisp,
+            local=FakeLocal(self) if self.local else None,
         )
 
 
@@ -182,6 +192,9 @@ class FakeTranscriber:
     def __init__(self, f: Fakes) -> None:
         self.f = f
 
+    def configured(self) -> bool:
+        return self.f.krisp_configured
+
     def upload(self, audio: Path, name: str, language: str, ctx: StepContext) -> str:
         assert audio.is_file()
         ctx.progress(1.0, "Загружаю в Krisp")
@@ -199,6 +212,34 @@ class FakeTranscriber:
         if self.f.words_for is not None:
             return self.f.words_for(meeting_id)
         return self.f.words if self.f.words is not None else synthetic_words()
+
+
+class FakeLocal:
+    """Расшифровка на Mac без модели: слова — синтетика, память — по списку `Fakes.free`."""
+
+    def __init__(self, f: Fakes) -> None:
+        self.f = f
+
+    def ready(self, model: str) -> str | None:
+        return self.f.local_ready
+
+    def free_memory(self) -> int | None:
+        return self.f.free.pop(0) if self.f.free else None
+
+    def transcribe(self, audio: Path, work: Path, model: str, ctx: StepContext) -> JSON:
+        assert audio.is_file()
+        assert work.is_dir()
+        ctx.progress(0.5, "Расшифровываю на Mac: кусок 1 из 1")
+        self.f.hit("local")
+        self.f.local_models.append(model)
+        words = self.f.local_words
+        if words is None:
+            words = [
+                {"w": "раз", "s": 0.1, "e": 0.4},
+                {"w": "два", "s": 1.1, "e": 1.4},
+                {"w": "три", "s": 2.1, "e": 2.4},
+            ]
+        return {"model": model, "words": words, "duration": self.f.audio_seconds, "pieces": 1}
 
 
 class FakeCleaner:

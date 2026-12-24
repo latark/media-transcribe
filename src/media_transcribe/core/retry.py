@@ -29,7 +29,16 @@ SYSTEM_CODES: frozenset[str] = frozenset(
     {e.SHAPE, e.NOT_LOGGED_IN, e.KRISP_NO_SPACE, e.DISK_FULL, e.NO_BRIDGE, *BRIDGE_PROFILE_CODES}
 )
 PERMANENT_CODES: frozenset[str] = frozenset(
-    {e.UNAVAILABLE, e.QUALITY, e.BAD_REQUEST, e.NOT_ALLOWED, e.NOT_FOUND, e.UNSUPPORTED, e.KRISP_NOT_CONFIGURED}
+    {
+        e.UNAVAILABLE,
+        e.QUALITY,
+        e.BAD_REQUEST,
+        e.NOT_ALLOWED,
+        e.NOT_FOUND,
+        e.UNSUPPORTED,
+        e.KRISP_NOT_CONFIGURED,
+        e.LOCAL_NOT_READY,
+    }
 )
 
 

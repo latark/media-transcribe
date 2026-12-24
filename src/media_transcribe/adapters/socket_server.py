@@ -295,6 +295,7 @@ async def _add(c: _Conn, a: JSON) -> JSON:
         keep_media=_opt_bool(a, "keep_media"),
         again=_opt_bool(a, "again"),
         check=_opt_bool(a, "check"),
+        engine=_opt_str(a, "engine"),
     )
     try:
         job, existing = await c.service.add(target, opts)

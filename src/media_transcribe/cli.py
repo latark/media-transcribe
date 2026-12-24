@@ -1,16 +1,18 @@
 """Команда `media-transcribe` (docs/architecture.md, «CLI»).
 
-Всё, кроме `serve`, `install`, `uninstall` (с `--dry-run`, `--purge` — adapters/purge.py) и `doctor`, идёт в
-службу через сокет (ADR 0004: пишет только служба).
+Всё, кроме `serve`, `install`, `uninstall` (с `--dry-run`, `--purge` — adapters/purge.py), `doctor` и `setup`
+(окружение и модель для расшифровки на Mac — adapters/asr_setup.py), идёт в службу через сокет (ADR 0004: пишет
+только служба).
 Коды выхода: 0 — готово, 1 — служба ответила ошибкой, 2 — неверные аргументы, 3 — служба не запущена,
 4 — `add`: запись уже расшифрована (реестр), задание не поставлено; заново — `add --again`,
 5 — `add --wait`: задание не дошло до готовности (failed, dead, cancelled или ждёт решения `decide`),
 6 — `add --wait --timeout`: срок ожидания вышел, задание продолжает идти,
 7 — `doctor`: хотя бы одна проверка установки с итогом `fail` (adapters/doctor.py; службы `doctor` не нужна).
 
-`--json` (у всех команд, что печатают): в stdout один JSON-объект с ключами `ok` и `schema` (1); сбой — `{"ok":
-false, "error": {"code", "message", "hint", "retryable"}, "schema": 1}` (`core/error_hints.py`), код выхода тот же,
-что без `--json`. Ход `add --wait` — в stderr и при `--json`.
+`--json` (у всех команд, что печатают): в stdout один JSON-объект с ключами `ok`, `schema` (1) и `contract` (версия
+контракта для программ, `core/protocol.py`); сбой — `{"ok": false, "error": {"code", "message", "hint",
+"retryable"}, "schema": 1, "contract": "1.1"}` (`core/error_hints.py`), код выхода тот же, что без `--json`. Ход
+`add --wait` — в stderr и при `--json`.
 """
 
 import argparse
@@ -26,11 +28,12 @@ from pathlib import Path
 from typing import Any, NoReturn, cast
 
 from . import __version__
-from .adapters import doctor, fetchers, krisp_probe, krisp_steps, launchagent, purge
+from .adapters import asr_setup, doctor, fetchers, krisp_probe, krisp_steps, launchagent, purge
 from .adapters.audio import FfmpegAudio
 from .adapters.bridge import Bridge
 from .adapters.chrome_profile import ChromeProfileLauncher
 from .adapters.frames import FfmpegFrames
+from .adapters.local_asr import MacAsr, asr_root
 from .adapters.socket_client import Client, NotRunning
 from .adapters.socket_server import AlreadyRunning, serve
 from .adapters.store import SQLiteStore
@@ -39,15 +42,17 @@ from .app.paths import Paths
 from .app.ports import JSON, Ports
 from .app.profile_wake import ProfileWake
 from .app.service import Service, ServiceBroken
+from .core import engine, jobkey, protocol
 from .core import error_hints as H
 from .core import errors as E
-from .core import jobkey
 from .core.errors import MTError
 
 EXIT_ERROR, EXIT_USAGE, EXIT_NOT_RUNNING, EXIT_ALREADY, EXIT_JOB_FAILED, EXIT_WAIT_TIMEOUT = 1, 2, 3, 4, 5, 6
 EXIT_DOCTOR_FAIL = 7  # `doctor`: есть проверка с итогом fail
 # Состояния, в которых `add --wait` перестаёт ждать с кодом 5 (`failed` — временная ошибка: служба повторит сама).
 _STOPPED = frozenset({"failed", "dead", "cancelled"})
+# Версии вида `--json` в каждом ответе: `schema` (прежнее поле) и `contract` (README, «Для программ»).
+VERSIONS: dict[str, object] = {"schema": H.SCHEMA, "contract": protocol.CONTRACT}
 PROGRESS_STEP = 0.1  # `add --wait` пишет ход шага в stderr, когда доля ушла вперёд хотя бы на столько
 
 TIMED_OUT = (
@@ -82,7 +87,7 @@ class _Parser(argparse.ArgumentParser):
     def error(self, message: str) -> NoReturn:
         if not self.as_json:
             super().error(message)
-        print(_dump({"ok": False, "error": H.error_object(H.USAGE, message), "schema": H.SCHEMA}))
+        print(_dump({"ok": False, "error": H.error_object(H.USAGE, message), **VERSIONS}))
         raise SystemExit(EXIT_USAGE)
 
 
@@ -136,6 +141,9 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 — по стр�
     add.add_argument("--lang", help="язык речи для Krisp: ru, en, de… или auto; без него — язык ролика по площадке, "
                      "у файла — ru")  # fmt: skip
     add.add_argument("--keep-media", action="store_true", help="оставить исходный файл записи в папке результата")
+    add.add_argument("--engine", choices=list(engine.ENGINES),
+                     help="чем расшифровать это задание: auto — Krisp, если подключён, иначе на Mac; local — на Mac; "
+                          "krisp — только Krisp; без флага — по настройке engine")  # fmt: skip
     add.add_argument("--again", action="store_true", help="готовое задание с той же ссылкой — сделать заново")
     add.add_argument("--wait", action="store_true",
                      help="ждать конца задания (события службы): ход — в stderr, в конце путь к папке результата "
@@ -209,9 +217,13 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 — по стр�
         "settings",
         help="настройки службы: без аргументов — показать; ключ значение — изменить",
         description="Ключи: extra_hosts (домены через запятую, например example.org,example.com; пусто — убрать), "
-        "krisp_limit_bytes (байт; 0 или пусто — вернуть умолчание).",
+        "krisp_limit_bytes (байт; 0 или пусто — вернуть умолчание), "
+        "engine (auto — Krisp, если подключён, иначе на Mac; local — всегда на Mac; krisp — только Krisp), "
+        "krisp_failure (что делать, когда Krisp отказал, при engine auto: local — расшифровать на Mac с пометкой; "
+        "pause — пауза очереди), local_model (parakeet — быстрее, до 6 ГБ памяти; gigaam — медленнее, до 2 ГБ). "
+        "Пусто — вернуть умолчание.",
     )
-    st_cmd.add_argument("key", nargs="?", help="extra_hosts | krisp_limit_bytes")
+    st_cmd.add_argument("key", nargs="?", help="extra_hosts | krisp_limit_bytes | engine | krisp_failure | local_model")
     st_cmd.add_argument("value", nargs="?", help="новое значение; пустая строка — вернуть умолчание")
     _json_flag(st_cmd)
 
@@ -223,6 +235,17 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 — по стр�
         "Ничего не меняет; ключ Krisp — только наличие записи в Связке.",
     )
     _json_flag(doc)
+
+    su = sub.add_parser(
+        "setup",
+        help="поставить расшифровку на Mac: окружение Python и модель (один раз, нужна сеть)",
+        description="Ставит окружение в ~/.local/share/media-transcribe (MT_ASR меняет папку) и скачивает модель; "
+        "проверяет место на диске. Повтор безопасен: готовое пропускается. Служба не нужна.",
+    )
+    su.add_argument("--model", choices=list(engine.MODELS), default=engine.PARAKEET,
+                    help="parakeet (по умолчанию, ~6 мин на час звука, до 6 ГБ памяти) "
+                         "или gigaam (~18 мин, до 2 ГБ)")  # fmt: skip
+    _json_flag(su)
 
     sub.add_parser("serve", help="служба (её запускает launchd)")
     sub.add_parser("install", help="поставить LaunchAgent")
@@ -260,6 +283,8 @@ def main(argv: list[str] | None = None) -> int:  # noqa: PLR0911 — по вых
         return _launch(cmd, paths)
     if cmd == "doctor":
         return run_doctor(args, doctor.Env(paths))
+    if cmd == "setup":
+        return run_setup(args)
     if cmd == "add" and args.timeout is not None and not args.wait:
         return _fail(args, H.USAGE, "--timeout нужен вместе с --wait", EXIT_USAGE)
     try:
@@ -283,11 +308,7 @@ def _fail(args: argparse.Namespace, code: str, message: str, exit_code: int, tex
     """Сбой команды: без `--json` — `text` (по умолчанию message) в stderr, с ним — JSON в stdout (`hint` и
     `retryable` — из `core/error_hints.py`; ссылка команды `args.target` уточняет подсказку)."""
     if getattr(args, "json", False):
-        print(
-            _dump(
-                {"ok": False, "error": H.error_object(code, message, getattr(args, "target", None)), "schema": H.SCHEMA}
-            )
-        )
+        print(_dump({"ok": False, "error": H.error_object(code, message, getattr(args, "target", None)), **VERSIONS}))
     else:
         print(text or message, file=sys.stderr)
     return exit_code
@@ -295,7 +316,7 @@ def _fail(args: argparse.Namespace, code: str, message: str, exit_code: int, tex
 
 def _emit(args: argparse.Namespace, data: JSON, text: str, *, ok: bool = True) -> None:
     """Результат команды: с `--json` — объект с `ok` и данными, иначе — `text`."""
-    print(_dump({"ok": ok, **data, "schema": H.SCHEMA}) if args.json else text)
+    print(_dump({"ok": ok, **data, **VERSIONS}) if args.json else text)
 
 
 def run_doctor(args: argparse.Namespace, env: doctor.Env) -> int:
@@ -307,6 +328,16 @@ def run_doctor(args: argparse.Namespace, env: doctor.Env) -> int:
         data["error"] = H.error_object(H.DOCTOR_FAIL, f"проверки с итогом fail: {', '.join(failed)}")
     _emit(args, data, doctor.format_checks(checks), ok=not failed)
     return EXIT_DOCTOR_FAIL if failed else 0
+
+
+def run_setup(args: argparse.Namespace) -> int:
+    """`setup`: окружение и модель для расшифровки на Mac; ход — в stderr, итог — строкой или JSON."""
+    try:
+        res = asr_setup.setup(MacAsr(asr_root()), args.model, lambda line: print(line, file=sys.stderr, flush=True))
+    except MTError as err:
+        return _fail(args, err.code, err.message, EXIT_ERROR, f"setup: {err.message}")
+    _emit(args, res, f"модель {res['model']} готова: {res['root']}")
+    return 0
 
 
 def _launch(cmd: str, paths: Paths) -> int:
@@ -380,7 +411,7 @@ def _add(client: Client, args: argparse.Namespace) -> int:
         target = str(Path(target).expanduser().resolve())
     req: JSON = {"target": target, "frames": args.frames, "subs": args.subs, "now": args.now, "again": args.again,
            "keep_media": args.keep_media, "check": True}  # fmt: skip
-    for name in ("every", "title", "out", "lang"):
+    for name in ("every", "title", "out", "lang", "engine"):
         value = getattr(args, name)
         if value is not None:
             req[name] = str(Path(value).expanduser().resolve()) if name == "out" else value
@@ -473,11 +504,15 @@ def _wait(client: Client, args: argparse.Namespace, job: JSON) -> int:
                     f"media-transcribe show {job_id}")  # fmt: skip
             if args.json:
                 print(_dump({"ok": False, "status": "timeout", "job": current,
-                             "error": H.error_object(H.WAIT_TIMEOUT, text), "schema": H.SCHEMA}))  # fmt: skip
+                             "error": H.error_object(H.WAIT_TIMEOUT, text), **VERSIONS}))  # fmt: skip
             else:
                 print(text, file=sys.stderr)
             return EXIT_WAIT_TIMEOUT
     if outcome == "done":
+        fallback = current.get("engine_fallback")
+        if isinstance(fallback, dict) and not args.json:
+            f = cast(JSON, fallback)
+            print(f"Krisp не ответил ({f.get('reason')}): расшифровано на Mac", file=sys.stderr)
         _emit(args, {"status": "done", "job": current, "out_dir": current.get("out_dir")}, str(current.get("out_dir")))
         return 0
     return _wait_failed(args, current, outcome)
@@ -497,7 +532,7 @@ def _wait_failed(args: argparse.Namespace, job: JSON, outcome: str) -> int:
         text = f"задание {job['id']}: {outcome} — {why}"
     if args.json:
         print(_dump({"ok": False, "status": outcome, "job": job,
-                     "error": H.error_object(f"JOB_{outcome.upper()}", text), "schema": H.SCHEMA}))  # fmt: skip
+                     "error": H.error_object(f"JOB_{outcome.upper()}", text), **VERSIONS}))  # fmt: skip
     else:
         print(text, file=sys.stderr)
     return EXIT_JOB_FAILED
@@ -521,6 +556,8 @@ def settings_value(key: str, raw: str) -> object:
     text = raw.strip()
     if key == "extra_hosts":
         return [h.strip() for h in text.split(",") if h.strip()]
+    if key in engine.CHOICES:
+        return engine.check(key, text)
     if key == "krisp_limit_bytes":
         if text in ("", "0"):
             return None
@@ -540,6 +577,9 @@ def format_settings(res: JSON) -> str:
     return "\n".join(([f"известные площадки\t{known}"] if known else []) + [
         f"extra_hosts\t{', '.join(hosts) if hosts else '— (только известные площадки)'}",
         f"krisp_limit_bytes\t{limit}{' (по умолчанию)' if default else ''}",
+        *(f"{key}\t{res[key]}{' (по умолчанию)' if res[key] == engine.DEFAULTS[key] else ''}"
+          for key in engine.CHOICES if isinstance(res.get(key), str)),
+        *([f"расшифровка на Mac\t{res['local_hint']}"] if res.get("local_hint") else []),
     ])  # fmt: skip
 
 
@@ -622,6 +662,11 @@ def format_status(res: JSON) -> str:
     reasons = ", ".join(q.get("pause_reasons") or [])
     head = f"очередь: на паузе ({reasons})" if q.get("paused") else "очередь: работает"
     lines = [f"{head}; выполняется {q.get('running', 0)}, ждёт {q.get('queued', 0)}"]
+    eng = cast(JSON, q["engine"]) if isinstance(q.get("engine"), dict) else None
+    if eng is not None:
+        down = f"; Krisp недоступен до {_date(eng['krisp_down_until'])}" if eng.get("krisp_down_until") else ""
+        lines.append(f"движок: {eng.get('mode')}, при отказе Krisp — {eng.get('krisp_failure')}, "
+                     f"модель {eng.get('model')}{down}")  # fmt: skip
     for job in cast(list[JSON], res.get("jobs") or []):
         progress = job.get("step_progress")
         pct = f" {round(progress * 100)}%" if isinstance(progress, int | float) else ""
@@ -665,6 +710,11 @@ def format_show(res: JSON) -> str:
     dur = out.get("duration")
     lines.append(f"длительность: {_hms(dur)}" if isinstance(dur, int | float) else "длительность: —")
     lines.append(f"язык: {out.get('language') or '—'}")
+    lines.append(f"движок: {out.get('engine') or '—'}")
+    fallback = out.get("engine_fallback")
+    if isinstance(fallback, dict):
+        f = cast(JSON, fallback)
+        lines.append(f"расшифровано на Mac вместо Krisp: {f.get('reason')}: {f.get('message')}")
     speakers = cast(JSON, out.get("speakers") or {})
     lines.append("спикеры: " + (", ".join(f"{k}={v}" for k, v in speakers.items()) if speakers else "—"))
     return "\n".join(lines)
@@ -731,7 +781,8 @@ def format_probe(state: JSON) -> str:
 
 def real_ports(paths: Paths) -> Ports:
     """Настоящие адаптеры: yt-dlp, файл (`fetchers.MediaFetcher`), ffmpeg (звук, кадры), Krisp (API и
-    мост), вход в YouTube (мост; закрытый профиль youtube служба открывает сама). Сборка ничего не запускает и в
+    мост), вход в YouTube (мост; закрытый профиль youtube служба открывает сама), расшифровка на Mac (процесс модели
+    в окружении `setup`). Сборка ничего не запускает и в
     сеть не ходит; ключ Krisp берётся из Связки при первом запросе к API."""
     bridge = Bridge()  # один мост на Krisp и YouTube
     transcriber, cleaner, ops = krisp_steps.from_home(paths.home, bridge)
@@ -745,6 +796,7 @@ def real_ports(paths: Paths) -> Ports:
         cleaner=cleaner,
         krisp=ops,
         youtube=youtube,
+        local=MacAsr(asr_root()),
     )
 
 

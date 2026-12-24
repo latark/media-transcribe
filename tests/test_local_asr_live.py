@@ -1,0 +1,60 @@
+"""Живая расшифровка на Mac: настоящий процесс модели (`adapters/asr_worker.py`) на синтетической речи `say`.
+
+Идёт только с `MT_LIVE_ASR=1` и поставленным окружением (`media-transcribe setup`; корень — `MT_LIVE_ASR_ROOT`,
+по умолчанию `~/.local/share/media-transcribe`): модель грузится несколько секунд и занимает гигабайты памяти.
+Модель — `MT_LIVE_ASR_MODEL` (по умолчанию parakeet). Обычный прогон тестов её не трогает; процесс модели в
+покрытие не входит (pyproject.toml, `coverage.run.omit`).
+"""
+
+import os
+import shutil
+import subprocess
+from pathlib import Path
+from typing import cast
+
+import pytest
+from fakes import QuietCtx
+
+from media_transcribe.adapters import proc
+from media_transcribe.adapters.local_asr import MacAsr
+from media_transcribe.core import engine
+
+pytestmark = [
+    pytest.mark.skipif(os.environ.get("MT_LIVE_ASR") != "1", reason="живая модель: MT_LIVE_ASR=1"),
+    pytest.mark.timeout(600),
+]
+
+# Три секунды тишины, фраза, ещё тишина: тишину модель получать не должна, слова — со временем от начала записи.
+SPEECH = "[[slnc 3000]] Hello world. This is a short test of local speech recognition. [[slnc 2000]]"
+
+
+def test_live_transcribe(tmp_path: Path) -> None:
+    root = Path(os.environ.get("MT_LIVE_ASR_ROOT") or Path.home() / ".local" / "share" / "media-transcribe")
+    model = os.environ.get("MT_LIVE_ASR_MODEL") or engine.PARAKEET
+    asr = MacAsr(root)
+    why = asr.ready(model)
+    if why:
+        pytest.skip(why)
+    if shutil.which("say") is None:
+        pytest.skip("нет say")
+    audio = tmp_path / "speech.aiff"
+    done = proc.call(["say", "-o", str(audio), SPEECH], timeout=60)
+    assert done.returncode == 0, done.stderr
+    work = tmp_path / "work"
+    work.mkdir()
+    ctx = QuietCtx()
+    try:
+        got = asr.transcribe(audio, work, model, ctx)
+    except subprocess.TimeoutExpired:  # pragma: no cover — предел самого адаптера
+        pytest.fail("процесс модели не кончился")
+    raw = got["words"]
+    assert isinstance(raw, list) and raw, got
+    words = cast(list[dict[str, object]], raw)
+    text = " ".join(str(w["w"]).lower() for w in words)
+    assert "hello" in text and "world" in text, text
+    starts = [float(str(w["s"])) for w in words]
+    assert starts == sorted(starts)
+    assert starts[0] >= 2.0, starts  # первые три секунды — тишина
+    assert ctx.labels and any("Расшифровываю на Mac" in str(label) for label in ctx.labels)
+    assert int(str(got["pieces"])) >= 1
+    print(f"живая проба {model}: {len(words)} слов, {got.get('wall_seconds')} с, пик {got.get('peak_bytes')} байт")

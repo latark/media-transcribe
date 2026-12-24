@@ -8,6 +8,7 @@
 import asyncio
 import contextlib
 import shutil
+from pathlib import Path
 from typing import cast
 
 from ..core import errors as E
@@ -37,6 +38,13 @@ DEAD_TRASH_AFTER = 7 * 86400.0
 TRASH_RETRY = 3600.0
 # Что остаётся в папке отменённого задания, если встречи не ушли в корзину: по `krisp.json` их подберёт самоуборка.
 KEEP_FOR_TRASH = frozenset({"krisp.json", "audio.json"})
+
+
+def _fell_back(d: Path) -> bool:
+    """Задание расшифровано на Mac после отказа Krisp (`engine_fallback` в `meta.json`)."""
+    return isinstance(F.read_json_or_empty(d / "meta.json").get("engine_fallback"), dict)
+
+
 # Удачная проба снимает паузу только по кодам, которые проба и проверяет (мост, вход, форма ответа).
 PROBE_CLEARS = frozenset({E.SHAPE, E.NOT_LOGGED_IN, E.NO_BRIDGE, *retry.BRIDGE_PROFILE_CODES})
 _NO_ADAPTER = "место в Krisp: адаптер не подключён"
@@ -158,7 +166,11 @@ class KrispOps:
             state = {"ok": False, "last_probe": now, "meeting": meeting,
                      "error": {"code": err.code, "message": err.message}}  # fmt: skip
             host.store.queue_set("krisp", state)
-            if err.code in retry.SYSTEM_CODES:
+            if err.code in retry.SYSTEM_CODES and host.krisp_failed(err):
+                # Режим `auto` (ADR 0009): без Krisp задания идут на Mac — очередь не встаёт.
+                host.alert("warning", err.code, "Krisp недоступен: расшифровываю на Mac", err.message)
+                host.queue_changed()
+            elif err.code in retry.SYSTEM_CODES:
                 host.set_pause(add={err.code})
                 host.alert("critical", err.code, "Расшифровка на паузе: проба Krisp", err.message)
             else:
@@ -175,6 +187,7 @@ class KrispOps:
             if krisp_space.low_free(space):
                 host.alert("warning", E.KRISP_NO_SPACE, "В Krisp мало места", space_text(space))
         host.store.queue_set("krisp", state)
+        host.krisp_ok()
         host.set_pause(remove=set(PROBE_CLEARS) & host.pause_reasons())
         return state
 
@@ -236,15 +249,18 @@ class KrispOps:
             shutil.rmtree(d, True)
 
     async def trash_stale(self) -> int | None:
-        """Самоуборка: у dead и cancelled старше `DEAD_TRASH_AFTER` неубранные встречи — в корзину. Одно задание за
-        вызов; номер обработанного (или None). Ошибка корзины не валит службу: alert и новая попытка через час."""
+        """Самоуборка: у dead и cancelled старше `DEAD_TRASH_AFTER` неубранные встречи — в корзину. У done — сразу,
+        но только после отката на Mac (ADR 0009, `engine_fallback` в `meta.json`): корзина Krisp не ответила на
+        уборке, а качество расшифровки уже проверено. Прочие done не трогаются. Одно задание за вызов; номер
+        обработанного (или None). Ошибка корзины не валит службу: alert и новая попытка через час."""
         host = self._host
         now = host.now()
-        for job in host.store.in_states((S.DEAD, S.CANCELLED)):
-            if now - F.ts(job.updated) < DEAD_TRASH_AFTER or self._trash_retry_at.get(job.id, 0.0) > now:
+        for job in host.store.in_states((S.DEAD, S.CANCELLED, S.DONE)):
+            young = job.state is not S.DONE and now - F.ts(job.updated) < DEAD_TRASH_AFTER
+            if young or self._trash_retry_at.get(job.id, 0.0) > now:
                 continue
             d = host.paths.job_dir(job.id)
-            if not F.untrashed(d):
+            if not F.untrashed(d) or (job.state is S.DONE and not _fell_back(d)):
                 continue
             err = await asyncio.to_thread(self.trash_meetings, job.id)
             self.space_changed()

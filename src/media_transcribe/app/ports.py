@@ -95,6 +95,10 @@ class Frames(Protocol):
 class Transcriber(Protocol):
     """Krisp: загрузка, ожидание, слова."""
 
+    def configured(self) -> bool:
+        """Krisp подключён на этой машине (ключ и мост есть); для движка `auto` (`core/engine.py`). Сеть не нужна."""
+        ...
+
     def upload(self, audio: Path, name: str, language: str, ctx: StepContext) -> str:
         """Загружает звук встречей с именем `name` на языке `language` (ISO 639-1 или `auto`, `core/language.py`)
         и возвращает id встречи (журнал загрузок — дело адаптера)."""
@@ -106,6 +110,25 @@ class Transcriber(Protocol):
 
     def words(self, meeting_id: str, ctx: StepContext) -> JSON:
         """Слова со временем в формате `words.json` (engine="krisp")."""
+        ...
+
+
+class LocalAsr(Protocol):
+    """Расшифровка на Mac локальной моделью (ADR 0009): отдельный процесс в своём окружении (`setup`)."""
+
+    def ready(self, model: str) -> str | None:
+        """None — окружение и веса модели `model` поставлены; иначе причина для человека (что запустить)."""
+        ...
+
+    def free_memory(self) -> int | None:
+        """Сколько памяти Mac можно занять сейчас, байт (свободная и вытесняемая); None — неизвестно."""
+        ...
+
+    def transcribe(self, audio: Path, work: Path, model: str, ctx: StepContext) -> JSON:
+        """Итог процесса модели для записи `audio`: `words` — [{"w", "s", "e"}] со временем от начала записи,
+        `duration`, `pieces`, `speech_seconds`, `peak_bytes`; в `words.json` его переводит шаг (`engine.local_words`).
+        `work` — пустая папка для служебных файлов процесса. Отмена (`ctx.cancelled`) гасит процесс —
+        `StepInterrupted`."""
         ...
 
 
@@ -161,6 +184,7 @@ class Ports:
     cleaner: Cleaner
     krisp: KrispOps | None = None  # нет — `krisp_space` отвечает UNSUPPORTED, проба не идёт
     youtube: YoutubeOps | None = None  # нет — `youtube_login` отвечает UNSUPPORTED, вход не проверяется
+    local: LocalAsr | None = None  # нет — расшифровка только в Krisp (как до ADR 0009)
 
 
 class Store(Protocol):

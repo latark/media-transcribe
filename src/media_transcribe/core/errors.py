@@ -21,6 +21,7 @@ SHAPE: Final = "SHAPE"
 NOT_LOGGED_IN: Final = "NOT_LOGGED_IN"
 KRISP_NO_SPACE: Final = "KRISP_NO_SPACE"
 KRISP_NOT_CONFIGURED: Final = "KRISP_NOT_CONFIGURED"  # ключа Krisp нет: не сбой, а не подключён
+LOCAL_NOT_READY: Final = "LOCAL_NOT_READY"  # локальная модель не поставлена: нужна `media-transcribe setup`
 DISK_FULL: Final = "DISK_FULL"
 NO_BRIDGE: Final = "NO_BRIDGE"
 AMBIGUOUS_PROFILE: Final = "AMBIGUOUS_PROFILE"  # мост стоит в нескольких профилях Chrome — нужна привязка

@@ -23,8 +23,27 @@ public nonisolated enum JobState {
   /// Рабочие шаги: служба сейчас что-то делает с заданием.
   public static let working: Set<String> = [
     "probing", "subtitles", "fetching", "audio", "frames", "uploading", "transcribing",
-    "words", "verifying", "cleaning",
+    "words", "transcribing_local", "verifying", "cleaning",
   ]
+}
+
+/// Расшифровка на Mac вместо Krisp (`engine_fallback` задания, ADR 0009): Krisp отказал, и задание расшифровано
+/// локально. Пометка, почему, — в строке задания и уведомлении.
+public nonisolated struct EngineFallback: Codable, Sendable, Equatable {
+  /// Код отказа Krisp (`NOT_LOGGED_IN`, `NO_BRIDGE`…).
+  public var reason: String
+  public var message: String
+
+  public init(reason: String, message: String = "") {
+    self.reason = reason
+    self.message = message
+  }
+
+  public init(from decoder: any Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    reason = c.lenient(String.self, .reason) ?? ""
+    message = c.lenient(String.self, .message) ?? ""
+  }
 }
 
 public nonisolated struct JobError: Codable, Sendable, Equatable {
@@ -107,6 +126,12 @@ public nonisolated struct Job: Codable, Sendable, Equatable, Identifiable {
   public var duplicate: RegistryMatch?
   /// Фоновая часть задания (кадры рядом с Krisp), пока идёт; у старой службы — всегда `nil`.
   public var side: JobSide?
+  /// Движок расшифровки (`krisp` или `local`); пока шаг звука не выбрал его или у старой службы — `nil`.
+  public var engine: String?
+  /// Модель на Mac (`parakeet`, `gigaam`), если движок `local`.
+  public var model: String?
+  /// Krisp отказал — задание расшифровано на Mac; иначе `nil`.
+  public var engineFallback: EngineFallback?
 
   /// Обязателен только `id`; остальное — с умолчаниями, чтобы лишнее или пропавшее поле не роняло список.
   public init(from decoder: any Decoder) throws {
@@ -129,11 +154,15 @@ public nonisolated struct Job: Codable, Sendable, Equatable, Identifiable {
     pauseReason = c.lenient(String.self, .pauseReason)
     duplicate = c.lenient(RegistryMatch.self, .duplicate)
     side = c.lenient(JobSide.self, .side)
+    engine = c.lenient(String.self, .engine)
+    model = c.lenient(String.self, .model)
+    engineFallback = c.lenient(EngineFallback.self, .engineFallback)
   }
 
   enum CodingKeys: String, CodingKey {
     case id, key, title, url, source, state, frames, attempt, error, created, updated, duration
-    case duplicate, side
+    case duplicate, side, engine, model
+    case engineFallback = "engine_fallback"
     case pauseReason = "pause_reason"
     case stepProgress = "step_progress"
     case stepLabel = "step_label"
@@ -145,7 +174,8 @@ public nonisolated struct Job: Codable, Sendable, Equatable, Identifiable {
     state: String = JobState.queued, stepProgress: Double? = nil, stepLabel: String = "",
     frames: String = "slides", attempt: Int = 0, error: JobError? = nil,
     created: String = "", updated: String = "", outDir: String? = nil, duration: Double? = nil,
-    pauseReason: String? = nil, duplicate: RegistryMatch? = nil, side: JobSide? = nil
+    pauseReason: String? = nil, duplicate: RegistryMatch? = nil, side: JobSide? = nil,
+    engine: String? = nil, model: String? = nil, engineFallback: EngineFallback? = nil
   ) {
     self.id = id
     self.key = key
@@ -165,6 +195,9 @@ public nonisolated struct Job: Codable, Sendable, Equatable, Identifiable {
     self.pauseReason = pauseReason
     self.duplicate = duplicate
     self.side = side
+    self.engine = engine
+    self.model = model
+    self.engineFallback = engineFallback
   }
 
   /// Задание закончилось и дальше не двигается само.

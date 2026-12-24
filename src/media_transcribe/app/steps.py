@@ -5,12 +5,16 @@
 - Запись длиннее предела Krisp режется на куски (`core/chunks.py`, план — `audio.json`); каждый кусок — своя
   встреча (`krisp.json`, список `meetings`), слова кусков склеиваются со сдвигом времени. Шаги Krisp идут по
   кускам и записывают итог каждого куска сразу: повтор после сбоя на втором куске первый не трогает.
+- Движок расшифровки (ADR 0009, `core/engine.py`) выбирает шаг звука и пишет в `meta.json` (`engine`, `model`):
+  Krisp — шаги загрузки, ожидания и слов; локальный — один шаг `transcribing_local` (процесс модели на Mac, по
+  одному на машину — свой ресурс `ASR`). Для локального движка запись не режется: куски по паузам режет сам процесс.
 - Кадры при расшифровке через Krisp — `side_frames`: тот же шаг, но фоновой частью задания (служба, «Кадры рядом с
   Krisp» в docs/architecture.md); перехода он не делает.
 - Здесь же связь потока шага со службой (`Run`, реализует `ports.StepContext`) и подписи шагов для меню.
 """
 
 import asyncio
+import math
 import shutil
 import threading
 from collections.abc import Callable
@@ -18,9 +22,9 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Protocol, cast
 
-from ..core import chunks, cooldown, jobkey, language, quality, transcript
+from ..core import chunks, cooldown, engine, jobkey, language, quality, transcript
 from ..core import errors as E
-from ..core.errors import MTError, RateLimited
+from ..core.errors import MTError, RateLimited, StepInterrupted
 from ..core.jobs import JSON, Job
 from ..core.states import State, next_state
 from . import jobfiles as F
@@ -30,8 +34,10 @@ from .ports import Ports
 
 S = State
 
-NET, FFMPEG, KRISP, LOCAL = "net", "ffmpeg", "krisp", "local"
-RESOURCES: tuple[str, ...] = (NET, FFMPEG, KRISP, LOCAL)
+# `ASR` — расшифровка на Mac: тяжёлый процесс модели, один на машину; своим ресурсом, а не `LOCAL`, чтобы быстрая
+# проверка качества других заданий не ждала часовую расшифровку.
+NET, FFMPEG, KRISP, LOCAL, ASR = "net", "ffmpeg", "krisp", "local", "asr"
+RESOURCES: tuple[str, ...] = (NET, FFMPEG, KRISP, LOCAL, ASR)
 RESOURCE: dict[State, str] = {
     S.PROBING: NET,
     S.SUBTITLES: NET,
@@ -41,6 +47,7 @@ RESOURCE: dict[State, str] = {
     S.UPLOADING: KRISP,
     S.TRANSCRIBING: KRISP,
     S.WORDS: KRISP,
+    S.TRANSCRIBING_LOCAL: ASR,
     S.VERIFYING: LOCAL,
     S.CLEANING: KRISP,
 }
@@ -55,6 +62,7 @@ LABELS: dict[State, str] = {
     S.UPLOADING: "Загружаю в Krisp",
     S.TRANSCRIBING: "Krisp расшифровывает",
     S.WORDS: "Слова со временем",
+    S.TRANSCRIBING_LOCAL: "Расшифровываю на Mac",
     S.VERIFYING: "Проверка качества",
     S.CLEANING: "Уборка",
     S.DONE: "Готово",
@@ -135,7 +143,14 @@ class StepHost(Protocol):
 
     def youtube_cooling(self, scope: str) -> bool: ...
 
+    def engine_conf(self) -> engine.Conf:
+        """Настройки движка — снимок в памяти службы (поток шага базу не читает)."""
+        ...
 
+    def now(self) -> float: ...
+
+
+MEMORY_POLL = 30.0  # с между проверками свободной памяти перед загрузкой модели
 _SOURCE_STEPS = frozenset({S.PROBING, S.SUBTITLES, S.FETCHING})  # шаги, которые идут к источнику (ссылке или файлу)
 
 
@@ -146,6 +161,7 @@ class Steps:
     def __init__(self, host: StepHost, krisp_chunk: float) -> None:
         self._host = host
         self.krisp_chunk = krisp_chunk  # предел куска для Krisp, с; тесты ставят секунды
+        self.memory_poll = MEMORY_POLL  # с между проверками свободной памяти; тесты ставят доли секунды
 
     @property
     def _ports(self) -> Ports:
@@ -169,6 +185,7 @@ class Steps:
             S.UPLOADING: self.uploading,
             S.TRANSCRIBING: self.transcribing,
             S.WORDS: self.words,
+            S.TRANSCRIBING_LOCAL: self.transcribing_local,
             S.VERIFYING: self.verifying,
             S.CLEANING: self.cleaning,
         }
@@ -177,7 +194,12 @@ class Steps:
         words = d / "words.json"
         subs_found = words.is_file() and F.read_json(words).get("engine") == "subtitles"
         nxt = next_state(
-            step, subs_mode=job.subs, subs_found=subs_found, frames_on=F.frames_on(job, meta), keep_media=job.keep_media
+            step,
+            subs_mode=job.subs,
+            subs_found=subs_found,
+            frames_on=F.frames_on(job, meta),
+            keep_media=job.keep_media,
+            engine=engine.job_engine(meta),
         )
         if extra is None:
             return Outcome(nxt)
@@ -249,9 +271,12 @@ class Steps:
             part.replace(d / "audio.mp3")
         if (d / "audio.json").is_file():
             return
+        eng = self.choose_engine(job, d)
         # План кусков и конец речи — из тишины в звуке (core/chunks.py); короткая запись — один кусок, сам audio.mp3.
+        # Расшифровке на Mac куски Krisp не нужны: запись — одним куском (по паузам её режет процесс модели).
         found = self._ports.audio.silences(d / "audio.mp3", run)
-        plan = chunks.pieces(found.duration, found.spans, self.krisp_chunk)
+        limit = self.krisp_chunk if eng == engine.KRISP else math.ceil(found.duration) + 1.0
+        plan = chunks.pieces(found.duration, found.spans, limit)
         if len(plan) == 1:
             plan[0]["file"] = "audio.mp3"
         for i, p in enumerate(plan if len(plan) > 1 else []):
@@ -266,7 +291,27 @@ class Steps:
             p["file"] = name
         speech = chunks.speech_end(found.spans, 0.0, found.duration)
         F.write_json(d / "audio.json", {"duration": found.duration, "speech_end": speech,
-                                        "limit": self.krisp_chunk, "pieces": plan})  # fmt: skip
+                                        "limit": limit, "pieces": plan})  # fmt: skip
+
+    def choose_engine(self, job: Job, d: Path) -> str:
+        """Движок задания (`core/engine.py`) — один раз, в `meta.json`: повтор шага и снятие паузы его не меняют."""
+        path = d / "meta.json"
+        meta = F.read_json_or_empty(path)
+        if meta.get("engine") in (engine.KRISP, engine.LOCAL):
+            return str(meta["engine"])
+        conf = self._host.engine_conf()
+        mode = job.engine or conf.mode
+        configured = self._ports.transcriber.configured()
+        ready = mode == engine.AUTO and not conf.krisp_down(self._host.now()) and configured
+        # Mac годится, если модель готова; без ключа Krisp — в любом случае: шаг расшифровки скажет, что поставить.
+        lp = self._ports.local
+        local = lp is not None and (lp.ready(conf.model) is None or not configured)
+        eng = engine.resolve(mode, krisp_ready=ready, local_ready=local)
+        meta = {**meta, "engine": eng, "engine_mode": mode}
+        if eng == engine.LOCAL:
+            meta["model"] = conf.model
+        F.write_json(path, meta)
+        return eng
 
     def frames(self, job: Job, d: Path, run: Run) -> None:
         if not (d / "slides").is_dir():
@@ -318,6 +363,40 @@ class Steps:
         lang = F.job_lang(job, F.read_json_or_empty(d / "meta.json"))
         F.write_json(d / "words.json", chunks.merge(parts, total, lang))
 
+    def transcribing_local(self, job: Job, d: Path, run: Run) -> None:
+        """Расшифровка на Mac: процесс модели в своём окружении (`ports.LocalAsr`). Перед загрузкой модели — ждёт
+        свободной памяти (`engine.memory_need`): на Mac с 16 ГБ модель рядом с браузером память исчерпала."""
+        if (d / "words.json").is_file():
+            return
+        local = self._ports.local
+        if local is None:
+            raise MTError(E.LOCAL_NOT_READY, "в этой службе нет расшифровки на Mac — выберите движок krisp")
+        meta = F.read_json_or_empty(d / "meta.json")
+        model = str(meta.get("model") or self._host.engine_conf().model)
+        why = local.ready(model)
+        if why:
+            raise MTError(E.LOCAL_NOT_READY, why)
+        self._wait_memory(local.free_memory, engine.memory_need(model), run)
+        work = F.fresh_dir(d / "asr.part")
+        got = local.transcribe(d / "audio.mp3", work, model, run)
+        raw = got.get("words")
+        items = cast(list[JSON], raw) if isinstance(raw, list) else []
+        plan = F.read_json_or_empty(d / "audio.json")
+        seconds = F.num(plan.get("duration")) or F.num(got.get("duration")) or 0.0
+        F.write_json(d / "words.json", engine.local_words(items, model, F.job_lang(job, meta), seconds))
+        shutil.rmtree(work, ignore_errors=True)
+
+    def _wait_memory(self, free: Callable[[], int | None], need: int, run: Run) -> None:
+        """Ждёт, пока свободной памяти станет не меньше `need`; ход виден в меню, отмена прерывает ожидание."""
+        while True:
+            have = free()
+            if have is None or have >= need:
+                return
+            gb = engine.GB
+            run.progress(None, f"Жду свободной памяти: нужно {need / gb:.0f} ГБ, свободно {have / gb:.1f} ГБ")
+            if run.stop.wait(self.memory_poll):
+                raise StepInterrupted("ожидание памяти: задание на паузе или отменено")
+
     def verifying(self, job: Job, d: Path, run: Run) -> None:
         # Проверка качества (core/quality.py) — до уборки: в корзину Krisp встреча уходит только после неё.
         words = F.read_json(d / "words.json")
@@ -341,6 +420,9 @@ class Steps:
             meetings = F.meetings(d)
             plan = F.pieces(d)
             total = len(plan)
+            # Задание ушло на Mac после отказа Krisp (ADR 0009): Krisp может так и не отвечать. Сбой корзины тогда
+            # не держит готовую расшифровку — встречи остаются в `krisp.json`, их уберёт самоуборка.
+            fell_back = isinstance(F.read_json_or_empty(d / "meta.json").get("engine_fallback"), dict)
             for i, m in enumerate(meetings):
                 if m.get("trashed"):
                     continue
@@ -348,7 +430,12 @@ class Steps:
                 # Длина куска — для сверки длительности встречи перед корзиной (адаптер, krisp_tree.own_upload).
                 seconds = F.piece_seconds(d, plan, int(m["n"]))
                 ctx = PieceCtx(run, i, len(meetings), S.CLEANING)
-                self._ports.cleaner.trash(str(m["meeting_id"]), seconds, ctx)
+                try:
+                    self._ports.cleaner.trash(str(m["meeting_id"]), seconds, ctx)
+                except MTError as err:
+                    if not fell_back or err.code not in engine.FALLBACK_CODES:
+                        raise
+                    break  # самоуборка повторит и, если корзина снова откажет, предупредит (alert из цикла службы)
                 m["trashed"] = True
                 F.write_meetings(d, total, meetings)  # каждая встреча — сразу: повтор не зовёт корзину заново
         out = Path(job.out) if job.out else result.result_dir(self._host.paths.out_root, job)

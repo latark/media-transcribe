@@ -17,11 +17,16 @@
 - Шаг идемпотентен: результат — файл в папке задания; есть файл — шаг пропускается. Переход состояния в базе —
   после файла, последней записью, с ожидаемой версией строки (`Job.rev`, CAS).
 - Ресурсы: сеть (сведения, субтитры, скачивание), ffmpeg (звук, кадры), Krisp (загрузка, ожидание, слова, уборка),
-  местный (проверка). На каждом ресурсе в каждый момент — не больше одного шага.
+  местный (проверка), расшифровка на Mac (`asr`). На каждом ресурсе в каждый момент — не больше одного шага.
+- Движок расшифровки (ADR 0009, `core/engine.py`): настройки `engine`, `krisp_failure`, `local_model` — снимок в
+  памяти (`engine_conf`), шаг звука выбирает движок задания. Отказ Krisp системной ошибкой в режиме `auto` с
+  `krisp_failure` = `local` уводит задание в расшифровку на Mac (`_fall_back`) вместо паузы очереди: пометка
+  `engine_fallback` в `meta.json`, `alert warning`, Krisp — «недоступен» на `engine.KRISP_DOWN_HOLD`.
 - Кадры рядом с Krisp (`_side`): пока задание в шагах Krisp (`ALONGSIDE`), кадры идут фоновой частью на ресурсе
   ffmpeg; `verifying` ждёт их (`_frames_wait`). Своего перехода у части нет: упала — `_fail` с шагом `frames`.
   Пауза, отмена и `dead` задания останавливают обе части (`_stop_job`).
-- Пауза по питанию и нагреву (`HEAVY_PAUSE_REASONS`) останавливает идущие шаги ffmpeg и кадры (`_stop_heavy`).
+- Пауза по питанию и нагреву (`HEAVY_PAUSE_REASONS`) останавливает идущие шаги ffmpeg, расшифровку на Mac и кадры
+  (`_stop_heavy`).
 - Ошибка шага: временная → `failed` и повтор через `core.retry.delay`, после потолка — `dead`; системная → шаг
   остаётся, вся очередь на паузе с причиной — кодом ошибки — и событие `alert`; постоянная → сразу `dead`.
 - Вся работа с базой и событиями — в потоке цикла asyncio; сами шаги — в потоках (`asyncio.to_thread`).
@@ -35,16 +40,16 @@ import shutil
 import time
 import traceback
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Unpack, cast
 
-from ..core import chunks, cooldown, jobkey, krisp_space, retry, transcript
+from ..core import chunks, cooldown, engine, jobkey, krisp_space, protocol, retry, transcript
 from ..core import errors as E
 from ..core.errors import MTError, RateLimited
 from ..core.jobs import JSON, Attempt, Job, JobChanges, NewJob, Options
-from ..core.states import ALONGSIDE, FINAL, FRAMES_JOIN, WORKING, State, transition
+from ..core.states import ALONGSIDE, FINAL, FRAMES_JOIN, KRISP_STEPS, WORKING, State, transition
 from . import jobfiles as F
 from . import show_ops
 from .krisp_ops import (
@@ -61,7 +66,7 @@ from .options import FRAME_MODES, SUBS_MODES, check_options, hosts_value, limit_
 from .paths import Paths
 from .ports import Ports, Store
 from .registry_ops import DUPLICATE_LABEL, DUPLICATE_REASON, AlreadyDone, Registry, already_view, day, waits_decision
-from .steps import FFMPEG, LABELS, RESOURCE, RESOURCES, Outcome, Steps
+from .steps import ASR, FFMPEG, LABELS, RESOURCE, RESOURCES, Outcome, Steps
 from .steps import Run as _Run
 from .youtube_ops import YOUTUBE_EVERY, YOUTUBE_KEY, YoutubeOps
 
@@ -94,7 +99,8 @@ S = State
 # Причины паузы очереди — множество: эти три ставят клиенты, системная ошибка ставит свой код (SHAPE, …).
 CLIENT_PAUSE_REASONS = frozenset({"user", "power", "thermal"})
 # Энергосбережение и нагрев: эти причины не только не дают начать шаг, но и останавливают идущие тяжёлые шаги
-# (ресурс ffmpeg: звук, кадры) — так же, как ручная пауза задания, без засчёта попытки. Ожидание Krisp и сеть идут.
+# (ресурс ffmpeg: звук, кадры; расшифровка на Mac) — так же, как ручная пауза задания, без засчёта попытки.
+# Ожидание Krisp и сеть идут.
 HEAVY_PAUSE_REASONS = frozenset({"power", "thermal"})
 RECENT = 50
 
@@ -106,7 +112,9 @@ _SOURCE_STEPS = frozenset({S.PROBING, S.SUBTITLES, S.FETCHING})  # шаги, к�
 PROGRESS_EVERY = 1.0  # с: доля шага с прежней подписью рассылается подписчикам не чаще, чем раз в секунду на задание
 EXTRA_HOSTS_SETTING = "extra_hosts"
 # Какие настройки приложение и CLI читают и меняют операциями `settings_get` и `settings_set`.
-CLIENT_SETTINGS = frozenset({EXTRA_HOSTS_SETTING, KRISP_LIMIT_SETTING})
+ENGINE_SETTINGS = frozenset({engine.ENGINE_SETTING, engine.FAILURE_SETTING, engine.MODEL_SETTING})
+CLIENT_SETTINGS = frozenset({EXTRA_HOSTS_SETTING, KRISP_LIMIT_SETTING, *ENGINE_SETTINGS})
+_KRISP_DOWN_KEY = "krisp_down"  # queue_state: Krisp отказал — до какого времени `auto` его не выбирает
 # Исполнитель ресурса и проба не умирают от сбоя (база, файлы, ошибка в коде службы): запись в журнал и пауза
 # `CRASH_PAUSE`; `CRASH_LIMIT` сбоев подряд — служба выходит с кодом 1, launchd её перезапустит (ServiceBroken).
 CRASH_PAUSE = 2.0
@@ -149,6 +157,7 @@ class Service:
         self._delete_after: set[int] = set()
         self._trash_after: set[int] = set()  # отменено на ходу: встречи — в корзину, когда шаг остановится
         self._durations: dict[int, float | None] = {}  # длительность записи готовых заданий: файлы читаем один раз
+        self._engines: dict[int, tuple[int, JSON]] = {}  # движок задания из meta.json: (версия строки, вид)
         self._listeners: list[Listener] = []
         self._wake: asyncio.Event | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -158,6 +167,7 @@ class Service:
         self._mem_pause: set[str] = set()
         self._cooldown: cooldown.State | None = None  # перерыв YouTube; None — ещё не читали из базы
         self._starts: list[float] | None = None  # начала роликов YouTube за час; None — ещё не читали из базы
+        self._engine: engine.Conf | None = None  # настройки движка; None — ещё не читали из базы
         self._steps = Steps(self, krisp_chunk)
         self._krisp = KrispOps(self)
         self._youtube = YoutubeOps(self)
@@ -215,6 +225,104 @@ class Service:
         before = self._cool()
         if scope in before and before[scope]["until"] <= self._clock():
             self._cool_save(cooldown.clear(before, scope))
+
+    # --- движок расшифровки (core/engine.py, ADR 0009) ---
+
+    def engine_conf(self) -> engine.Conf:
+        """Снимок настроек движка. Потоки шагов читают только память: `_pick` прочитал базу до запуска шага.
+        Снимка нет (база не прочиталась) — `INTERNAL` с повтором шага, а не умолчание `auto`: при настройке
+        «только Mac» задание не должно уйти в Krisp."""
+        conf = self._engine
+        if conf is None:
+            raise MTError(E.INTERNAL, "настройки движка расшифровки не прочитаны из базы")
+        return conf
+
+    def _engine_read(self) -> engine.Conf:
+        """Настройки движка из базы — целым новым снимком (присваивают его одним действием)."""
+        down = self.store.queue_get(_KRISP_DOWN_KEY)
+        until = F.num(cast(JSON, down).get("until")) if isinstance(down, dict) else None
+        old = self._engine
+        if old is not None and old.krisp_down_until is not None:
+            until = old.krisp_down_until  # отказ Krisp в памяти, даже если запись в базу не удалась
+        return engine.Conf(
+            mode=engine.value(engine.ENGINE_SETTING, self.store.setting(engine.ENGINE_SETTING)),
+            on_failure=engine.value(engine.FAILURE_SETTING, self.store.setting(engine.FAILURE_SETTING)),
+            model=engine.value(engine.MODEL_SETTING, self.store.setting(engine.MODEL_SETTING)),
+            krisp_down_until=until,
+        )
+
+    def _engine_load(self) -> engine.Conf:
+        conf = self._engine
+        if conf is None:
+            conf = self._engine = self._engine_read()
+        return conf
+
+    def krisp_failed(self, err: MTError) -> bool:
+        """Krisp отказал системной ошибкой (шаг задания или проба). Режим `auto` с `krisp_failure` = `local`: Krisp
+        «недоступен» на `engine.KRISP_DOWN_HOLD`, новые задания идут на Mac — вернёт True, пауза не нужна."""
+        conf = self._engine_load()
+        if not engine.falls_back(conf.mode, conf.on_failure, err.code) or self._local_hint():
+            return False  # модель на Mac не готова — вместо отказа каждого задания пауза, как до ADR 0009
+        until = self._clock() + engine.KRISP_DOWN_HOLD
+        self._engine = replace(conf, krisp_down_until=until)
+        try:
+            self.store.queue_set(_KRISP_DOWN_KEY, {"until": until, "code": err.code, "message": err.message})
+        except Exception:
+            _log_crash("отказ Krisp не записан в базу")
+        return True
+
+    def krisp_ok(self) -> None:
+        """Проба Krisp прошла: `auto` снова выбирает его."""
+        conf = self._engine_load()
+        if conf.krisp_down_until is not None:
+            self._engine = replace(conf, krisp_down_until=None)
+            self.store.queue_set(_KRISP_DOWN_KEY, None)
+
+    def _engine_view(self) -> JSON:
+        conf = self._engine_load()
+        down = conf.krisp_down(self._clock())
+        return {
+            "mode": conf.mode,
+            "krisp_failure": conf.on_failure,
+            "model": conf.model,
+            "krisp_down_until": self.iso(conf.krisp_down_until) if down and conf.krisp_down_until else None,
+        }
+
+    def _local_hint(self) -> str:
+        """Пусто — расшифровка на Mac готова; иначе что сделать (`media-transcribe setup`)."""
+        local = self.ports.local
+        if local is None:
+            return "в этой службе нет расшифровки на Mac"
+        return local.ready(self._engine_load().model) or ""
+
+    def _fall_back(self, job: Job, step: State, started: str, err: MTError, output: str | None) -> bool:
+        """Отказ Krisp на шаге задания → это задание расшифровывается на Mac (режим `auto`, `krisp_failure` =
+        `local`). Пометка — в `meta.json` (`engine_fallback`), её видят `show`, результат и уведомление."""
+        if step not in KRISP_STEPS or self.ports.local is None:
+            return False
+        d = self.paths.job_dir(job.id)
+        meta = F.read_json_or_empty(d / "meta.json")
+        conf = self._engine_load()
+        mode = str(meta.get("engine_mode") or job.engine or conf.mode)
+        if not engine.falls_back(mode, conf.on_failure, err.code) or self._local_hint():
+            return False
+        moved = self._apply(job, S.TRANSCRIBING_LOCAL, step=S.TRANSCRIBING_LOCAL, error_code=None, error_message=None)
+        if moved is None:
+            return False
+        self._attempt(job, step, started, err, output, attempt=job.attempt + 1)
+        # Встречи уже загруженных кусков остаются в `krisp.json`: уборка уберёт их после проверки качества
+        # расшифровки на Mac, а если Krisp так и не отвечает — самоуборка (`KrispOps.trash_stale`). До того
+        # `forget` отказывает, как у обычного задания.
+        left = sum(1 for m in F.meetings(d) if not m.get("trashed"))
+        fallback: JSON = {"from": engine.KRISP, "reason": err.code, "message": err.message, "step": str(step),
+                          "at": self.iso(), **({"meetings_left": left} if left else {})}  # fmt: skip
+        F.write_json(d / "meta.json", {**meta, "engine": engine.LOCAL, "model": meta.get("model") or conf.model,
+                                       "engine_fallback": fallback})  # fmt: skip
+        self.krisp_failed(err)
+        self.alert(
+            "warning", err.code, "Krisp не ответил — расшифровываю на Mac", f"{job.title}: {err.message}", job.id
+        )
+        return True
 
     # --- для частей службы (host.Host) ---
 
@@ -289,7 +397,27 @@ class Service:
             "pause_reason": job.pause_reason if job.state is S.PAUSED else None,
             "duplicate": duplicate,
             "side": side_view,
+            **self._job_engine(job),
         }
+
+    def _job_engine(self, job: Job) -> JSON:
+        """Движок задания для строки меню: `engine` (`krisp`, `local`; None — ещё не выбран или субтитры),
+        `model` и `engine_fallback` из `meta.json`. Файл читается раз на версию строки задания."""
+        cached = self._engines.get(job.id)
+        if cached is not None and cached[0] == job.rev:
+            return cached[1]
+        dirs = [self.paths.job_dir(job.id)] + ([Path(job.result_dir)] if job.result_dir else [])
+        empty: JSON = {}
+        meta = next((m for d in dirs if (m := F.read_json_or_empty(d / "meta.json"))), empty)
+        eng = meta.get("engine")
+        fallback = meta.get("engine_fallback")
+        view: JSON = {
+            "engine": eng if eng in (engine.KRISP, engine.LOCAL) else None,
+            "model": meta.get("model") if eng == engine.LOCAL else None,
+            "engine_fallback": fallback if isinstance(fallback, dict) else None,
+        }
+        self._engines[job.id] = (job.rev, view)
+        return view
 
     def duration(self, job: Job) -> float | None:
         """Длительность записи, с: у готового задания из `audio.json`/`meta.json` его папки, иначе из `meta.json`
@@ -311,12 +439,17 @@ class Service:
             "running": len(self._running.keys() | self._side.keys()),
             "queued": sum(1 for j in active if not self._busy(j.id)),
             "krisp": krisp if isinstance(krisp, dict) else {"ok": True, "last_probe": None},
+            "engine": self._engine_view(),
             "youtube": self._youtube.view(),
             "out_dir": str(self.paths.out_root),
         }
 
     def status(self) -> JSON:
-        return {"queue": self.queue_view(), "jobs": [self.job_view(j) for j in self.store.recent(RECENT)]}
+        return {
+            "contract": protocol.CONTRACT,
+            "queue": self.queue_view(),
+            "jobs": [self.job_view(j) for j in self.store.recent(RECENT)],
+        }
 
     async def show(self, job_id: int | None, target: str | None) -> JSON:
         """Операция `show`: задание (по номеру или по ссылке/файлу) и/или запись реестра с тем же ключом, плюс то,
@@ -563,6 +696,10 @@ class Service:
             EXTRA_HOSTS_SETTING: self._extra_hosts(),
             KRISP_LIMIT_SETTING: self._krisp.limit(),
             "krisp_limit_default_bytes": krisp_space.CORE_LIMIT_BYTES,
+            engine.ENGINE_SETTING: self._engine_load().mode,
+            engine.FAILURE_SETTING: self._engine_load().on_failure,
+            engine.MODEL_SETTING: self._engine_load().model,
+            "local_hint": self._local_hint(),
             "known_sites": [
                 {"site": site, "title": jobkey.SITE_TITLES[site], "domains": list(domains)}
                 for site, domains in jobkey.SITES.items()
@@ -578,6 +715,12 @@ class Service:
             self.store.set_setting(key, hosts_value(value) or None)
         elif key == KRISP_LIMIT_SETTING:
             self.store.set_setting(key, limit_value(value))
+            self.queue_changed()
+        else:
+            self.store.set_setting(key, engine.check(key, value))
+            # Новый снимок целиком и одним присваиванием: шаг в потоке видит старый или новый, но не «пусто».
+            # Чтение не удалось — остаётся прежний; следующий `_pick` его не перечитывает, поэтому ошибка — клиенту.
+            self._engine = self._engine_read()
             self.queue_changed()
         return {}
 
@@ -750,6 +893,7 @@ class Service:
         """Следующее задание для ресурса и сразу отметка «выполняется» (без await между ними — без гонок)."""
         if self.pause_reasons():
             return None
+        self._engine_load()  # снимок настроек движка для шагов (поток шага базу не читает)
         now = self._clock()
         for job in self.store.active():  # срочные (now) первыми, затем по порядку добавления
             if job.id in self._running:
@@ -905,7 +1049,7 @@ class Service:
         отмену (`StepInterrupted`, ffmpeg — своя ошибка при `stop`) и не засчитывается; состояние задания то же —
         после снятия паузы шаг начнётся заново."""
         for run in self._running.values():
-            if RESOURCE[run.step] == FFMPEG:
+            if RESOURCE[run.step] in (FFMPEG, ASR):
                 run.stop.set()
         for run in self._side.values():
             run.stop.set()
@@ -954,6 +1098,8 @@ class Service:
             nxt = self.iso(max(self._cool_hit(cooldown.ALL, job), self._clock() + 1.0))
             if self._apply(job, S.FAILED, error_code=err.code, error_message=err.message, next_try_at=nxt, step=step):
                 self._attempt(job, step, started, err, output, attempt=attempt)
+            return
+        if self._fall_back(job, step, started, err, output):
             return
         kind = retry.classify(err.code)
         if kind is retry.Kind.SYSTEM:
