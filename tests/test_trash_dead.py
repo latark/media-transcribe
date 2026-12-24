@@ -109,6 +109,7 @@ def test_cancel_running_job_trashes_after_step_stops(tmp_path: Path) -> None:
                 assert env.fakes.trashed == []  # шаг ещё идёт — корзины нет
                 return mid
 
+            configured = ports.transcriber.configured
             wait = ports.transcriber.wait
             words = ports.transcriber.words
 
@@ -183,7 +184,7 @@ def test_selfclean_runs_in_prober_loop(tmp_path: Path) -> None:
 def test_quality_guard_still_holds_on_done_path(tmp_path: Path) -> None:
     env = Env(tmp_path, Fakes())
     job = env.add()
-    env.drain(max_steps=len(STEPS) - 1)
+    env.drain(max_steps=len(STEPS) - 2)  # без шага transcribing_local
     d = env.paths.job_dir(job.id)
     (d / "quality.json").write_text(json.dumps({"ok": False}), encoding="utf-8")
     env.drain()

@@ -15,13 +15,16 @@ from . import jobfiles as F
 
 def result_view(d: Path, lang: str | None = None) -> JSON | None:
     """Что лежит в папке результата `d`: пути файлов (нет файла — `null`), число кадров, сведения из `meta.json`
-    и подписи спикеров из `words.json`. Папки нет — `None`. `lang` — язык подписей, иначе из `meta.json`."""
+    и подписи спикеров из `words.json`. Папки нет — `None`. `lang` — язык подписей, иначе из `meta.json`.
+    `engine` — чем получен текст (`krisp`, `parakeet`, `gigaam`, `subtitles`; из `words.json`), `engine_fallback` —
+    почему расшифровано на Mac, а не в Krisp (`{"from", "reason", "message", ...}`; не было подмены — `null`)."""
     if not d.is_dir():
         return None
     meta = _read(d / "meta.json")
     slides = d / "slides"
     frames = [p for p in slides.iterdir() if p.is_file()] if slides.is_dir() else []
     speakers: JSON = {}
+    words: JSON = {}
     if (d / "words.json").is_file():
         words = _read(d / "words.json")
         speakers = dict(transcript.speaker_labels(words, lang or meta.get("lang") or meta.get("language")))
@@ -41,6 +44,8 @@ def result_view(d: Path, lang: str | None = None) -> JSON | None:
         "channel": _text(meta.get("channel")),
         "source_url": _text(link),
         "speakers": speakers,
+        "engine": _text(words.get("engine")),
+        "engine_fallback": fallback if isinstance(fallback := meta.get("engine_fallback"), dict) else None,
     }
 
 

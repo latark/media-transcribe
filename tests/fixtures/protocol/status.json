@@ -7,6 +7,7 @@
   "response": {
     "ok": true,
     "result": {
+      "contract": "1.1",
       "queue": {
         "paused": false,
         "pause_reasons": [],
@@ -19,7 +20,13 @@
         "youtube": {
           "logged_in": null
         },
-        "out_dir": "/Users/u/Documents/media-transcribe"
+        "out_dir": "/Users/u/Documents/media-transcribe",
+        "engine": {
+          "mode": "auto",
+          "krisp_failure": "local",
+          "model": "parakeet",
+          "krisp_down_until": null
+        }
       },
       "jobs": [
         {
@@ -44,7 +51,10 @@
           "duration": null,
           "pause_reason": null,
           "duplicate": null,
-          "side": null
+          "side": null,
+          "engine": null,
+          "model": null,
+          "engine_fallback": null
         }
       ]
     }

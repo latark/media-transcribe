@@ -9,6 +9,10 @@ youtube; профиль служба не выбирает.
 `STALE_AFTER`) подбираются при следующем вызове. Мост ответил `logged_in: false` или прислал пустой список —
 `MTError(NOT_LOGGED_IN)` с текстом для уведомления; остальные ошибки моста идут со своими кодами.
 
+Мост на этой машине не ставили (нет его папки сокетов, `bridge.installed`) — `MTError(UNAVAILABLE)`: YouTube просит
+вход только для этой записи, и ошибка постоянная — `dead` только у задания, очередь не встаёт на паузу (у кого моста
+нет, входом через него не исправить; ADR 0009).
+
 Профиль youtube не запущен (`PROFILE_NOT_RUNNING`) — с `wake` (`app/profile_wake.py`) служба сама открывает его без
 окна и повторяет запрос: и при проверке входа, и при скачивании с cookies. Без `wake` ошибка идёт как есть.
 
@@ -32,17 +36,29 @@ from ..core import errors as E
 from ..core import retry
 from ..core.errors import MTError
 from ..core.netscape import netscape
+from . import bridge as bridge_mod
 from .bridge import Bridge
 
 STALE_AFTER = 12 * 3600.0
 PREFIX = "yt-cookies-"
+NO_BRIDGE_LOGIN = (
+    "YouTube просит войти в аккаунт для этой записи, а мост браузера не подключён — запись не скачать "
+    "(мост необязателен, docs/install.md)"
+)
 
 
 class YoutubeCookies:
     """Порт `YoutubeOps` и источник файла cookies для yt-dlp."""
 
-    def __init__(self, bridge: Bridge, tmp_dir: Path, wake: ProfileWake | None = None) -> None:
+    def __init__(
+        self,
+        bridge: Bridge,
+        tmp_dir: Path,
+        wake: ProfileWake | None = None,
+        installed: Callable[[], bool] | None = None,
+    ) -> None:
         self._bridge = bridge
+        self._installed = installed or (lambda: bridge_mod.installed(bridge_mod.socket_dir()))
         self._dir = tmp_dir
         self._wake = wake
         self._listeners: list[Callable[[bool], None]] = []
@@ -75,6 +91,8 @@ class YoutubeCookies:
     @contextmanager
     def file(self) -> Generator[Path]:
         """Путь к `cookies.txt` на время захода yt-dlp; после — файл удалён."""
+        if not self._installed():
+            raise MTError(E.UNAVAILABLE, NO_BRIDGE_LOGIN)
         res = self._ask(self._bridge.youtube_cookies)
         cookies = cast(list[object], res["cookies"])
         if res["logged_in"] is not True or not cookies:

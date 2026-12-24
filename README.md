@@ -2,13 +2,14 @@
 
 Ссылка на видео или звук, либо файл на Mac → расшифровка со временем каждого слова и кадры (слайды, экран).
 Работает в фоне: служба с очередью под launchd, команда `media-transcribe`, приложение в строке меню.
-Готовые субтитры площадки берутся сразу; речь без них расшифровывает Krisp — он необязателен, но другого движка пока нет
-(локальный запланирован, [ADR 0009](docs/adr/0009-local-engine-default.md)).
+Готовые субтитры площадки берутся сразу; речь без них расшифровывается на Mac локальной моделью (Parakeet v3 или
+GigaAM v3), Krisp — необязательная разгрузка ([ADR 0009](docs/adr/0009-local-engine-default.md)).
 
 ## Требования
 
 - Mac с macOS 15 или новее, Apple Silicon (на Intel не проверялось);
 - Homebrew: `ffmpeg`, `deno`; [uv](https://docs.astral.sh/uv/) (он сам ставит Python 3.14);
+- для расшифровки на Mac: ~6 ГБ на диске и один раз сеть (`media-transcribe setup`);
 - по желанию: ключ Krisp Meeting API в Связке ключей;
 - по желанию: Chrome с расширением «Мост» (проект browser-bridge, отдельный репозиторий) — для слов со временем и
   уборки в Krisp; профиль Chrome со входом в YouTube — для роликов, где нужен вход;
@@ -30,6 +31,7 @@ make bootstrap                      # программы из Brewfile, uv sync,
 brew bundle --file Brewfile         # или: brew install ffmpeg deno
 uv sync
 uv run media-transcribe install     # служба: LaunchAgent, стартует при входе в систему
+uv run media-transcribe setup       # расшифровка на Mac: окружение и модель (один раз, нужна сеть)
 uv run media-transcribe status      # ожидается: «очередь: работает; выполняется 0, ждёт 0»
 ```
 
@@ -46,6 +48,21 @@ uv run media-transcribe add "https://www.youtube.com/watch?v=<id>" --wait
 В конце команда печатает путь к папке результата (`~/Documents/media-transcribe/<дата>_<название>/`):
 `transcript.md` — текст со временем и спикерами, `words.json` — слова, `slides/` — кадры.
 Обычно ждать не нужно: без `--wait` задание ставится в очередь, ход виден в приложении и в `media-transcribe status`.
+
+## Для программ
+
+Другие программы (агенты, expert-corpus, свои скрипты) зовут команду с `--json`: в stdout ровно один объект,
+коды выхода постоянные ([usage.md](docs/usage.md#для-агентов)).
+
+```bash
+media-transcribe add <ссылка|файл> --wait --json     # {"ok", "status", "job", "out_dir", "schema", "contract"}
+media-transcribe show <номер|ссылка|файл> --json     # result.transcript, result.words, result.engine, …
+media-transcribe add <ссылка> --engine local --json  # движок только для этого задания
+```
+
+`contract` — версия формы ответов (сейчас `1.1`): поля только добавляются, вторая цифра растёт. `result.engine` —
+чем получен текст (`subtitles`, `parakeet`, `gigaam`, `krisp`), `result.engine_fallback` — почему на Mac, а не в
+Krisp. Через сокет службы — [протокол](docs/reference/protocol.md). Krisp программе не нужен.
 
 ## Дальше
 

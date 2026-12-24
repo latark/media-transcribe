@@ -29,7 +29,9 @@ public nonisolated func humanError(code: String, message: String = "") -> String
     default: return "Запись недоступна: её удалили или закрыли. Проверьте ссылку"
     }
   case "KRISP_NOT_CONFIGURED":
-    return "Krisp не подключён. Добавьте ключ и нажмите «Попробовать снова»"
+    return "Krisp не подключён. Выберите расшифровку на Mac в настройках или добавьте ключ Krisp"
+  case "LOCAL_NOT_READY":
+    return "Расшифровка на Mac не поставлена. Выполните в Терминале: media-transcribe setup"
   case "QUALITY": return "Расшифровка не прошла проверку качества. Файлы оставлены для разбора"
   case "NETWORK": return "Нет связи с сайтом или сетью. Служба попробует позже"
   case "BAD_REQUEST": return "Запрос не подошёл. Проверьте ссылку и настройки"
@@ -145,6 +147,7 @@ public nonisolated func stateLabel(_ state: String, frames: String = "slides") -
   case "frames": frames == "screen" || frames == "interval" ? "Делаю снимки экрана" : "Ищу слайды"
   case "uploading": "Отправляю в Krisp"
   case "transcribing": "Расшифровываю в Krisp"
+  case "transcribing_local": "Расшифровываю на Mac"
   case "words": "Расставляю время слов"
   case "verifying": "Проверяю качество"
   case "cleaning": "Убираю лишнее"

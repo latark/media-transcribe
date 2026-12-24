@@ -1,6 +1,7 @@
 """Настройки службы без SQLite: `settings_get` / `settings_set` и `media-transcribe settings`."""
 
 import asyncio
+import json
 from pathlib import Path
 
 import pytest
@@ -24,6 +25,10 @@ def test_get_defaults_and_roundtrip(home: Path) -> None:
                 "extra_hosts": [],
                 "krisp_limit_bytes": DEFAULT,
                 "krisp_limit_default_bytes": DEFAULT,
+                "engine": "auto",
+                "krisp_failure": "local",
+                "local_model": "parakeet",
+                "local_hint": "в этой службе нет расшифровки на Mac",
                 "known_sites": [
                     {"site": site, "title": jobkey.SITE_TITLES[site], "domains": list(domains)}
                     for site, domains in jobkey.SITES.items()
@@ -75,6 +80,10 @@ def test_get_defaults_and_roundtrip(home: Path) -> None:
         ("youtube_chrome_profile", "Default"),  # настройка убрана: профиль выбирает мост (ADR 0006)
         ("youtube_chrome_profile", None),
         ("nope", "x"),
+        ("engine", "whisper"),
+        ("engine", 1),
+        ("krisp_failure", "skip"),
+        ("local_model", "large-v3"),
     ],
 )
 def test_set_rejects_bad_values(home: Path, key: str, value: object) -> None:
@@ -117,9 +126,8 @@ def test_cli_settings(home: Path, capsys: pytest.CaptureFixture[str]) -> None:
         assert main(["settings", "krisp_limit_bytes", "5000000000"]) == 0
         out = capsys.readouterr().out
         assert "krisp_limit_bytes\t5000000000\n" in out
-        assert "(по умолчанию)" not in out
         assert main(["settings", "krisp_limit_bytes", ""]) == 0  # пусто — умолчание
-        assert "(по умолчанию)" in capsys.readouterr().out
+        assert f"krisp_limit_bytes\t{DEFAULT} (по умолчанию)" in capsys.readouterr().out
         assert main(["settings", "extra_hosts", ""]) == 0
         assert "extra_hosts\t— " in capsys.readouterr().out
 
@@ -157,7 +165,7 @@ def test_cli_zero_limit_means_default(home: Path, capsys: pytest.CaptureFixture[
     with Background(home):
         assert main(["settings", "krisp_limit_bytes", "5000000000"]) == 0
         assert main(["settings", "krisp_limit_bytes", "0"]) == 0
-        assert "(по умолчанию)" in capsys.readouterr().out
+        assert f"krisp_limit_bytes\t{DEFAULT} (по умолчанию)" in capsys.readouterr().out
 
 
 def test_site_titles_match_sites() -> None:
@@ -181,3 +189,24 @@ def test_format_settings_lists_known_sites() -> None:
     assert lines[1] == "extra_hosts\texample.org"
     del res["known_sites"]  # старая служба: строки нет
     assert format_settings(res).splitlines()[0].startswith("extra_hosts\t")  # type: ignore[arg-type]
+
+
+def test_cli_engine_settings(home: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    with Background(home):
+        assert main(["settings"]) == 0
+        out = capsys.readouterr().out
+        assert "engine\tauto (по умолчанию)" in out
+        assert "krisp_failure\tlocal (по умолчанию)" in out
+        assert "local_model\tparakeet (по умолчанию)" in out
+        assert "расшифровка на Mac\tв этой службе нет расшифровки на Mac" in out
+        assert main(["settings", "engine", "local"]) == 0
+        assert "engine\tlocal\n" in capsys.readouterr().out
+        assert main(["settings", "krisp_failure", "pause"]) == 0
+        assert "krisp_failure\tpause\n" in capsys.readouterr().out
+        assert main(["settings", "engine", ""]) == 0
+        assert "engine\tauto (по умолчанию)" in capsys.readouterr().out
+        assert main(["settings", "local_model", "whisper"]) == EXIT_ERROR
+        assert "local_model — одно из: parakeet, gigaam" in capsys.readouterr().err
+        assert main(["settings", "--json"]) == 0
+        got = json.loads(capsys.readouterr().out)
+        assert (got["contract"], got["settings"]["engine"]) == ("1.1", "auto")

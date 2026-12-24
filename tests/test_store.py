@@ -56,7 +56,7 @@ def test_lang_column_added_to_old_base(tmp_path: Path) -> None:
     db.commit()
     db.close()
     store = SQLiteStore(tmp_path / "q.sqlite3")
-    assert store.schema_version() == SCHEMA_VERSION == 6
+    assert store.schema_version() == SCHEMA_VERSION == 7
     old = store.get(job.id)
     assert old is not None and old.lang is None
     assert store.update(job.id, State.QUEUED, NOW, lang="en")

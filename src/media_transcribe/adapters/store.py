@@ -129,6 +129,8 @@ _MIGRATIONS: tuple[str, ...] = (
     # 6: версия строки задания (10.12.2026). Каждая запись `update` прибавляет единицу; служба пишет итог шага
     # с ожидаемой версией (CAS): пауза и снятие паузы во время шага вернут прежнее состояние, но не прежнюю версию.
     "ALTER TABLE jobs ADD COLUMN rev INTEGER NOT NULL DEFAULT 0;",
+    # 7: движок задания из `add --engine` (25.12.2026, ADR 0009); NULL — по настройке `engine` службы.
+    "ALTER TABLE jobs ADD COLUMN engine TEXT;",
 )
 
 SCHEMA_VERSION = len(_MIGRATIONS)
@@ -195,8 +197,8 @@ class SQLiteStore:
                 return _job(row), True
             cur = self._db.execute(
                 "INSERT INTO jobs (key, source, url, title, state, step, frames, every, subs, out, now, lang,"
-                " keep_media, check_registry, created, updated)"
-                " VALUES (?, ?, ?, ?, 'queued', 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " keep_media, check_registry, engine, created, updated)"
+                " VALUES (?, ?, ?, ?, 'queued', 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     new.key,
                     new.source,
@@ -210,6 +212,7 @@ class SQLiteStore:
                     o.lang,
                     int(o.keep_media),
                     int(o.check and not o.again),  # «заново» — владелец знает, что запись уже была
+                    o.engine,
                     now,
                     now,
                 ),
@@ -422,6 +425,7 @@ def _job(r: Any) -> Job:
         check_registry=bool(row["check_registry"]),
         duplicate=json.loads(row["duplicate"]) if row["duplicate"] else None,
         rev=row["rev"],
+        engine=row["engine"],
     )
 
 

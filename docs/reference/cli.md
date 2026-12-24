@@ -9,12 +9,12 @@
 
 ```
 usage: media-transcribe [-h]
-                        {add,status,show,pause,resume,cancel,forget,decide,retry,speakers,krisp,settings,doctor,serve,install,uninstall} ...
+                        {add,status,show,pause,resume,cancel,forget,decide,retry,speakers,krisp,settings,doctor,setup,serve,install,uninstall} ...
 
 Ссылка или файл → расшифровка и кадры
 
 positional arguments:
-  {add,status,show,pause,resume,cancel,forget,decide,retry,speakers,krisp,settings,doctor,serve,install,uninstall}
+  {add,status,show,pause,resume,cancel,forget,decide,retry,speakers,krisp,settings,doctor,setup,serve,install,uninstall}
     add                 поставить ссылку или файл в очередь
     status              очередь и последние задания
     show                задание или готовая запись: состояние, папка результата, файлы,
@@ -30,6 +30,8 @@ positional arguments:
     settings            настройки службы: без аргументов — показать; ключ значение — изменить
     doctor              проверить установку: программы, службу, Krisp, мост, приложение; у каждой
                         проверки — как исправить
+    setup               поставить расшифровку на Mac: окружение Python и модель (один раз, нужна
+                        сеть)
     serve               служба (её запускает launchd)
     install             поставить LaunchAgent
     uninstall           убрать LaunchAgent; с --purge — и всё остальное, с --dry-run — показать,
@@ -56,8 +58,8 @@ media-transcribe doctor
 ```
 usage: media-transcribe add [-h] [--frames {slides,screen,interval,describe,none}] [--every EVERY]
                             [--subs {manual,auto,off}] [--title TITLE] [--out OUT] [--now]
-                            [--lang LANG] [--keep-media] [--again] [--wait] [--timeout СЕК]
-                            [--json]
+                            [--lang LANG] [--keep-media] [--engine {auto,local,krisp}] [--again]
+                            [--wait] [--timeout СЕК] [--json]
                             target
 
 positional arguments:
@@ -74,6 +76,9 @@ options:
   --lang LANG           язык речи для Krisp: ru, en, de… или auto; без него — язык ролика по
                         площадке, у файла — ru
   --keep-media          оставить исходный файл записи в папке результата
+  --engine {auto,local,krisp}
+                        чем расшифровать это задание: auto — Krisp, если подключён, иначе на Mac;
+                        local — на Mac; krisp — только Krisp; без флага — по настройке engine
   --again               готовое задание с той же ссылкой — сделать заново
   --wait                ждать конца задания (события службы): ход — в stderr, в конце путь к папке
                         результата в stdout; код 0 готово, 4 уже было, 5 не вышло, 6 срок ожидания
@@ -262,10 +267,14 @@ options:
 usage: media-transcribe settings [-h] [--json] [key] [value]
 
 Ключи: extra_hosts (домены через запятую, например example.org,example.com; пусто — убрать),
-krisp_limit_bytes (байт; 0 или пусто — вернуть умолчание).
+krisp_limit_bytes (байт; 0 или пусто — вернуть умолчание), engine (auto — Krisp, если подключён,
+иначе на Mac; local — всегда на Mac; krisp — только Krisp), krisp_failure (что делать, когда Krisp
+отказал, при engine auto: local — расшифровать на Mac с пометкой; pause — пауза очереди),
+local_model (parakeet — быстрее, до 6 ГБ памяти; gigaam — медленнее, до 2 ГБ). Пусто — вернуть
+умолчание.
 
 positional arguments:
-  key         extra_hosts | krisp_limit_bytes
+  key         extra_hosts | krisp_limit_bytes | engine | krisp_failure | local_model
   value       новое значение; пустая строка — вернуть умолчание
 
 options:
@@ -285,6 +294,22 @@ usage: media-transcribe doctor [-h] [--json]
 options:
   -h, --help  show this help message and exit
   --json      машиночитаемый ответ: один JSON-объект в stdout
+```
+
+## media-transcribe setup
+
+```
+usage: media-transcribe setup [-h] [--model {parakeet,gigaam}] [--json]
+
+Ставит окружение в ~/.local/share/media-transcribe (MT_ASR меняет папку) и скачивает модель;
+проверяет место на диске. Повтор безопасен: готовое пропускается. Служба не нужна.
+
+options:
+  -h, --help            show this help message and exit
+  --model {parakeet,gigaam}
+                        parakeet (по умолчанию, ~6 мин на час звука, до 6 ГБ памяти) или gigaam
+                        (~18 мин, до 2 ГБ)
+  --json                машиночитаемый ответ: один JSON-объект в stdout
 ```
 
 ## media-transcribe serve

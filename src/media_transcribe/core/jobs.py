@@ -29,6 +29,7 @@ class Options:
     # Сверять с реестром «уже расшифровывали» (docs/architecture.md, «Реестр и дубли»): по ключу до постановки,
     # по названию и длительности после шага сведений. Ставят приложение и CLI; expert-corpus — нет.
     check: bool = False
+    engine: str | None = None  # движок этого задания (`auto`, `local`, `krisp`); None — по настройке `engine`
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,6 +63,7 @@ class Job:
     check_registry: bool = False  # сверить с реестром по названию после шага сведений (`add` с `check`)
     duplicate: JSON | None = None  # похожая запись реестра, из-за которой задание ждёт решения (pause_reason)
     rev: int = 0  # версия строки (схема базы 6)
+    engine: str | None = None  # движок, заданный в `add --engine`; None — по настройке (схема базы 7)
 
 
 class JobChanges(TypedDict, total=False):

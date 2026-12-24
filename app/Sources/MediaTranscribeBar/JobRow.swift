@@ -31,7 +31,14 @@ struct JobRow: View {
           .font(.caption)
           .foregroundStyle(job.state == JobState.dead ? .red : .secondary)
           .lineLimit(2)
-          .help(jobErrorDetail(job) ?? "")
+          .help(rowHelp)
+      }
+      if let note = jobFallbackNote(job) {
+        Text(note)
+          .font(.caption)
+          .foregroundStyle(.orange)
+          .lineLimit(2)
+          .help(note)
       }
       if job.isWorking, let progress = job.stepProgress {
         ProgressView(value: min(max(progress, 0), 1))
@@ -98,6 +105,12 @@ struct JobRow: View {
       RowAccessibilityActions(
         job: job, canAgain: model.supports(ServiceCap.again), showSpeakers: showSpeakers,
         askAgain: askAgain, forget: forget))
+  }
+
+  /// При наведении на подпись — подробности ошибки и чем расшифровано.
+  private var rowHelp: String {
+    [jobErrorDetail(job), jobEngineText(job).map { "Расшифровка: \($0)" }]
+      .compactMap { $0 }.joined(separator: "\n")
   }
 
   private var rowTitle: String { job.title.isEmpty ? (job.url ?? job.key) : job.title }

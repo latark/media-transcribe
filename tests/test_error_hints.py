@@ -133,7 +133,7 @@ def _json(capsys: pytest.CaptureFixture[str]) -> dict[str, Any]:
 def test_cli_error_has_hint_retryable_schema_and_old_keys(home: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert main(["status", "--json"]) == EXIT_NOT_RUNNING
     data = _json(capsys)
-    assert data["ok"] is False and data["schema"] == 1 and list(data) == ["ok", "error", "schema"]
+    assert data["ok"] is False and data["schema"] == 1 and list(data) == ["ok", "error", "schema", "contract"]
     err = data["error"]
     assert err["code"] == "NOT_RUNNING"  # прежние ключи на месте
     assert err["message"].startswith("служба media-transcribe не запущена")
@@ -198,7 +198,7 @@ def test_cli_success_json_has_schema_and_job_errors_have_hints(home: Path, capsy
     with Background(home, fakes, workers=True):
         assert main(["status", "--json"]) == 0
         ok = _json(capsys)
-        assert ok["ok"] is True and ok["schema"] == 1
+        assert ok["ok"] is True and ok["schema"] == 1 and ok["contract"] == "1.1"
         assert main(["add", URL, "--wait", "--json"]) == EXIT_JOB_FAILED
         err = _json(capsys)["error"]
         assert err["code"] == "JOB_DEAD" and err["retryable"] is False and "media-transcribe retry" in err["hint"]

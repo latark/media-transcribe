@@ -18,6 +18,7 @@ class State(StrEnum):
     UPLOADING = "uploading"
     TRANSCRIBING = "transcribing"
     WORDS = "words"
+    TRANSCRIBING_LOCAL = "transcribing_local"
     VERIFYING = "verifying"
     CLEANING = "cleaning"
     DONE = "done"
@@ -39,14 +40,20 @@ STEPS: tuple[State, ...] = (
     S.UPLOADING,
     S.TRANSCRIBING,
     S.WORDS,
+    S.TRANSCRIBING_LOCAL,
     S.VERIFYING,
     S.CLEANING,
 )
 
+# Движок расшифровки задания (ADR 0009, `core/engine.py`): Krisp — шаги загрузки, ожидания и слов; локальный —
+# один шаг `transcribing_local` на Mac. Какой выбран, решает шаг звука и пишет в `meta.json` задания.
+KRISP_STEPS: frozenset[State] = frozenset({S.UPLOADING, S.TRANSCRIBING, S.WORDS})
+
 # Кадры рядом с Krisp (docs/architecture.md, «Кадры рядом с Krisp»): когда запись идёт в Krisp, кадры — не шаг
 # основной линии, а фоновая часть задания на ресурсе ffmpeg. Она идёт, пока задание в одном из этих шагов, а шаг
-# `FRAMES_JOIN` (проверка качества) ждёт её конца: после него уборка удаляет запись, кадрам нужна она.
-ALONGSIDE: frozenset[State] = frozenset({S.UPLOADING, S.TRANSCRIBING, S.WORDS, S.VERIFYING})
+# `FRAMES_JOIN` (проверка качества) ждёт её конца: после него уборка удаляет запись, кадрам нужна она. Локальная
+# расшифровка — так же: кадры идут рядом с ней, а не перед ней.
+ALONGSIDE: frozenset[State] = frozenset({*KRISP_STEPS, S.TRANSCRIBING_LOCAL, S.VERIFYING})
 FRAMES_JOIN = S.VERIFYING
 
 # Состояния, из которых задание можно поставить на паузу или отменить: очередь и шаги.
@@ -60,11 +67,13 @@ _FORWARD: dict[State, frozenset[State]] = {
     S.PROBING: frozenset({S.SUBTITLES, S.FETCHING}),
     S.SUBTITLES: frozenset({S.FETCHING, S.VERIFYING}),
     S.FETCHING: frozenset({S.AUDIO, S.FRAMES, S.VERIFYING}),  # в проверку — субтитры есть, кадров нет, файл оставляют
-    S.AUDIO: frozenset({S.FRAMES, S.UPLOADING}),
-    S.FRAMES: frozenset({S.UPLOADING, S.VERIFYING}),
-    S.UPLOADING: frozenset({S.TRANSCRIBING}),
-    S.TRANSCRIBING: frozenset({S.WORDS}),
-    S.WORDS: frozenset({S.VERIFYING}),
+    S.AUDIO: frozenset({S.FRAMES, S.UPLOADING, S.TRANSCRIBING_LOCAL}),
+    S.FRAMES: frozenset({S.UPLOADING, S.TRANSCRIBING_LOCAL, S.VERIFYING}),
+    # Из шагов Krisp — и в локальную расшифровку: Krisp отказал, а настройка велит расшифровать на Mac (`engine.py`).
+    S.UPLOADING: frozenset({S.TRANSCRIBING, S.TRANSCRIBING_LOCAL}),
+    S.TRANSCRIBING: frozenset({S.WORDS, S.TRANSCRIBING_LOCAL}),
+    S.WORDS: frozenset({S.VERIFYING, S.TRANSCRIBING_LOCAL}),
+    S.TRANSCRIBING_LOCAL: frozenset({S.VERIFYING}),
     S.VERIFYING: frozenset({S.CLEANING}),
     S.CLEANING: frozenset({S.DONE}),
 }
@@ -108,32 +117,47 @@ def transition(src: State, dst: State) -> State:
     return dst
 
 
-def needed_steps(*, subs_mode: str, subs_found: bool, frames_on: bool, keep_media: bool = False) -> tuple[State, ...]:
+def needed_steps(
+    *, subs_mode: str, subs_found: bool, frames_on: bool, keep_media: bool = False, engine: str = "krisp"
+) -> tuple[State, ...]:
     """Шаги, которые нужны заданию при известных фактах.
 
     `subs_found` до шага `subtitles` неизвестно и считается False: решение о пропусках принимается после него.
-    Кадры — шаг основной линии только без Krisp (субтитры нашлись); с Krisp они идут фоновой частью (`ALONGSIDE`).
-    Задание, которое уже стоит в `frames` (старая база, повтор упавших кадров), после них идёт в `uploading`.
+    Кадры — шаг основной линии только без расшифровки (субтитры нашлись); с ней они идут фоновой частью
+    (`ALONGSIDE`). Задание, которое уже стоит в `frames` (старая база, повтор упавших кадров), после них идёт в
+    расшифровку. `engine` — движок задания: `krisp` (по умолчанию: задания до ADR 0009) или `local`.
     """
     transcribe = not subs_found
+    krisp = transcribe and engine != "local"
     keep = {
         S.PROBING: True,
         S.SUBTITLES: subs_mode != "off",
         S.FETCHING: transcribe or frames_on or keep_media,
         S.AUDIO: transcribe,
         S.FRAMES: frames_on and not transcribe,
-        S.UPLOADING: transcribe,
-        S.TRANSCRIBING: transcribe,
-        S.WORDS: transcribe,
+        S.UPLOADING: krisp,
+        S.TRANSCRIBING: krisp,
+        S.WORDS: krisp,
+        S.TRANSCRIBING_LOCAL: transcribe and engine == "local",
         S.VERIFYING: True,
         S.CLEANING: True,
     }
     return tuple(s for s in STEPS if keep[s])
 
 
-def next_state(current: State, *, subs_mode: str, subs_found: bool, frames_on: bool, keep_media: bool = False) -> State:
+def next_state(  # noqa: PLR0913 — факты задания, все именованные после *
+    current: State,
+    *,
+    subs_mode: str,
+    subs_found: bool,
+    frames_on: bool,
+    keep_media: bool = False,
+    engine: str = "krisp",
+) -> State:
     """Следующее состояние после успешного шага `current` (или после `queued`)."""
-    steps = needed_steps(subs_mode=subs_mode, subs_found=subs_found, frames_on=frames_on, keep_media=keep_media)
+    steps = needed_steps(
+        subs_mode=subs_mode, subs_found=subs_found, frames_on=frames_on, keep_media=keep_media, engine=engine
+    )
     if current is S.QUEUED:
         return transition(current, steps[0])
     order = STEPS.index(current)

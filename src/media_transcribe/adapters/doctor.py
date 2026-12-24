@@ -13,6 +13,9 @@
 - текст с кадров — Apple Vision (`ocrmac`) умеет русский (`adapters/ocr.py`);
 - LaunchAgent: plist есть, `plutil -lint` чистый, python из `ProgramArguments` существует; служба в launchd в
   состоянии `running`; сокет отвечает на `hello`, версия службы и `caps` — как у этого кода;
+- движок расшифровки — настройка `engine` службы (`queue.engine` ответа `status`) и модель на Mac: окружение
+  `media-transcribe setup` и отметка готовой модели (`local_asr.MacAsr.ready`). Нет модели — `fail`, если
+  расшифровывать нечем (engine local или Krisp не подключён), иначе `warn` (запасной путь при отказе Krisp);
 - ключ Krisp в Связке — только наличие записи: `security find-generic-password` без `-w` и без `-g`, значение не
   читается и на экран не выходит;
 - мост — через адаптер `bridge.Bridge` (тот же путь, что у службы): `krisp.list` на одну строку отвечает — модуль
@@ -44,12 +47,13 @@ from typing import Final, Protocol, cast
 from .. import __version__
 from ..app.paths import Paths
 from ..app.ports import JSON
+from ..core import engine, protocol
 from ..core import errors as E
-from ..core import protocol
 from ..core.errors import MTError
 from . import launchagent, ocr, proc
 from .bridge import Bridge, installed, socket_dir
 from .krisp_api import ITEM_NOT_FOUND, KEYCHAIN_SERVICE, KEYCHAIN_SERVICE_OLD
+from .local_asr import MacAsr, asr_root
 from .socket_client import Client, NotRunning
 
 OK: Final = "ok"
@@ -135,6 +139,7 @@ class Env:
     project: Path | None = field(default_factory=_project)
     uid: int = field(default_factory=os.getuid)
     path_env: str = field(default_factory=_path_env)
+    asr: MacAsr = field(default_factory=lambda: MacAsr(asr_root()))
 
     @property
     def app(self) -> Path:
@@ -171,6 +176,7 @@ def run_checks(env: Env) -> list[Check]:
             _guard("bridge_krisp", "мост: модуль krisp", lambda: _bridge_krisp(env, off)),
             _guard("youtube", "мост: вход в YouTube", lambda: _youtube(env, status, status_error)),
             _guard("krisp_probe", "тестовая встреча Krisp", lambda: _krisp_probe(env, status, status_error, off)),
+            _guard("engine", "расшифровка на Mac", lambda: _engine(env, status, off)),
         ]
     finally:
         if link is not None:
@@ -371,7 +377,7 @@ def _bridge_krisp(env: Env, krisp_off: bool) -> Outcome:
         return OFF, KRISP_OFF, None
     off = _bridge_off(env)
     if off is not None:
-        return off[0], f"{off[1]}; без него расшифровка через Krisp поставит очередь на паузу", off[2]
+        return off[0], f"{off[1]}; без него Krisp не работает, расшифровка идёт на Mac", off[2]
     try:
         res = env.bridge_call("krisp.list", {"page": 1, "limit": 1})
     except MTError as err:
@@ -405,6 +411,26 @@ def _youtube(env: Env, status: JSON | None, status_error: str) -> Outcome:
     if logged is False:
         return WARN, f"нет входа: {yt.get('reason') or 'причина не указана'}", fix
     return WARN, "служба ещё не проверяла вход (раз в 2 часа и при отказе гостю)", fix
+
+
+def _engine(env: Env, status: JSON | None, krisp_off: bool) -> Outcome:
+    """Движок и модель на Mac. Службы нет — настройки по умолчанию (модель проверяется и без службы)."""
+    raw_queue = (status or {}).get("queue")
+    queue = cast(JSON, raw_queue) if isinstance(raw_queue, dict) else {}
+    raw = queue.get("engine")
+    conf = cast(JSON, raw) if isinstance(raw, dict) else {}
+    mode = str(conf.get("mode") or engine.DEFAULTS[engine.ENGINE_SETTING])
+    model = str(conf.get("model") or engine.DEFAULTS[engine.MODEL_SETTING])
+    head = f"engine {mode}, модель {model}"
+    if mode == engine.KRISP:
+        return OK, f"{head}: только Krisp, модель на Mac не нужна", None
+    missing = env.asr.ready(model)
+    if missing is None:
+        return OK, f"{head}: модель готова ({env.asr.root})", None
+    fix = f"media-transcribe setup --model {model}"
+    if mode == engine.LOCAL or krisp_off:
+        return FAIL, f"{head}: {missing}; расшифровывать нечем", fix
+    return WARN, f"{head}: {missing}; при отказе Krisp расшифровать будет нечем", fix
 
 
 def _krisp_probe(env: Env, status: JSON | None, status_error: str, krisp_off: bool) -> Outcome:

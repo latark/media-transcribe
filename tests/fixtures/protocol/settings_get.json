@@ -22,7 +22,11 @@
             "youtube-nocookie.com"
           ]
         }
-      ]
+      ],
+      "engine": "auto",
+      "krisp_failure": "local",
+      "local_model": "parakeet",
+      "local_hint": ""
     }
   }
 }

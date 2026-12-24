@@ -24,22 +24,42 @@ public nonisolated struct ServiceSettings: Codable, Sendable, Equatable {
   public var krispLimitDefaultBytes: Int
   /// Известные площадки; у старой службы поля нет — пусто.
   public var knownSites: [KnownSite]
+  /// Чем расшифровывать (ADR 0009): `auto`, `local`, `krisp`. У старой службы поля нет — `krisp`, как было.
+  public var engine: String
+  /// Что делать в `auto`, если Krisp отказал: `local` — расшифровать на Mac, `pause` — пауза очереди.
+  public var krispFailure: String
+  /// Модель на Mac: `parakeet` или `gigaam`.
+  public var localModel: String
+  /// Пусто — расшифровка на Mac готова; иначе что сделать (`media-transcribe setup`).
+  public var localHint: String
+  /// Служба знает настройки движка (ADR 0009); у старой их нет, и выбор в окне не показывается.
+  public var hasEngine = true
 
   enum CodingKeys: String, CodingKey {
     case extraHosts = "extra_hosts"
     case krispLimitBytes = "krisp_limit_bytes"
     case krispLimitDefaultBytes = "krisp_limit_default_bytes"
     case knownSites = "known_sites"
+    case engine
+    case krispFailure = "krisp_failure"
+    case localModel = "local_model"
+    case localHint = "local_hint"
   }
 
   public init(
     extraHosts: [String] = [], krispLimitBytes: Int, krispLimitDefaultBytes: Int,
-    knownSites: [KnownSite] = []
+    knownSites: [KnownSite] = [], engine: String = EngineMode.auto,
+    krispFailure: String = KrispFailure.local, localModel: String = LocalModel.parakeet,
+    localHint: String = ""
   ) {
     self.extraHosts = extraHosts
     self.krispLimitBytes = krispLimitBytes
     self.krispLimitDefaultBytes = krispLimitDefaultBytes
     self.knownSites = knownSites
+    self.engine = engine
+    self.krispFailure = krispFailure
+    self.localModel = localModel
+    self.localHint = localHint
   }
 
   public init(from decoder: Decoder) throws {
@@ -48,7 +68,76 @@ public nonisolated struct ServiceSettings: Codable, Sendable, Equatable {
     krispLimitBytes = try c.decode(Int.self, forKey: .krispLimitBytes)
     krispLimitDefaultBytes = try c.decode(Int.self, forKey: .krispLimitDefaultBytes)
     knownSites = try c.decodeIfPresent([KnownSite].self, forKey: .knownSites) ?? []
+    // Служба до ADR 0009 расшифровывала только в Krisp: без полей — так и показываем.
+    hasEngine = c.contains(.engine)
+    engine = try c.decodeIfPresent(String.self, forKey: .engine) ?? EngineMode.krisp
+    krispFailure = try c.decodeIfPresent(String.self, forKey: .krispFailure) ?? KrispFailure.pause
+    localModel = try c.decodeIfPresent(String.self, forKey: .localModel) ?? LocalModel.parakeet
+    localHint = try c.decodeIfPresent(String.self, forKey: .localHint) ?? ""
   }
+}
+
+/// Режим движка (`engine`).
+public nonisolated enum EngineMode {
+  public static let auto = "auto"
+  public static let local = "local"
+  public static let krisp = "krisp"
+  /// Значения и подписи для выбора в окне настроек.
+  public static let choices: [(value: String, title: String)] = [
+    (auto, "Сам: Krisp, если подключён, иначе на Mac"),
+    (local, "Только на Mac"),
+    (krisp, "Только Krisp"),
+  ]
+}
+
+/// Что делать в режиме `auto`, если Krisp отказал (`krisp_failure`).
+public nonisolated enum KrispFailure {
+  public static let local = "local"
+  public static let pause = "pause"
+  public static let choices: [(value: String, title: String)] = [
+    (local, "Расшифровать на Mac"),
+    (pause, "Поставить очередь на паузу"),
+  ]
+}
+
+/// Модель расшифровки на Mac (`local_model`).
+public nonisolated enum LocalModel {
+  public static let parakeet = "parakeet"
+  public static let gigaam = "gigaam"
+  public static let choices: [(value: String, title: String)] = [
+    (parakeet, "Parakeet v3 — быстрее, нужно ~6 ГБ памяти"),
+    (gigaam, "GigaAM v3 — медленнее, ~2 ГБ памяти"),
+  ]
+}
+
+/// Подпись движка задания для строки и подробностей: «Krisp», «на Mac (Parakeet)»,
+/// «на Mac вместо Krisp: <причина>»; движок ещё не выбран — `nil`.
+public nonisolated func jobEngineText(_ job: Job) -> String? {
+  guard let engine = job.engine else { return nil }
+  if engine == EngineMode.krisp { return "Krisp" }
+  let name =
+    switch job.model {
+    case LocalModel.parakeet?: "Parakeet"
+    case LocalModel.gigaam?: "GigaAM"
+    case let other?: other
+    case nil: ""
+    }
+  let base = name.isEmpty ? "на Mac" : "на Mac (\(name))"
+  guard let fallback = job.engineFallback else { return base }
+  return "\(base) вместо Krisp: \(humanError(code: fallback.reason, message: fallback.message))"
+}
+
+/// Пометка в строке задания: Krisp отказал, и задание расшифровано на Mac; иначе `nil` (без пометки).
+public nonisolated func jobFallbackNote(_ job: Job) -> String? {
+  guard let fallback = job.engineFallback else { return nil }
+  return
+    "Krisp не ответил — расшифровано на Mac. \(humanError(code: fallback.reason, message: fallback.message))"
+}
+
+/// Подсказка под выбором движка: что сделать, если расшифровка на Mac не поставлена; пусто — подсказки нет.
+public nonisolated func localHintText(_ settings: ServiceSettings) -> String? {
+  guard !settings.localHint.isEmpty, settings.engine != EngineMode.krisp else { return nil }
+  return "Расшифровка на Mac не готова: \(settings.localHint)."
 }
 
 /// Сайты из поля ввода: через запятую, пробел или с новой строки; пустое — ничего. Из каждого адреса убираются

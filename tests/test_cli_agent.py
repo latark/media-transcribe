@@ -12,6 +12,7 @@ from fakes import Fakes
 from test_cli import MEETING, Background, Ops
 
 from media_transcribe import cli
+from media_transcribe.adapters import asr_setup
 from media_transcribe.adapters.socket_client import Client
 from media_transcribe.app import show_ops
 from media_transcribe.cli import (
@@ -359,3 +360,63 @@ def test_result_view(tmp_path: Path) -> None:
     assert got["upload_date"] == "2026-01-02" and got["source_url"] == "https://x" and got["channel"] is None
     assert got["slides"] == str(d / "slides") and got["slides_count"] == 2
     assert got["transcript"] == str(d / "transcript.md") and got["speakers"] == {}
+
+
+def test_add_engine_local_and_show_engine(home: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """`add --engine local`: задание расшифровано на Mac; `show` и `--json` называют движок и версию контракта."""
+    fakes = Fakes(local=True)
+    with Background(home, fakes, workers=True):
+        code, data = run_json(
+            ["add", URL, "--frames", "none", "--engine", "local", "--wait", "--timeout", "30"], capsys
+        )
+        assert code == 0 and data["contract"] == "1.1" and data["schema"] == 1
+        assert (data["job"]["engine"], data["job"]["model"], data["job"]["engine_fallback"]) == (
+            "local", "parakeet", None)  # fmt: skip
+        assert fakes.calls["upload"] == 0 and fakes.calls["local"] == 1
+        assert main(["show", "1"]) == 0
+        text = capsys.readouterr().out
+        assert "движок: parakeet" in text and "вместо Krisp" not in text
+        code, shown = run_json(["show", "1"], capsys)
+        assert code == 0 and shown["result"]["engine"] == "parakeet" and shown["result"]["engine_fallback"] is None
+        code, status = run_json(["status"], capsys)
+        assert status["contract"] == "1.1" and status["queue"]["engine"]["mode"] == "auto"
+        assert main(["status"]) == 0
+        assert "движок: auto, при отказе Krisp — local, модель parakeet" in capsys.readouterr().out
+
+
+def test_add_wait_reports_fallback(home: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    fakes = Fakes(local=True)
+    fakes.fail["upload"] = [MTError(E.NOT_LOGGED_IN, "нет входа в Krisp")]
+    with Background(home, fakes, workers=True):
+        assert main(["add", URL, "--frames", "none", "--wait", "--timeout", "30"]) == 0
+        cap = capsys.readouterr()
+        assert "Krisp не ответил (NOT_LOGGED_IN): расшифровано на Mac" in cap.err
+        assert main(["show", "1"]) == 0
+        assert "расшифровано на Mac вместо Krisp: NOT_LOGGED_IN: нет входа в Krisp" in capsys.readouterr().out
+        assert main(["status"]) == 0
+        assert "Krisp недоступен до" in capsys.readouterr().out
+
+
+def test_add_engine_bad_choice_is_usage(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as e:  # argparse сам отказывает в неизвестном выборе
+        main(["add", URL, "--engine", "whisper", "--json"])
+    assert e.value.code == EXIT_USAGE
+    data = json.loads(capsys.readouterr().out)
+    assert data["error"]["code"] == "USAGE" and data["contract"] == "1.1"
+
+
+def test_setup_command(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    seen: list[str] = []
+
+    def fake(asr: object, model: str, say: object) -> dict[str, object]:
+        seen.append(model)
+        if model == "gigaam":
+            raise MTError(E.DISK_FULL, "нужно 4 ГБ на диске")
+        return {"model": model, "root": "/x", "installed": True}
+
+    monkeypatch.setattr(asr_setup, "setup", fake)
+    code, data = run_json(["setup"], capsys)
+    assert (code, data["model"], data["contract"]) == (0, "parakeet", "1.1")
+    assert main(["setup", "--model", "gigaam"]) == EXIT_ERROR
+    assert "setup: нужно 4 ГБ на диске" in capsys.readouterr().err
+    assert seen == ["parakeet", "gigaam"]

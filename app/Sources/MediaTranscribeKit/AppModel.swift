@@ -393,6 +393,11 @@ public final class AppModel {
     return error
   }
 
+  /// Сохранить настройку движка (`engine`, `krisp_failure`, `local_model`; ADR 0009). Ошибка — текст для окна.
+  public func saveEngineSetting(_ key: String, _ value: String) async -> String? {
+    await saveSetting(key, .string(value))
+  }
+
   private func saveSetting(_ key: String, _ value: JSONValue) async -> String? {
     do {
       _ = try await client.request("settings_set", ["key": .string(key), "value": value])

@@ -1,0 +1,232 @@
+"""Процесс расшифровки на Mac (docs/architecture.md, «Движок расшифровки»). Запускает его `adapters/local_asr.py`.
+
+Идёт в своём окружении (`<MT_ASR>/asr-venv`, Python 3.12, его ставит `media-transcribe setup`): parakeet-mlx и
+onnx-asr не входят в зависимости программы. Пакет media_transcribe здесь не импортируется: правила речи и слов
+(`core/local_asr.py`) грузятся по пути файла.
+
+Команды:
+- `prepare --model M` — скачать веса модели (ход — в stderr) и проверить, что она грузится; для `setup`.
+- `transcribe --model M --audio A --out O --progress P --vad V --vad-sha H` — звук задания → слова в `O` (JSON).
+
+`transcribe`:
+1. Звук декодируется один раз: ffmpeg → 16 кГц моно float32 (видео сюда не попадает: шаг звука уже взял только
+   дорожку звука).
+2. Silero VAD (файл `V`, сверка sha256 `H` до загрузки) — участки речи; куски не длиннее предела модели, рез в
+   паузах; тишина в модель не идёт.
+3. Каждый кусок — в модель, слова со сдвигом начала куска. Ход — строками JSON `{"progress", "label"}` в файл `P`:
+   его читает служба, пока процесс идёт.
+4. Итог — `{"model", "words", "pieces", "speech_seconds", "duration", "load_seconds", "wall_seconds",
+   "peak_bytes"}` в `O` атомарно (через `O.part`).
+
+Ошибка — текст последней строкой stderr и код 1. ffmpeg идёт внутри группы процессов вызова (`proc.run`): отмена
+задания гасит его вместе с этим процессом.
+"""
+
+import argparse
+import hashlib
+import importlib
+import importlib.util
+import json
+import resource
+import subprocess
+import sys
+import time
+from pathlib import Path
+from types import ModuleType
+from typing import Any
+
+# numpy, onnxruntime, MLX и модели есть только в окружении расшифровки: импорт по имени, типы — Any.
+np: Any = importlib.import_module("numpy")
+
+RULES = Path(__file__).resolve().parent.parent / "core" / "local_asr.py"
+# Какие веса берёт модель: одно место для `prepare` и `transcribe`.
+MODEL_IDS: dict[str, str] = {"parakeet": "mlx-community/parakeet-tdt-0.6b-v3", "gigaam": "gigaam-v3-e2e-rnnt"}
+DECODE_TIMEOUT = 3 * 3600.0
+
+
+def rules() -> ModuleType:
+    """`core/local_asr.py` по пути (в этом окружении пакета нет)."""
+    spec = importlib.util.spec_from_file_location("mt_local_asr", RULES)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"нет файла правил {RULES}")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class Progress:
+    """Ход в файл строками JSON: служба читает новые строки, пока процесс идёт."""
+
+    def __init__(self, path: Path | None) -> None:
+        self._path = path
+
+    def say(self, fraction: float | None, label: str) -> None:
+        if self._path is None:
+            return
+        with self._path.open("a", encoding="utf-8") as f:
+            f.write(json.dumps({"progress": fraction, "label": label}, ensure_ascii=False) + "\n")
+
+
+def decode(audio: Path, rate: int) -> Any:
+    """Звук → float32 моно `rate` Гц (ffmpeg в stdout)."""
+    cmd = ["ffmpeg", "-nostdin", "-v", "error", "-i", str(audio), "-f", "f32le", "-ac", "1", "-ar", str(rate), "-"]
+    done = subprocess.run(cmd, capture_output=True, check=False, timeout=DECODE_TIMEOUT)
+    if done.returncode != 0:
+        tail = (done.stderr.decode("utf-8", "replace").strip().splitlines() or ["?"])[-1]
+        raise RuntimeError(f"ffmpeg не декодировал звук: {tail[:300]}")
+    return np.frombuffer(done.stdout, dtype=np.float32)
+
+
+def vad_probs(samples: Any, model: Path, sha: str, r: ModuleType) -> list[float]:
+    """Вероятность речи на каждое окно `r.FRAME` (Silero VAD v6, ONNX на CPU)."""
+    digest = hashlib.sha256(model.read_bytes()).hexdigest()
+    if digest != sha:
+        raise RuntimeError(f"детектор речи {model.name}: sha256 {digest[:12]}… не совпал с ожидаемым")
+    ort = importlib.import_module("onnxruntime")
+    opts = ort.SessionOptions()
+    opts.intra_op_num_threads = 1  # детектор лёгкий: один поток, модель расшифровки — остальное
+    session = ort.InferenceSession(str(model), sess_options=opts, providers=["CPUExecutionProvider"])
+    frame, ctx = int(r.FRAME), int(r.CONTEXT)
+    state = np.zeros((2, 1, 128), dtype=np.float32)
+    past = np.zeros(ctx, dtype=np.float32)
+    sr = np.array(int(r.RATE), dtype=np.int64)
+    probs: list[float] = []
+    for i in range(0, len(samples), frame):
+        chunk = np.zeros(frame, dtype=np.float32)
+        piece = samples[i : i + frame]
+        chunk[: len(piece)] = piece
+        out, state = session.run(None, {"input": np.concatenate([past, chunk])[None, :], "state": state, "sr": sr})
+        probs.append(float(out[0][0]))
+        past = chunk[-ctx:]
+    return probs
+
+
+class Parakeet:
+    """Parakeet TDT v3 на MLX: время каждого токена (начало и конец)."""
+
+    def __init__(self) -> None:
+        self.mx = importlib.import_module("mlx.core")
+        self.mx.set_cache_limit(256 << 20)  # кэш MLX не копится между кусками
+        parakeet = importlib.import_module("parakeet_mlx")
+        self.audio = importlib.import_module("parakeet_mlx.audio")
+        self.model = parakeet.from_pretrained(MODEL_IDS["parakeet"])
+
+    def tokens(self, samples: Any, rate: int) -> list[tuple[str, float, float]]:
+        mel = self.audio.get_logmel(self.mx.array(samples), self.model.preprocessor_config)
+        res = self.model.generate(mel)[0]
+        out = [(str(t.text), float(t.start), float(t.end)) for s in res.sentences for t in s.tokens]
+        self.mx.clear_cache()
+        return out
+
+    def peak(self) -> int:
+        return int(self.mx.get_peak_memory())
+
+
+class GigaAM:
+    """GigaAM v3 (end-to-end RNN-T, с пунктуацией) через onnx-asr: только начало токена, конец — начало
+    следующего."""
+
+    def __init__(self) -> None:
+        onnx_asr = importlib.import_module("onnx_asr")
+        self.model = onnx_asr.load_model(MODEL_IDS["gigaam"], providers=["CPUExecutionProvider"]).with_timestamps()
+        self.r = rules()
+
+    def tokens(self, samples: Any, rate: int) -> list[tuple[str, float, float]]:
+        res: Any = self.model.recognize(samples, sample_rate=rate)
+        raw_tokens: list[Any] = list(res.tokens or [])
+        raw_starts: list[Any] = list(res.timestamps or [])
+        texts = [str(t) for t in raw_tokens]
+        starts = [float(t) for t in raw_starts]
+        ends = self.r.ends_from_starts(starts, len(samples) / rate)
+        return list(zip(texts, starts, ends, strict=False))
+
+    def peak(self) -> int:
+        return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss  # байт на macOS
+
+
+def load(model: str) -> Parakeet | GigaAM:
+    if model == "parakeet":
+        return Parakeet()
+    if model == "gigaam":
+        return GigaAM()
+    raise RuntimeError(f"неизвестная модель {model}")
+
+
+def transcribe(args: argparse.Namespace) -> None:
+    r = rules()
+    say = Progress(Path(args.progress) if args.progress else None)
+    rate = int(r.RATE)
+    t0 = time.monotonic()
+    say.say(None, "Готовлю звук для модели")
+    samples = decode(Path(args.audio), rate)
+    say.say(None, "Ищу речь в записи")
+    spans = r.speech_spans(vad_probs(samples, Path(args.vad), args.vad_sha, r), len(samples))
+    plan: list[tuple[float, float]] = r.pieces(spans, float(r.CHUNK_SECONDS[args.model]))
+    speech = sum(e - s for s, e in plan) or 1.0
+    say.say(0.0, "Загружаю модель")
+    t1 = time.monotonic()
+    engine = load(args.model)
+    loaded = time.monotonic() - t1
+    words: list[dict[str, Any]] = []
+    done = 0.0
+    for n, (s, e) in enumerate(plan, start=1):
+        say.say(done / speech, f"Расшифровываю на Mac: кусок {n} из {len(plan)}")
+        piece = samples[int(s * rate) : int(e * rate)]
+        if len(piece):
+            words += r.words(engine.tokens(piece, rate), s)
+        done += e - s
+    out = Path(args.out)
+    part = out.with_name(out.name + ".part")
+    part.write_text(
+        json.dumps(
+            {
+                "model": args.model,
+                "words": r.ordered(words),
+                "pieces": len(plan),
+                "speech_seconds": round(sum(e - s for s, e in spans), 3),
+                "duration": round(len(samples) / rate, 3),
+                "load_seconds": round(loaded, 3),
+                "wall_seconds": round(time.monotonic() - t0, 3),
+                "peak_bytes": engine.peak(),
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    part.replace(out)
+    say.say(1.0, "Расшифровка на Mac готова")
+
+
+def prepare(args: argparse.Namespace) -> None:
+    """Скачать веса и проверить: короткий кусок тишины проходит через модель."""
+    engine = load(args.model)
+    engine.tokens(np.zeros(16000, dtype=np.float32), 16000)
+    print(json.dumps({"model": args.model, "id": MODEL_IDS[args.model], "ok": True}))
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(prog="asr_worker")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    prep = sub.add_parser("prepare")
+    prep.add_argument("--model", choices=sorted(MODEL_IDS), required=True)
+    tr = sub.add_parser("transcribe")
+    tr.add_argument("--model", choices=sorted(MODEL_IDS), required=True)
+    tr.add_argument("--audio", required=True)
+    tr.add_argument("--out", required=True)
+    tr.add_argument("--progress")
+    tr.add_argument("--vad", required=True)
+    tr.add_argument("--vad-sha", required=True)
+    args = p.parse_args(argv)
+    try:
+        (prepare if args.cmd == "prepare" else transcribe)(args)
+    except MemoryError:
+        print("расшифровка на Mac: не хватило памяти", file=sys.stderr)
+        return 3
+    except Exception as exc:  # итог для службы — одна строка причины, код 1
+        print(f"расшифровка на Mac: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
