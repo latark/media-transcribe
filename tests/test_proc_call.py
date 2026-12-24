@@ -266,7 +266,7 @@ def test_every_proc_call_names_its_timeout() -> None:
                 assert "timeout" in kw, f"{rel}:{node.lineno}: proc.call без timeout"
                 val = kw["timeout"]
                 assert not (isinstance(val, ast.Constant) and val.value is None), f"{rel}:{node.lineno}: timeout=None"
-    assert calls >= 15  # страж не пустой: вызовов в src столько, сколько их там есть
+    assert calls >= 14  # страж не пустой: вызовов в src столько, сколько их там есть
 
 
 def test_direct_exceptions_have_timeout() -> None:

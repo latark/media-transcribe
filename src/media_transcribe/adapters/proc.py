@@ -26,7 +26,7 @@ yt-dlp вне шага): без отмены, но тоже в своей гру
 не пропустит). Предел или `KeyboardInterrupt` — `SIGTERM` группе → `GRACE` → `SIGKILL`, затем `wait`: ни сирот, ни
 зомби; запись журнала уходит в `finally`. Ошибки — как у `subprocess.run`: `TimeoutExpired`, `CalledProcessError`
 (`check=True`), `OSError` (нет программы). Служба убита во время `call` — запись остаётся, и `reap` при старте
-завершит процесс. Вне службы (CLI, `lib`) журнал выключен (`LEDGER.root is None`): группа и предел те же.
+завершит процесс. Вне службы (CLI) журнал выключен (`LEDGER.root is None`): группа и предел те же.
 """
 
 import contextlib

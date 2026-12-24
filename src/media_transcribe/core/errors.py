@@ -1,6 +1,6 @@
 """Исключения пакета и коды ошибок протокола (docs/reference/protocol.md, «Коды ошибок»).
 
-От `MediaError` наследуют все ошибки адаптеров (скачивание, ffprobe, Krisp, сайты); `MTError` — ошибка с кодом
+От `MediaError` наследуют все ошибки адаптеров (скачивание, ffprobe, Krisp); `MTError` — ошибка с кодом
 протокола, её понимает служба.
 """
 
@@ -8,7 +8,7 @@ from typing import Final
 
 
 class MediaError(RuntimeError):
-    """Базовая ошибка media-transcribe. expert-corpus ловит её под своим именем `AddError`."""
+    """Базовая ошибка media-transcribe."""
 
 
 VERSION: Final = "VERSION"
@@ -20,6 +20,7 @@ UNSUPPORTED: Final = "UNSUPPORTED"
 SHAPE: Final = "SHAPE"
 NOT_LOGGED_IN: Final = "NOT_LOGGED_IN"
 KRISP_NO_SPACE: Final = "KRISP_NO_SPACE"
+KRISP_NOT_CONFIGURED: Final = "KRISP_NOT_CONFIGURED"  # ключа Krisp нет: не сбой, а не подключён
 DISK_FULL: Final = "DISK_FULL"
 NO_BRIDGE: Final = "NO_BRIDGE"
 AMBIGUOUS_PROFILE: Final = "AMBIGUOUS_PROFILE"  # мост стоит в нескольких профилях Chrome — нужна привязка

@@ -218,8 +218,9 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 — по стр�
     doc = sub.add_parser(
         "doctor",
         help="проверить установку: программы, службу, Krisp, мост, приложение; у каждой проверки — как исправить",
-        description="Независимые проверки с итогом ok, warn или fail; служба не нужна. Код выхода 0 — fail нет, "
-        f"{EXIT_DOCTOR_FAIL} — есть. Ничего не меняет; ключ Krisp — только наличие записи в Связке.",
+        description="Независимые проверки с итогом ok, warn, fail или off (не подключено: Krisp, мост — не сбой); "
+        f"служба не нужна. Код выхода 0 — fail нет, {EXIT_DOCTOR_FAIL} — есть. "
+        "Ничего не меняет; ключ Krisp — только наличие записи в Связке.",
     )
     _json_flag(doc)
 

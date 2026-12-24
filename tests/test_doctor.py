@@ -53,6 +53,10 @@ class FakeRun:
         key = _key(cmd)
         if key in self.raises:
             raise self.raises[key]
+        if key == "security find-generic-password":  # ответ на конкретную службу Связки важнее общего
+            service = cmd[cmd.index("-s") + 1]
+            code, out = self.answers.get(f"{key} {service}", self.answers[key])
+            return _done(cmd, code, out)
         code, out = self.answers[key]
         return _done(cmd, code, out)
 
@@ -125,6 +129,7 @@ class World:
             ocr_languages=self.langs,
             connect=connect,
             bridge_call=self.bridge,
+            bridge_dir=self.root / "bridge",
             project=self.root / "proj",
             uid=501,
             path_env=str(self.root / "agent-bin"),
@@ -146,6 +151,7 @@ def world(tmp_path: Path) -> World:
         _exe(root / "brew" / "bin" / name)
     python = _exe(root / "proj" / ".venv" / "bin" / "python")
     (root / "proj" / ".git").mkdir(parents=True)
+    (root / "bridge").mkdir()  # мост на машине подключён
     _exe(root / "agent-bin" / "media-transcribe")
     plist = launchagent.plist_path(root / "user")
     plist.parent.mkdir(parents=True)
@@ -217,10 +223,10 @@ def test_json_shape_and_exit_code_on_fail(world: World, capsys: pytest.CaptureFi
     assert data["ok"] is False
     assert data["error"]["code"] == "DOCTOR_FAIL"
     assert "socket" in data["error"]["message"]
-    assert data["summary"] == {"ok": 14, "warn": 0, "fail": 3}
+    assert data["summary"] == {"ok": 14, "warn": 0, "fail": 3, "off": 0}
     for check in data["checks"]:
         assert set(check) == {"name", "title", "status", "detail", "fix"}
-        assert check["status"] in ("ok", "warn", "fail")
+        assert check["status"] in ("ok", "warn", "fail", "off")
         if check["status"] != "ok":
             assert check["fix"]  # у каждой проблемы — команда исправления
 
@@ -231,7 +237,7 @@ def test_json_ok_and_warn_only_exit_zero(world: World, capsys: pytest.CaptureFix
     assert code == 0  # warn не меняет код выхода
     data = json.loads(capsys.readouterr().out)
     assert data["ok"] is True and "error" not in data
-    assert data["summary"] == {"ok": 16, "warn": 1, "fail": 0}
+    assert data["summary"] == {"ok": 16, "warn": 1, "fail": 0, "off": 0}
 
 
 def test_main_dispatches_doctor_without_service(
@@ -399,17 +405,62 @@ def test_key_check_never_reads_value(world: World) -> None:
     calls = [c for c in world.run.calls if _key(c) == "security find-generic-password"]
     assert len(calls) == 1
     assert "-w" not in calls[0] and "-g" not in calls[0]
-    assert calls[0][-4:] == ["-s", "expert-corpus-krisp", "-a", "token"]
+    assert calls[0][-4:] == ["-s", "media-transcribe-krisp", "-a", "token"]
+
+
+def test_key_under_old_name(world: World) -> None:
+    world.run.answers["security find-generic-password media-transcribe-krisp"] = (doctor.ITEM_NOT_FOUND, "")
+    c = world.checks()["krisp_key"]
+    assert c.status == doctor.OK and "expert-corpus-krisp/token" in c.detail
+    asked = [c[-3] for c in world.run.calls if _key(c) == "security find-generic-password"]
+    assert asked == ["media-transcribe-krisp", "expert-corpus-krisp"]
 
 
 def test_key_missing_or_keychain_locked(world: World) -> None:
     world.run.answers["security find-generic-password"] = (doctor.ITEM_NOT_FOUND, "")
     c = world.checks()["krisp_key"]
-    assert c.status == doctor.FAIL and "нет записи" in c.detail
-    assert str(c.fix).startswith("security add-generic-password -U -s expert-corpus-krisp -a token -w ")
+    assert c.status == doctor.OFF and "не подключён" in c.detail
+    assert str(c.fix).startswith("security add-generic-password -U -s media-transcribe-krisp -a token -w ")
     world.run.answers["security find-generic-password"] = (51, "")
-    c = world.checks()["krisp_key"]
-    assert c.status == doctor.FAIL and "код 51" in c.detail
+    checks = world.checks()
+    assert checks["krisp_key"].status == doctor.FAIL and "код 51" in checks["krisp_key"].detail
+    assert checks["bridge_krisp"].status == doctor.OK  # Krisp настроен, но не читается: мост проверяется
+
+
+def test_without_krisp_and_bridge_doctor_is_ok(world: World, capsys: pytest.CaptureFixture[str]) -> None:
+    world.run.answers["security find-generic-password"] = (doctor.ITEM_NOT_FOUND, "")
+    (world.root / "bridge").rmdir()
+
+    def never(op: str, args: dict[str, Any]) -> object:
+        raise AssertionError("мост не спрашивают, когда его нет")
+
+    world.bridge = never
+    code = cli.run_doctor(cli.build_parser().parse_args(["doctor", "--json"]), world.env())
+    assert code == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["ok"] is True and "error" not in data
+    off = [c["name"] for c in data["checks"] if c["status"] == "off"]
+    assert off == ["krisp_key", "bridge_krisp", "youtube", "krisp_probe"]
+    assert data["summary"] == {"ok": 13, "warn": 0, "fail": 0, "off": 4}
+    text = doctor.format_checks(doctor.run_checks(world.env()))
+    assert "off   ключ Krisp в Связке" in text and "подключить: security add-generic-password" in text
+    assert text.endswith("итог: ok 13, warn 0, fail 0, не подключено 4")
+
+
+def test_bridge_absent_with_krisp_key_is_off(world: World) -> None:
+    (world.root / "bridge").rmdir()
+    checks = world.checks()
+    assert checks["bridge_krisp"].status == checks["youtube"].status == doctor.OFF
+    assert "очередь на паузу" in checks["bridge_krisp"].detail
+    assert checks["krisp_key"].status == checks["krisp_probe"].status == doctor.OK
+
+
+def test_bridge_krisp_not_asked_without_krisp(world: World) -> None:
+    """Мост есть, ключа Krisp нет: модуль krisp моста не спрашивают."""
+    world.run.answers["security find-generic-password"] = (doctor.ITEM_NOT_FOUND, "")
+    checks = world.checks()
+    assert checks["bridge_krisp"].status == doctor.OFF
+    assert checks["youtube"].status == doctor.OK
 
 
 # --- мост, YouTube, проба ---

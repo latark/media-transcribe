@@ -24,7 +24,7 @@ _LINK = re.compile(r"[a-z][a-z0-9+.-]*://\S+", re.IGNORECASE)
 # `uv.lock` (её обновляет `uv lock --upgrade-package yt-dlp`) — та, с которой служба проверена. Без `-P` Python:
 # у yt-dlp свой `-P <папка>`, и один флаг дважды в команде путал бы её разбор (подделки в тестах ищут `-P`).
 YTDLP: tuple[str, ...] = (sys.executable, "-m", "yt_dlp")
-# Начало каждой команды yt-dlp (сведения, скачивание, субтитры; служба и `lib`): без чужих настроек и кэша, один ролик.
+# Начало каждой команды yt-dlp (сведения, скачивание, субтитры): без чужих настроек и кэша, один ролик.
 YTDLP_FLAGS: tuple[str, ...] = ("--ignore-config", "--no-cache-dir", "--no-playlist")
 
 
@@ -54,7 +54,7 @@ class _StdoutHandler(logging.Handler):
 
 
 class _Format(logging.Formatter):
-    """`[ЧЧ:ММ:СС] текст`, время — местное с поясом (`astimezone`), как строка журнала expert-corpus/add.py."""
+    """`[ЧЧ:ММ:СС] текст`, время — местное с поясом (`astimezone`)."""
 
     def format(self, record: logging.LogRecord) -> str:
         stamp = datetime.fromtimestamp(record.created).astimezone()

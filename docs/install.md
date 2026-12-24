@@ -20,7 +20,7 @@ make bootstrap ARGS=--no-app   # без приложения в строке м�
 только если номер сборки (число коммитов) изменился; всегда — `MT_BOOTSTRAP_REBUILD=1 make bootstrap`. Папку вместо
 ссылки навыка скрипт не трогает, а предупреждает.
 
-Руками остаются ключ Krisp (шаг 4) и мост с входом в Krisp (шаги 5–6): их нельзя сделать без вас, скрипт в конце
+Krisp необязателен. Руками остаются ключ Krisp (шаг 4) и мост с входом в Krisp (шаги 5–6): их нельзя сделать без вас, скрипт в конце
 печатает, что именно. Шаги ниже — те же действия по одному, с проверкой каждого: нужны, если `bootstrap` написал «не ок».
 
 Что нужно сразу, а что позже:
@@ -28,9 +28,9 @@ make bootstrap ARGS=--no-app   # без приложения в строке м�
 | Шаг | Нужен для | Без него |
 |---|---|---|
 | 1–3 | службы и команды | ничего не работает |
-| 4 | расшифровки в Krisp | субтитры площадки возьмутся, но речь без субтитров не расшифруется |
-| 5 | слов со временем, места в Krisp, уборки встреч | Krisp не работает: время слов берётся только через мост |
-| 6 | YouTube-роликов, где нужен вход | открытые ролики идут как гость |
+| 4 (по желанию) | расшифровки в Krisp | субтитры площадки возьмутся, но речь без субтитров не расшифруется |
+| 5 (по желанию) | слов со временем, места в Krisp, уборки встреч | Krisp не работает: время слов берётся только через мост |
+| 6 (по желанию) | YouTube-роликов, где нужен вход | открытые ролики идут как гость |
 | 7 | — | шаг убран: ссылки `t.me/…` служба не принимает |
 | 8 | приложения в строке меню | всё работает из консоли |
 | 9–11 | проверки Krisp, команды и навыка для агентов | — |
@@ -100,16 +100,18 @@ launchctl print gui/$(id -u)/com.latark.media-transcribe | grep -E "state|progra
 ## 4. Ключ Krisp
 
 Ключ создаёт владелец аккаунта: Krisp → Settings → Integrations → Developer Tools → API → Create, право Write.
-Лежит в Связке ключей, служба `expert-corpus-krisp`, учётная запись `token` (общая с проектом expert-corpus).
+Лежит в Связке ключей, служба `media-transcribe-krisp`, учётная запись `token`. Если записи с этим именем нет, читается
+прежнее имя `expert-corpus-krisp`. Без ключа задания без субтитров получают `KRISP_NOT_CONFIGURED` (остальные идут), а
+`doctor` пишет «не подключено». Расшифровки на самом Mac пока нет (ADR [0009](adr/0009-local-engine-default.md)).
 
 ```bash
-security add-generic-password -U -s expert-corpus-krisp -a token -w   # без значения: ключ спросит скрыто, дважды
+security add-generic-password -U -s media-transcribe-krisp -a token -w   # без значения: ключ спросит скрыто, дважды
 ```
 
 Проверка без вывода самого ключа:
 
 ```bash
-security find-generic-password -s expert-corpus-krisp -a token >/dev/null && echo есть     # есть
+security find-generic-password -s media-transcribe-krisp -a token >/dev/null && echo есть     # есть
 ```
 
 Что ключ рабочий, покажет проба Krisp (шаг ниже). При первом чтении ключа служба может вызвать окно Связки —
@@ -239,7 +241,8 @@ media-transcribe doctor            # в конце «итог: ok N, warn M, fai
 ```
 
 `fail` — что-то из шагов 1–9 не сделано или сломано: под строкой — команда исправления. `warn` — необязательное
-(голос Milena, приложение, вход в YouTube, тестовая встреча, команда или навык); подробности —
+(голос Milena, приложение, вход в YouTube, тестовая встреча, команда или навык); `off` — «не подключено» (нет Krisp
+или моста), это не сбой; подробности —
 [usage.md](usage.md#проверка-установки-doctor).
 
 ## Обновление
@@ -290,7 +293,7 @@ uv run media-transcribe uninstall --purge --yes  # без вопроса (без
 | Навык | `~/.claude/skills/media-transcribe` | да, только ссылка | `rm ~/.claude/skills/media-transcribe` (только ссылка) |
 | Сертификат подписи | связка login, «media-transcribe dev» | **нет** | `security delete-identity -c "media-transcribe dev"` (не проверено) или «Связка ключей» → найти → удалить |
 | Среда проекта | `<папка проекта>/.venv` | нет | удалить папку проекта или `.venv` |
-| Ключ Krisp | Связка, служба `expert-corpus-krisp` | **нет** | **не удаляйте**, если пользуетесь expert-corpus: ключ общий. Иначе `security delete-generic-password -s expert-corpus-krisp -a token` |
+| Ключ Krisp | Связка, служба `media-transcribe-krisp` (или прежнее имя `expert-corpus-krisp`) | **нет** | `security delete-generic-password -s media-transcribe-krisp -a token`; запись с прежним именем может читать и expert-corpus — её не удаляйте, если пользуетесь им |
 
 Не удаляется само и не должно удаляться без вашего решения:
 
@@ -311,7 +314,7 @@ ls ~/Library/LaunchAgents | grep media-transcribe                           # п
 Сначала — `doctor`: он проверяет всё из шагов 1–11 и у каждой проблемы печатает команду исправления.
 
 ```bash
-uv run media-transcribe doctor            # строки ok / warn / FAIL; под каждой проблемой — «исправить: …»
+uv run media-transcribe doctor            # строки ok / warn / FAIL / off; под каждой проблемой — «исправить: …»
 uv run media-transcribe doctor --json     # то же для агента; код выхода 7, если есть fail
 ```
 
@@ -369,6 +372,11 @@ uv run media-transcribe status
 | `DISK_FULL` | диск Mac полон | освободить место; `resume` |
 
 Паузы `power` и `thermal` ставит приложение; без приложения их нет: служба питание и нагрев не видит.
+
+### Krisp не подключён
+
+Задание `dead` с `KRISP_NOT_CONFIGURED` — ключа Krisp в Связке нет ни под одним именем. Очередь не на паузе.
+Добавьте ключ ([шаг 4](#4-ключ-krisp)) и мост (шаг 5), затем `media-transcribe retry <номер>`.
 
 ### Нет места в Krisp
 

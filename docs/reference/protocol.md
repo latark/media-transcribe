@@ -106,7 +106,7 @@ sha256 файла). `url` — нормализованная ссылка, у ф
 `VERSION`, `BAD_REQUEST` (неверные `args` или строка не JSON), `NOT_FOUND`, `DUPLICATE`, `NOT_ALLOWED` (площадка
 не в белом списке), `UNSUPPORTED` (операции нет в этой версии службы — клиент новее или опечатка; соединение
 остаётся открытым; или нет адаптера, например Krisp), `SHAPE`, `NOT_LOGGED_IN`, `KRISP_NO_SPACE`,
-`DISK_FULL`, `NO_BRIDGE`, `AMBIGUOUS_PROFILE`, `PROFILE_NOT_RUNNING`, `WRONG_PROFILE` (мост стоит в нескольких профилях Chrome, нужный профиль не запущен, открыт не тот — как `NO_BRIDGE`), `NETWORK` (сеть, 429, 5xx — повтор), `UNAVAILABLE` (запись недоступна — без повтора),
+`KRISP_NOT_CONFIGURED` (ключа Krisp в Связке нет: Krisp не подключён), `DISK_FULL`, `NO_BRIDGE`, `AMBIGUOUS_PROFILE`, `PROFILE_NOT_RUNNING`, `WRONG_PROFILE` (мост стоит в нескольких профилях Chrome, нужный профиль не запущен, открыт не тот — как `NO_BRIDGE`), `NETWORK` (сеть, 429, 5xx — повтор), `UNAVAILABLE` (запись недоступна — без повтора),
 `QUALITY` (не прошла проверку качества), `INTERNAL` (сбой службы; в ответе на запрос — короткий текст без
 подробностей исключения, след — в `service.log`).
 
@@ -115,7 +115,7 @@ sha256 файла). `url` — нормализованная ссылка, у ф
 
 Классы (`core/retry.py`): системные (`SHAPE`, `NOT_LOGGED_IN`, `KRISP_NO_SPACE`, `DISK_FULL`, `NO_BRIDGE`, `AMBIGUOUS_PROFILE`, `PROFILE_NOT_RUNNING`, `WRONG_PROFILE`) ставят
 всю очередь на паузу — код попадает в `pause_reasons`; постоянные (`UNAVAILABLE`, `QUALITY`, `BAD_REQUEST`,
-`NOT_ALLOWED`, `NOT_FOUND`) — задание сразу `dead`; остальные — повтор с потолком 5 попыток. `step` в `Job` — шаг,
+`NOT_ALLOWED`, `NOT_FOUND`, `KRISP_NOT_CONFIGURED`) — задание сразу `dead`, очередь не встаёт; остальные — повтор с потолком 5 попыток. `step` в `Job` — шаг,
 к которому задание вернётся из `paused`/`failed`/`dead`.
 
 ## Уточнения для клиентов (приложение строки меню, 04.12.2026)
@@ -194,7 +194,7 @@ sha256 файла). `url` — нормализованная ссылка, у ф
   заголовок «Похоже, уже расшифровано», текст «<название>, <ДД.ММ.ГГГГ>». Решение — `decide`; `resume` задания
   тоже снимает паузу и продолжает.
 - **`again: true`** — без сверки: поведение как до реестра.
-- **Без `check`** (expert-corpus, `media_transcribe.lib`, старые клиенты) — ничего не меняется: ответа `already` и
+- **Без `check`** (expert-corpus, старые клиенты) — ничего не меняется: ответа `already` и
   паузы по названию нет, `add` возвращает `{"job", "existing"}`, готовое задание с тем же ключом — `existing: true`.
 - **Заполнение задним числом** — при каждом старте службы, повтор ничего не добавляет: готовые задания базы, затем
   папки `<out_root>/*/meta.json`. Ключ папки — из блока `source` (`<kind>:<id>`); у результатов без него —

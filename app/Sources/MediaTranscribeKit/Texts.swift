@@ -28,6 +28,8 @@ public nonisolated func humanError(code: String, message: String = "") -> String
     case "duration": return "Запись слишком короткая или слишком длинная"
     default: return "Запись недоступна: её удалили или закрыли. Проверьте ссылку"
     }
+  case "KRISP_NOT_CONFIGURED":
+    return "Krisp не подключён. Добавьте ключ и нажмите «Попробовать снова»"
   case "QUALITY": return "Расшифровка не прошла проверку качества. Файлы оставлены для разбора"
   case "NETWORK": return "Нет связи с сайтом или сетью. Служба попробует позже"
   case "BAD_REQUEST": return "Запрос не подошёл. Проверьте ссылку и настройки"

@@ -38,8 +38,6 @@ addopts = ["-ra", "--strict-markers", "--strict-config"]
 filterwarnings = ["error"]
 timeout = 120
 
-# tools/ в проверке, но два скрипта (krisp_trash, krisp_words) перенесены из expert-corpus как есть и разбирают
-# нетипизированный JSON страницы Krisp: у них `# pyright: basic` в шапке, строгий режим — только для остального
 [tool.pyright]
 pythonVersion = "3.14"
 typeCheckingMode = "strict"
@@ -78,20 +76,19 @@ max-complexity = 15
 "src/media_transcribe/adapters/slide_frames.py" = ["TID251"]
 # Адаптеры и инструменты по замыслу запускают внешние программы по имени (ffmpeg, ffprobe, yt-dlp,
 # security) списком аргументов, без оболочки; urlopen — только на адреса, собранные в коде (https
-# API и демон CDP на 127.0.0.1), не на адреса из ввода
+# API), не на адреса из ввода
 "src/media_transcribe/adapters/**" = ["S603", "S607", "S310"]
-# tools — перенесены из expert-corpus как есть: ленивые импорты после sys.path (запуск `python3 -I`), строки JS
-# для демона CDP и ветки отказа в trash() не переписываем ради линтера
-"tools/**" = ["S603", "S607", "S310", "E501", "PLC0415", "PLR0911", "TID251"]
+# генератор справки импортирует пакет лениво: окружение ширины и цвета задаётся на время вызова
+"tools/gen-cli-ref.py" = ["PLC0415"]
 
 [tool.importlinter]
 root_package = "media_transcribe"
 include_external_packages = true
 
 [[tool.importlinter.contracts]]
-name = "Слои: core ← app ← adapters/cli/lib"
+name = "Слои: core ← app ← adapters/cli"
 type = "layers"
-layers = ["media_transcribe.cli | media_transcribe.lib", "media_transcribe.adapters", "media_transcribe.app", "media_transcribe.core"]
+layers = ["media_transcribe.cli", "media_transcribe.adapters", "media_transcribe.app", "media_transcribe.core"]
 
 [[tool.importlinter.contracts]]
 name = "core без ввода-вывода"

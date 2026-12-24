@@ -55,6 +55,7 @@ HINTS: Final[dict[str, Hint]] = {
     E.SHAPE: Hint("Krisp ответил в неожиданном виде, очередь на паузе: media-transcribe doctor, затем resume после разбора.", False),
     E.NOT_LOGGED_IN: Hint("Войдите в Krisp (или YouTube) в Chrome владельца и выполните media-transcribe resume.", False),
     E.KRISP_NO_SPACE: Hint("Освободите место в Krisp (media-transcribe krisp space) и выполните media-transcribe resume.", False),
+    E.KRISP_NOT_CONFIGURED: Hint("Krisp не подключён: добавьте ключ (docs/install.md, шаг 4) и выполните media-transcribe retry <номер>; локальный движок появится позже.", False),
     E.DISK_FULL: Hint("Освободите место на диске Mac и выполните media-transcribe resume.", False),
     E.NO_BRIDGE: Hint("Мост браузера не отвечает: media-transcribe doctor, затем media-transcribe resume.", False),
     E.AMBIGUOUS_PROFILE: Hint("Мост стоит в нескольких профилях Chrome: привяжите один (media-transcribe doctor), затем resume.", False),

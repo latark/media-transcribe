@@ -37,6 +37,11 @@ def socket_dir() -> Path:
     return Path(os.environ.get("BRIDGE_DIR") or Path.home() / ".local" / "state" / "browser-bridge")
 
 
+def installed(directory: Path) -> bool:
+    """Мост на этой машине подключали: его папка сокетов есть (при закрытом Chrome она остаётся)."""
+    return directory.is_dir()
+
+
 def browser() -> str:
     return os.environ.get("BRIDGE_BROWSER") or "chrome"
 
