@@ -35,7 +35,8 @@
         "side": null,
         "engine": null,
         "model": null,
-        "engine_fallback": null
+        "engine_fallback": null,
+        "model_fallback": null
       },
       "registry": {
         "key": "youtube:AbCdEfGhI_-",
@@ -63,7 +64,8 @@
           "1": "Спикер 1"
         },
         "engine": "subtitles",
-        "engine_fallback": null
+        "engine_fallback": null,
+        "model_fallback": null
       }
     }
   }

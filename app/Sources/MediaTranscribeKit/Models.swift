@@ -132,6 +132,8 @@ public nonisolated struct Job: Codable, Sendable, Equatable, Identifiable {
   public var model: String?
   /// Krisp отказал — задание расшифровано на Mac; иначе `nil`.
   public var engineFallback: EngineFallback?
+  /// Parakeet не хватило памяти — задание дорасшифровано GigaAM (`reason` — почему); иначе `nil`.
+  public var modelFallback: EngineFallback?
 
   /// Обязателен только `id`; остальное — с умолчаниями, чтобы лишнее или пропавшее поле не роняло список.
   public init(from decoder: any Decoder) throws {
@@ -157,12 +159,14 @@ public nonisolated struct Job: Codable, Sendable, Equatable, Identifiable {
     engine = c.lenient(String.self, .engine)
     model = c.lenient(String.self, .model)
     engineFallback = c.lenient(EngineFallback.self, .engineFallback)
+    modelFallback = c.lenient(EngineFallback.self, .modelFallback)
   }
 
   enum CodingKeys: String, CodingKey {
     case id, key, title, url, source, state, frames, attempt, error, created, updated, duration
     case duplicate, side, engine, model
     case engineFallback = "engine_fallback"
+    case modelFallback = "model_fallback"
     case pauseReason = "pause_reason"
     case stepProgress = "step_progress"
     case stepLabel = "step_label"
@@ -175,7 +179,8 @@ public nonisolated struct Job: Codable, Sendable, Equatable, Identifiable {
     frames: String = "slides", attempt: Int = 0, error: JobError? = nil,
     created: String = "", updated: String = "", outDir: String? = nil, duration: Double? = nil,
     pauseReason: String? = nil, duplicate: RegistryMatch? = nil, side: JobSide? = nil,
-    engine: String? = nil, model: String? = nil, engineFallback: EngineFallback? = nil
+    engine: String? = nil, model: String? = nil, engineFallback: EngineFallback? = nil,
+    modelFallback: EngineFallback? = nil
   ) {
     self.id = id
     self.key = key
@@ -198,6 +203,7 @@ public nonisolated struct Job: Codable, Sendable, Equatable, Identifiable {
     self.engine = engine
     self.model = model
     self.engineFallback = engineFallback
+    self.modelFallback = modelFallback
   }
 
   /// Задание закончилось и дальше не двигается само.

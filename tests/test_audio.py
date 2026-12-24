@@ -1,4 +1,4 @@
-"""Порт `Audio` службы (adapters/audio.py): параметры как у make_audio, формат mp3 явно, коды ошибок ffmpeg."""
+"""Порт `Audio` службы (adapters/audio.py): параметры `ffmpeg.AUDIO_ARGS`, формат mp3 явно, коды ошибок ffmpeg."""
 
 import os
 from pathlib import Path
@@ -11,7 +11,7 @@ from media_transcribe.core import errors as E
 from media_transcribe.core.errors import MTError
 
 
-def test_command_same_args_as_make_audio() -> None:
+def test_command_uses_audio_args() -> None:
     cmd = audio.command(Path("/j/media.mp4"), Path("/j/audio.mp3.part"))
     assert cmd[cmd.index("-i") + 1] == "/j/media.mp4"
     i = cmd.index("-vn")

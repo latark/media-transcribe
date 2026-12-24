@@ -10,11 +10,19 @@
   `local` (по умолчанию) — это задание расшифровать на Mac и пометить почему (`engine_fallback` в `meta.json`,
   результат, уведомление); `pause` — пауза очереди, как до ADR 0009. Действует только при `engine` = `auto`:
   выбранный явно Krisp не подменяется молча.
-- Настройка `local_model`: `parakeet` (по умолчанию, Parakeet TDT v3 на MLX) или `gigaam` (GigaAM v3, ONNX).
-  Замер 25.12.2026 на записях владельца: точность одна (WER 2,1–2,4 %); Parakeet ~6 мин на час звука и до 5,4 ГБ
-  памяти, GigaAM ~18 мин и 1,1–1,3 ГБ.
+- Настройка `local_model`: `auto` (по умолчанию) — модель по свободной памяти в момент старта шага расшифровки
+  (`pick_model`), `parakeet` (Parakeet TDT v3 на MLX) или `gigaam` (GigaAM v3, ONNX) — всегда эта. Замер 25.12.2026
+  на записях владельца: точность одна (WER 2,1–2,4 %); Parakeet ~6 мин на час звука и до 5,4 ГБ памяти, GigaAM
+  ~18 мин и 1,1–1,3 ГБ.
+- Правило `auto` (решение владельца 25.12.2026): Mac с памятью не больше `SMALL_MAC` — всегда GigaAM; Parakeet —
+  если доступно не меньше `MEMORY_NEED[parakeet]` при давлении памяти macOS «норма», не меньше порога плюс
+  `PRESSURE_WARN_MARGIN` при «предупреждении» (на Mac владельца уровень скачет между 1 и 2 и в обычной работе); при
+  «критично» или неизвестном давлении — не Parakeet. Иначе сразу GigaAM, без ожидания.
+  Готова только одна модель — она. Выбранная модель пишется в `meta.json` и до конца задания не меняется; не
+  хватило памяти Parakeet при загрузке или работе — один повтор на GigaAM (`model_fallback`, `out_of_memory`).
 """
 
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final
@@ -32,13 +40,24 @@ ON_FAILURE_LOCAL, ON_FAILURE_PAUSE = "local", "pause"
 FAILURES: Final[tuple[str, ...]] = (ON_FAILURE_LOCAL, ON_FAILURE_PAUSE)
 PARAKEET, GIGAAM = "parakeet", "gigaam"
 MODELS: Final[tuple[str, ...]] = (PARAKEET, GIGAAM)
-DEFAULTS: Final[dict[str, str]] = {ENGINE_SETTING: AUTO, FAILURE_SETTING: ON_FAILURE_LOCAL, MODEL_SETTING: PARAKEET}
-CHOICES: Final[dict[str, tuple[str, ...]]] = {ENGINE_SETTING: ENGINES, FAILURE_SETTING: FAILURES, MODEL_SETTING: MODELS}
+MODEL_AUTO: Final = "auto"
+MODEL_CHOICES: Final[tuple[str, ...]] = (MODEL_AUTO, *MODELS)
+DEFAULTS: Final[dict[str, str]] = {ENGINE_SETTING: AUTO, FAILURE_SETTING: ON_FAILURE_LOCAL, MODEL_SETTING: MODEL_AUTO}
+CHOICES: Final[dict[str, tuple[str, ...]]] = {
+    ENGINE_SETTING: ENGINES,
+    FAILURE_SETTING: FAILURES,
+    MODEL_SETTING: MODEL_CHOICES,
+}
 
 # Сколько свободной памяти нужно до загрузки модели, байт: пик замера 25.12.2026 (Parakeet 5,4 ГБ на куске 120 с,
 # GigaAM 1,3 ГБ) с запасом. Меньше — задание ждёт, а не роняет Mac (M3 с 16 ГБ в замере память исчерпал).
+# Пороги выбора `auto` — здесь же, одно место (предварительные: замер Parakeet на меньших кусках и в bf16 ещё идёт).
 GB: Final = 1 << 30
 MEMORY_NEED: Final[dict[str, int]] = {PARAKEET: 6 * GB, GIGAAM: 2 * GB}
+SMALL_MAC: Final = 8 * GB  # памяти у Mac не больше — `auto` всегда берёт GigaAM: Parakeet загнал бы его в подкачку
+# Давление памяти macOS (`kern.memorystatus_vm_pressure_level`): 1 — норма, 2 — предупреждение, 4 — критично.
+PRESSURE_NORMAL, PRESSURE_WARN, PRESSURE_CRITICAL = 1, 2, 4
+PRESSURE_WARN_MARGIN: Final = 1 * GB  # при «предупреждении» Parakeet нужно больше на этот запас
 
 # Отказ Krisp, после которого `auto` с `krisp_failure` = `local` расшифровывает задание на Mac: системные ошибки
 # Krisp и моста и «ключа нет». Остальные (сеть, 5xx) — обычный повтор шага Krisp.
@@ -56,7 +75,7 @@ class Conf:
 
     mode: str = AUTO
     on_failure: str = ON_FAILURE_LOCAL
-    model: str = PARAKEET
+    model: str = MODEL_AUTO
     krisp_down_until: float | None = None
 
     def krisp_down(self, now: float) -> bool:
@@ -94,6 +113,12 @@ def falls_back(mode: str, on_failure: str, code: str) -> bool:
     return mode == AUTO and on_failure == ON_FAILURE_LOCAL and code in FALLBACK_CODES
 
 
+def model_meta(setting: str) -> dict[str, str]:
+    """Поля модели для `meta.json` при выборе движка на Mac: ручная модель пишется сразу (`model`), у `auto` — только
+    `model_setting`: модель выберет шаг расшифровки по памяти (`pick_model`)."""
+    return {"model": setting, "model_setting": setting} if setting in MODELS else {"model_setting": MODEL_AUTO}
+
+
 def memory_need(model: str) -> int:
     """Свободной памяти, байт, нужно до загрузки модели (`MEMORY_NEED`)."""
     return MEMORY_NEED.get(model, MEMORY_NEED[PARAKEET])
@@ -118,12 +143,81 @@ def local_words(words: Sequence[Mapping[str, Any]], model: str, lang: str, durat
     }
 
 
-def memory_available(sysctl: str) -> int | None:
-    """Вывод `sysctl -n kern.memorystatus_level hw.memsize` → сколько памяти можно занять, байт: доля свободной
-    памяти по оценке ядра (та же, что у `memory_pressure`: свободная, вытесняемая и сжимаемая), умноженная на объём.
-    Вывод не тот — None (проверка памяти не держит задание)."""
-    parts = sysctl.split()
-    if len(parts) != 2 or not all(p.isdigit() for p in parts):
+@dataclass(frozen=True, slots=True)
+class Memory:
+    """Память Mac на сейчас: `available` — свободная, неактивная и спекулятивная (`vm_stat`), байт; `total` — объём
+    (`hw.memsize`); `pressure` — уровень давления macOS (`PRESSURE_NORMAL` — норма). Не прочиталось — None."""
+
+    available: int | None
+    total: int | None = None
+    pressure: int | None = None
+
+
+def candidates(setting: str) -> tuple[str, ...]:
+    """Модели, которые может взять настройка `local_model`: у `auto` — обе, у ручного выбора — одна."""
+    return (setting,) if setting in MODELS else MODELS
+
+
+def pick_model(setting: str, ready: Sequence[str], mem: Memory) -> str | None:
+    """Модель задания по настройке `local_model` (правило `auto` — в шапке модуля). `ready` — готовые модели.
+    None — взять нечего (ни одна не готова)."""
+    if setting in MODELS:
+        return setting
+    got = [m for m in MODELS if m in ready]
+    if len(got) <= 1:
+        return got[0] if got else None
+    if mem.total is not None and mem.total <= SMALL_MAC:
+        return GIGAAM
+    # давление «критично» или не прочиталось — не Parakeet: его берём только при уверенности, что память есть
+    margin = {PRESSURE_NORMAL: 0, PRESSURE_WARN: PRESSURE_WARN_MARGIN}.get(mem.pressure or 0)
+    if margin is None or mem.available is None:
+        return GIGAAM
+    return PARAKEET if mem.available >= MEMORY_NEED[PARAKEET] + margin else GIGAAM
+
+
+# Признаки нехватки памяти в последних строках stderr процесса расшифровки: MemoryError Python (код 3 процесса),
+# отказ выделения в Metal у MLX (`[metal::malloc]`, `Insufficient Memory`), C++ `std::bad_alloc`, onnxruntime.
+_OOM_MARKERS: Final = (
+    "memoryerror",
+    "не хватило памяти",
+    "[metal::malloc]",
+    "insufficient memory",
+    "outofmemory",
+    "out of memory",
+    "bad_alloc",
+    "unable to allocate",
+    "failed to allocate",
+)
+OOM_EXIT: Final = 3  # код процесса расшифровки на MemoryError (adapters/asr_worker.py)
+
+
+def out_of_memory(returncode: int, stderr: str) -> str | None:
+    """Процесс расшифровки упал от нехватки памяти? Причина одной строкой или None (другая ошибка). Убит сигналом
+    (код < 0: macOS при нехватке памяти убивает процесс, Metal — `SIGABRT`) — тоже нехватка."""
+    text = stderr.lower()
+    if returncode == OOM_EXIT or any(m in text for m in _OOM_MARKERS):
+        return "не хватило памяти"
+    if returncode < 0:
+        return f"процесс убит сигналом {-returncode}"
+    return None
+
+
+def parse_vm_stat(text: str) -> int | None:
+    """Вывод `vm_stat` → доступная память, байт: свободные, неактивные и спекулятивные страницы. Не тот — None."""
+    size = re.search(r"page size of (\d+) bytes", text)
+    if size is None:
         return None
-    level, total = int(parts[0]), int(parts[1])
-    return total * min(level, 100) // 100 if total > 0 else None
+    pages: dict[str, int] = {}
+    for name, count in re.findall(r"^Pages (free|inactive|speculative):\s+(\d+)\.?$", text, re.MULTILINE):
+        pages[name] = int(count)
+    if len(pages) != 3:
+        return None
+    return sum(pages.values()) * int(size.group(1))
+
+
+def parse_sysctl(text: str) -> tuple[int | None, int | None]:
+    """Вывод `sysctl -n hw.memsize kern.memorystatus_vm_pressure_level` → (объём, давление); строка не число — None."""
+    parts = text.split()
+    nums = [int(p) if p.isdigit() else None for p in parts[:2]] + [None, None]
+    total = nums[0] or None
+    return total, nums[1]

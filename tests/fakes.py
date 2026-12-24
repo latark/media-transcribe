@@ -8,6 +8,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from media_transcribe.app.ports import JSON, KrispOps, Ports, Probe, Silences, StepContext
+from media_transcribe.core.engine import Memory
 
 RESOURCE = {
     "probe": "net",
@@ -85,8 +86,12 @@ class Fakes:
         self.title = title
         self.local = local  # есть ли у службы расшифровка на Mac (порт `LocalAsr`)
         self.krisp_configured = krisp_configured  # ответ Transcriber.configured
-        self.local_ready: str | None = None  # ответ LocalAsr.ready: None — модель готова
-        self.free: list[int | None] = []  # ответы LocalAsr.free_memory по очереди; кончились — None (неизвестно)
+        self.local_ready: str | None = None  # ответ LocalAsr.ready всех моделей: None — готова
+        self.not_ready: dict[str, str] = {}  # ответ LocalAsr.ready одной модели (поверх local_ready)
+        self.free: list[int | None] = []  # доступная память в ответах LocalAsr.memory по очереди; кончились — available
+        self.available: int | None = 12 * 1024**3
+        self.total: int | None = 16 * 1024**3  # объём памяти Mac (hw.memsize)
+        self.pressure: int | None = 1  # давление памяти: 1 — норма, 2 — предупреждение, 4 — критично
         self.local_words: list[JSON] | None = None  # слова процесса модели; нет — три синтетических
         self.local_models: list[str] = []
         self.sleep = sleep
@@ -215,23 +220,24 @@ class FakeTranscriber:
 
 
 class FakeLocal:
-    """Расшифровка на Mac без модели: слова — синтетика, память — по списку `Fakes.free`."""
+    """Расшифровка на Mac без модели: слова — синтетика, память — по списку `Fakes.free`, сбой —
+    `Fakes.fail["local"]`."""
 
     def __init__(self, f: Fakes) -> None:
         self.f = f
 
     def ready(self, model: str) -> str | None:
-        return self.f.local_ready
+        return self.f.not_ready.get(model, self.f.local_ready)
 
-    def free_memory(self) -> int | None:
-        return self.f.free.pop(0) if self.f.free else None
+    def memory(self) -> Memory:
+        return Memory(self.f.free.pop(0) if self.f.free else self.f.available, self.f.total, self.f.pressure)
 
     def transcribe(self, audio: Path, work: Path, model: str, ctx: StepContext) -> JSON:
         assert audio.is_file()
         assert work.is_dir()
         ctx.progress(0.5, "Расшифровываю на Mac: кусок 1 из 1")
-        self.f.hit("local")
         self.f.local_models.append(model)
+        self.f.hit("local")
         words = self.f.local_words
         if words is None:
             words = [

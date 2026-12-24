@@ -29,7 +29,9 @@ media-transcribe doctor --json                                   # что не �
 исходный файл в папке результата). `--wait` ждёт по событиям службы, без опроса; `--json` — один объект в stdout
 (`ok`, `schema`, `contract`, при сбое `error.code`, `error.message`, `error.hint`, `error.retryable`).
 Расшифровывает служба на Mac или в Krisp (настройка владельца `engine`); какой движок дал текст — `result.engine`
-в `show --json`, пометка «на Mac вместо Krisp» — `result.engine_fallback`. Настройки движка не меняй без просьбы.
+в `show --json`, пометка «на Mac вместо Krisp» — `result.engine_fallback`, «GigaAM вместо Parakeet» (не хватило
+памяти) — `result.model_fallback`. Модель на Mac служба выбирает сама по свободной памяти. Настройки движка не
+меняй без просьбы.
 
 ## Ошибки в `--json`
 

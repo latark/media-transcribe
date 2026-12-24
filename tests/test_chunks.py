@@ -9,7 +9,6 @@ from typing import Any
 
 import pytest
 
-from media_transcribe.adapters import ffmpeg
 from media_transcribe.core import chunks, krisp_tree, quality, transcript
 from media_transcribe.core import errors as E
 from media_transcribe.core.errors import MTError
@@ -55,8 +54,8 @@ def test_window_scales_with_small_limit() -> None:
     assert chunks.plan(10.0, [(1.0, 1.5), (3.2, 3.8)], 4)[0] == (0.0, 3.5)
 
 
-def test_same_limit_as_expert_corpus_path() -> None:
-    assert chunks.KRISP_CHUNK == ffmpeg.KRISP_CHUNK == 7200
+def test_krisp_chunk_is_two_hours() -> None:
+    assert chunks.KRISP_CHUNK == 7200
 
 
 # --- конец речи и тихие куски ---

@@ -5,8 +5,7 @@ description = "Видео и звук по ссылке → расшифровк
 requires-python = ">=3.12"
 dependencies = [
   "yt-dlp[default,curl-cffi]>=2026.12.6",  # curl-cffi: TikTok и Instagram без неё отдают заглушку для ботов
-  "pyyaml>=6.0",  # people.yaml вызывающего в rutube_mirror
-  "pillow>=13.0.0",  # кадры слайдов (adapters/slide_frames.py)
+  "pillow>=13.0.0",  # кадры слайдов (core/frames.py, adapters/frames.py)
   "numpy>=2.5.4",
   "ocrmac>=1.0.0; sys_platform == 'darwin'",  # режим кадров describe: OCR через Apple Vision
 ]
@@ -27,7 +26,6 @@ dev = [
   "pyright>=1.1.414",
   "ruff>=0.17.3",
   "import-linter>=2.3",
-  "types-pyyaml>=6.0",
   "pytest-timeout>=2.4",
   "pytest-cov>=7.0",
 ]
@@ -71,9 +69,6 @@ max-complexity = 15
 "tests/**" = ["S101", "PLR2004", "S603", "S607", "TID251"]
 # сама точка запуска
 "src/media_transcribe/adapters/proc.py" = ["TID251"]
-# скрипт идёт внутри группы вызова `ffmpeg.make_slides` (`proc.call`): его ffmpeg в той же группе и гасится вместе с ней;
-# своя группа у ffmpeg здесь вредна — группа вызова его не достала бы. Предел времени задан.
-"src/media_transcribe/adapters/slide_frames.py" = ["TID251"]
 # процесс расшифровки идёт в своём окружении (Python 3.12, `setup`) без пакета media_transcribe; его ffmpeg — внутри
 # группы вызова `proc.run` службы и гасится вместе с ней, предел времени задан
 "src/media_transcribe/adapters/asr_worker.py" = ["TID251"]

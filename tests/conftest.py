@@ -1,6 +1,7 @@
 """Общие фикстуры тестов."""
 
 import contextlib
+import json
 import shutil
 import sqlite3
 import tempfile
@@ -11,7 +12,10 @@ from typing import Any
 import pytest
 
 from media_transcribe.adapters import chrome_profile, krisp_api
+from media_transcribe.adapters.local_asr import MacAsr
 from media_transcribe.adapters.store import SQLiteStore
+from media_transcribe.core import engine
+from media_transcribe.core import local_asr as rules
 
 
 @pytest.fixture
@@ -53,14 +57,29 @@ def bridge_and_krisp_present(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) ->
 
 @pytest.fixture(autouse=True)
 def asr_ready(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
-    """Расшифровка на Mac «поставлена» в пустой папке теста (MT_ASR): окружение и обе модели отмечены готовыми.
-    Настоящее окружение `~/.local/share/media-transcribe` тесты не видят; тесты без него задают своё."""
+    """Расшифровка на Mac «поставлена» в пустой папке теста (MT_ASR, кэш Hugging Face — HF_HUB_CACHE рядом):
+    окружение, снимки обеих моделей закреплённого размера (разреженные файлы: на диске почти ничего) и отметки
+    `setup` с их размером и временем — `verify` их не читает. Настоящие `~/.local/share/media-transcribe` и
+    `~/.cache/huggingface` тесты не видят; тесты без них задают своё."""
     root = tmp_path / "asr-ready"
+    cache = tmp_path / "hf-cache"
+    for key in ("HF_HOME", "HUGGINGFACE_HUB_CACHE", "XDG_CACHE_HOME"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("HF_HUB_CACHE", str(cache))
+    monkeypatch.setenv("MT_ASR", str(root))
     (root / "asr-venv" / "bin").mkdir(parents=True, exist_ok=True)
     (root / "asr-venv" / "bin" / "python").write_text("", encoding="utf-8")
-    for model in ("parakeet", "gigaam"):
-        (root / f"ready-{model}.json").write_text("{}", encoding="utf-8")
-    monkeypatch.setenv("MT_ASR", str(root))
+    asr = MacAsr(root, cache)
+    for model in engine.MODELS:
+        snap = asr.snapshot(model, cache)
+        snap.mkdir(parents=True, exist_ok=True)
+        for name, (size, _sha) in rules.MODEL_FILES[model].items():
+            with (snap / name).open("wb") as f:
+                f.truncate(size)
+        repo, revision = rules.MODEL_REPOS[model]
+        mark = {"model": model, "repo": repo, "revision": revision, "cache": str(cache),
+                "files": asr.stamp(model, cache)}  # fmt: skip
+        asr.marker(model).write_text(json.dumps(mark), encoding="utf-8")
     return root
 
 

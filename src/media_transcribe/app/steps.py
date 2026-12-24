@@ -24,13 +24,13 @@ from typing import Protocol, cast
 
 from ..core import chunks, cooldown, engine, jobkey, language, quality, transcript
 from ..core import errors as E
-from ..core.errors import MTError, RateLimited, StepInterrupted
+from ..core.errors import MTError, OutOfMemory, RateLimited, StepInterrupted
 from ..core.jobs import JSON, Job
 from ..core.states import State, next_state
 from . import jobfiles as F
 from . import result
 from .paths import Paths
-from .ports import Ports
+from .ports import LocalAsr, Ports
 
 S = State
 
@@ -148,6 +148,10 @@ class StepHost(Protocol):
         ...
 
     def now(self) -> float: ...
+
+    def iso(self, t: float | None = None) -> str: ...
+
+    def alert(self, level: str, code: str, title: str, body: str, job: int | None = None) -> None: ...
 
 
 MEMORY_POLL = 30.0  # с между проверками свободной памяти перед загрузкой модели
@@ -305,11 +309,11 @@ class Steps:
         ready = mode == engine.AUTO and not conf.krisp_down(self._host.now()) and configured
         # Mac годится, если модель готова; без ключа Krisp — в любом случае: шаг расшифровки скажет, что поставить.
         lp = self._ports.local
-        local = lp is not None and (lp.ready(conf.model) is None or not configured)
+        local = lp is not None and (any(lp.ready(m) is None for m in engine.candidates(conf.model)) or not configured)
         eng = engine.resolve(mode, krisp_ready=ready, local_ready=local)
         meta = {**meta, "engine": eng, "engine_mode": mode}
         if eng == engine.LOCAL:
-            meta["model"] = conf.model
+            meta.update(engine.model_meta(conf.model))
         F.write_json(path, meta)
         return eng
 
@@ -364,21 +368,46 @@ class Steps:
         F.write_json(d / "words.json", chunks.merge(parts, total, lang))
 
     def transcribing_local(self, job: Job, d: Path, run: Run) -> None:
-        """Расшифровка на Mac: процесс модели в своём окружении (`ports.LocalAsr`). Перед загрузкой модели — ждёт
-        свободной памяти (`engine.memory_need`): на Mac с 16 ГБ модель рядом с браузером память исчерпала."""
+        """Расшифровка на Mac: процесс модели в своём окружении (`ports.LocalAsr`). Модель выбирается здесь, один раз
+        на задание (`engine.pick_model`, настройка `local_model`), и пишется в `meta.json`. Перед загрузкой модели шаг
+        ждёт свободной памяти (`engine.memory_need`): на Mac с 16 ГБ модель рядом с браузером память исчерпала.
+        Parakeet, выбранному `auto`, не хватило памяти — один повтор на GigaAM (`model_fallback` в `meta.json`)."""
         if (d / "words.json").is_file():
             return
         local = self._ports.local
         if local is None:
             raise MTError(E.LOCAL_NOT_READY, "в этой службе нет расшифровки на Mac — выберите движок krisp")
         meta = F.read_json_or_empty(d / "meta.json")
-        model = str(meta.get("model") or self._host.engine_conf().model)
-        why = local.ready(model)
-        if why:
-            raise MTError(E.LOCAL_NOT_READY, why)
-        self._wait_memory(local.free_memory, engine.memory_need(model), run)
+        setting = str(meta.get("model_setting") or "")
+        model = str(meta.get("model") or "")
+        if model not in engine.MODELS:  # модель ещё не выбрана (`auto`) — выбрать по памяти и записать
+            setting = engine.value(engine.MODEL_SETTING, self._host.engine_conf().model)
+            model = self._pick_model(local, setting, run)
+            meta = {**meta, "model": model, "model_setting": setting}
+            F.write_json(d / "meta.json", meta)
+        else:
+            why = local.ready(model)
+            if why:
+                raise MTError(E.LOCAL_NOT_READY, why)
+            self._wait_memory(local, model, run)
         work = F.fresh_dir(d / "asr.part")
-        got = local.transcribe(d / "audio.mp3", work, model, run)
+        try:
+            got = local.transcribe(d / "audio.mp3", work, model, run)
+        except OutOfMemory as exc:
+            if not (model == engine.PARAKEET and setting == engine.MODEL_AUTO and local.ready(engine.GIGAAM) is None):
+                raise
+            model = engine.GIGAAM
+            fallback: JSON = {"from": engine.PARAKEET, "reason": exc.reason, "message": exc.message,
+                              "at": self._host.iso()}  # fmt: skip
+            meta = {**meta, "model": model, "model_fallback": fallback}
+            F.write_json(d / "meta.json", meta)  # повтор шага после сбоя возьмёт GigaAM: модель записана
+            self._host.alert(
+                "warning", E.INTERNAL, "Parakeet не хватило памяти — расшифровываю GigaAM",
+                f"{job.title}: {exc.message}", job.id,
+            )  # fmt: skip
+            self._wait_memory(local, model, run)
+            work = F.fresh_dir(d / "asr.part")
+            got = local.transcribe(d / "audio.mp3", work, model, run)
         raw = got.get("words")
         items = cast(list[JSON], raw) if isinstance(raw, list) else []
         plan = F.read_json_or_empty(d / "audio.json")
@@ -386,16 +415,38 @@ class Steps:
         F.write_json(d / "words.json", engine.local_words(items, model, F.job_lang(job, meta), seconds))
         shutil.rmtree(work, ignore_errors=True)
 
-    def _wait_memory(self, free: Callable[[], int | None], need: int, run: Run) -> None:
-        """Ждёт, пока свободной памяти станет не меньше `need`; ход виден в меню, отмена прерывает ожидание."""
+    def _pick_model(self, local: LocalAsr, setting: str, run: Run) -> str:
+        """Модель `auto` по памяти на сейчас; даже GigaAM не помещается — ждёт и выбирает заново на каждом опросе
+        (освободилось много — может взять и Parakeet). Ни одной готовой модели — `LOCAL_NOT_READY`."""
+        why = {m: local.ready(m) for m in engine.candidates(setting)}
+        ready = [m for m, w in why.items() if w is None]
+        if not ready:
+            raise MTError(E.LOCAL_NOT_READY, next((w for w in why.values() if w), "модель на Mac не готова"))
         while True:
-            have = free()
-            if have is None or have >= need:
-                return
-            gb = engine.GB
-            run.progress(None, f"Жду свободной памяти: нужно {need / gb:.0f} ГБ, свободно {have / gb:.1f} ГБ")
-            if run.stop.wait(self.memory_poll):
-                raise StepInterrupted("ожидание памяти: задание на паузе или отменено")
+            mem = local.memory()
+            model = engine.pick_model(setting, ready, mem)
+            if model is None:  # не бывает: готовая есть; на случай правки правила — та же ошибка
+                raise MTError(E.LOCAL_NOT_READY, "модель на Mac не готова")
+            if not self._short(model, mem.available, run):
+                return model
+
+    def _wait_memory(self, local: LocalAsr, model: str, run: Run) -> None:
+        """Ждёт, пока доступной памяти станет не меньше нужного модели `model`; ход виден в меню, отмена прерывает."""
+        while self._short(model, local.memory().available, run):
+            pass
+
+    def _short(self, model: str, have: int | None, run: Run) -> bool:
+        """Памяти для `model` мало: подпись «жду свободной памяти», пауза опроса и True. Хватает или неизвестно —
+        False сразу (проверка памяти задание не держит). Отмена или пауза задания во время ожидания —
+        `StepInterrupted`."""
+        need = engine.memory_need(model)
+        if have is None or have >= need:
+            return False
+        gb = engine.GB
+        run.progress(None, f"Жду свободной памяти: нужно {need / gb:.0f} ГБ, свободно {have / gb:.1f} ГБ")
+        if run.stop.wait(self.memory_poll):
+            raise StepInterrupted("ожидание памяти: задание на паузе или отменено")
+        return True
 
     def verifying(self, job: Job, d: Path, run: Run) -> None:
         # Проверка качества (core/quality.py) — до уборки: в корзину Krisp встреча уходит только после неё.

@@ -17,7 +17,7 @@ from media_transcribe.adapters import ytdlp
 from media_transcribe.adapters.ffmpeg import ProbeError
 from media_transcribe.app.ports import JSON, Probe, StepContext
 from media_transcribe.core import errors as E
-from media_transcribe.core.errors import MediaError, MTError
+from media_transcribe.core.errors import MediaError, MTError, RateLimited
 
 YT = "https://www.youtube.com/watch?v=AbCdEfGhI_-"
 RUTUBE = "https://rutube.ru/video/0123456789abcdef0123456789abcdef/"
@@ -222,14 +222,17 @@ class Cookies:
 
 
 def test_ytdlp_youtube_login_retry_with_cookies(tmp_path: Path) -> None:
-    run = Run(fail(BOT), ok('{"title": "Т"}'))
+    run = Run(fail(BOT), fail(BOT), ok('{"title": "Т"}'))
     cookies = Cookies(tmp_path)
     assert fx.YtDlpMedia(run, checked, cookies).probe(YT, QuietCtx()).title == "Т"
     assert not any(a.startswith("--cookies") for a in run.cmds[0])  # гость — без cookies и без моста
+    assert not any(a.startswith("--cookies") for a in run.cmds[1])  # другие клиенты — тоже гость
+    assert "youtube:player_client=tv,ios_producer" in run.cmds[1]
     assert cookies.asked == 1
     assert cookies.path is not None
-    assert run.cmds[1][run.cmds[1].index("--cookies") + 1] == str(cookies.path)
-    assert "--cookies-from-browser" not in run.cmds[1]
+    assert run.cmds[2][run.cmds[2].index("--cookies") + 1] == str(cookies.path)
+    assert "--cookies-from-browser" not in run.cmds[2]
+    assert not any("player_client" in a for a in run.cmds[2])  # с cookies — обычные клиенты yt-dlp
     assert not cookies.path.exists()  # файл убран после захода
 
 
@@ -242,28 +245,28 @@ def test_ytdlp_commands_use_cookies_file(tmp_path: Path) -> None:
 
 
 def test_ytdlp_fetch_login_retry_with_cookies(tmp_path: Path) -> None:
-    run = Run(fail(BOT), ok())
+    run = Run(fail(BOT), fail(BOT), ok())
     (tmp_path / "x").mkdir()
     cookies = Cookies(tmp_path / "x")
     dest = tmp_path / "dl"
     dest.mkdir()
     assert fx.YtDlpMedia(run, checked, cookies).fetch(YT, dest, QuietCtx()).name == "media.mp4"
-    assert "--cookies" not in run.cmds[0] and "--cookies" in run.cmds[1]
+    assert "--cookies" not in run.cmds[1] and "--cookies" in run.cmds[2]
     assert cookies.asked == 1
 
 
 def test_ytdlp_not_logged_in_stops_before_second_run(tmp_path: Path) -> None:
     """Мост: нет входа — NOT_LOGGED_IN с текстом для уведомления; yt-dlp второй раз не запускается."""
-    run = Run(fail(BOT))
+    run = Run(fail(BOT), fail(BOT))
     cookies = Cookies(tmp_path, MTError(E.NOT_LOGGED_IN, "YouTube: нет входа — войдите в Chrome в профиле youtube"))
     with pytest.raises(MTError) as e:
         fx.YtDlpMedia(run, checked, cookies).probe(YT, QuietCtx())
     assert e.value.code == E.NOT_LOGGED_IN and "профиле youtube" in e.value.message
-    assert len(run.cmds) == 1
+    assert len(run.cmds) == 2
 
 
 def test_ytdlp_bridge_error_keeps_its_code(tmp_path: Path) -> None:
-    run = Run(fail(BOT))
+    run = Run(fail(BOT), fail(BOT))
     cookies = Cookies(tmp_path, MTError(E.PROFILE_NOT_RUNNING, "мост: профиль не запущен"))
     with pytest.raises(MTError) as e:
         fx.YtDlpMedia(run, checked, cookies).probe(YT, QuietCtx())
@@ -278,10 +281,61 @@ def test_ytdlp_guest_success_never_asks_cookies(tmp_path: Path) -> None:
 
 
 def test_ytdlp_without_cookie_source_stays_guest() -> None:
-    run = Run(fail(BOT))
+    """Моста нет: гость и другие клиенты — и ошибка задания (очередь идёт дальше), а не остановка службы."""
+    run = Run(fail(BOT), fail(BOT))
     with pytest.raises(MTError) as e:
         fx.YtDlpMedia(run, checked).probe(YT, QuietCtx())
-    assert e.value.code == E.INTERNAL and len(run.cmds) == 1
+    assert e.value.code == E.INTERNAL and len(run.cmds) == 2
+
+
+def test_ytdlp_other_clients_pass_bot_check_without_cookies(tmp_path: Path) -> None:
+    run = Run(fail(BOT), ok('{"title": "Т"}'))
+    cookies = Cookies(tmp_path)
+    assert fx.YtDlpMedia(run, checked, cookies).probe(YT, QuietCtx()).title == "Т"
+    assert cookies.asked == 0
+    i = run.cmds[1].index("youtube:player_client=tv,ios_producer")
+    assert run.cmds[1][i - 1] == "--extractor-args" and i < run.cmds[1].index("--")
+
+
+def test_ytdlp_pot_step_runs_only_when_generator_is_set_up(tmp_path: Path) -> None:
+    pot = ["--plugin-dirs", "/p", "--extractor-args", "youtubepot-bgutilscript:server_home=/s"]
+    run = Run(fail(BOT), fail(BOT), ok('{"title": "Т"}'))
+    cookies = Cookies(tmp_path)
+    assert fx.YtDlpMedia(run, checked, cookies, lambda: pot).probe(YT, QuietCtx()).title == "Т"
+    assert cookies.asked == 0
+    third = run.cmds[2]
+    assert third[third.index("--plugin-dirs") : third.index("--plugin-dirs") + 4] == pot
+    assert "youtube:player_client=mweb,web;fetch_pot=always" in third
+    run = Run(fail(BOT), fail(BOT), ok('{"title": "Т"}'))
+    fx.YtDlpMedia(run, checked, cookies, list).probe(YT, QuietCtx())  # генератора нет: сразу cookies
+    assert cookies.asked == 1 and "--cookies" in run.cmds[2]
+
+
+@pytest.mark.parametrize("pot_ready", [False, True])
+def test_ytdlp_bot_check_then_429_never_uses_cookies(tmp_path: Path, pot_ready: bool) -> None:
+    """Сведения и скачивание: 429 на любой гостевой ступени — конец лестницы, cookies аккаунта не запрашиваются."""
+    rate = "ERROR: [youtube] x: HTTP Error 429: Too Many Requests"
+    pot = ["--plugin-dirs", "/p"] if pot_ready else []
+    replies = [fail(BOT), fail(BOT), fail(rate)] if pot_ready else [fail(BOT), fail(rate)]
+    run = Run(*replies)
+    cookies = Cookies(tmp_path)
+    with pytest.raises(RateLimited):
+        fx.YtDlpMedia(run, checked, cookies, lambda: pot).probe(YT, QuietCtx())
+    assert cookies.asked == 0 and len(run.cmds) == len(replies)
+    run = Run(*replies)
+    dest = tmp_path / "dl"
+    dest.mkdir()
+    with pytest.raises(RateLimited):
+        fx.YtDlpMedia(run, checked, cookies, lambda: pot).fetch(YT, dest, QuietCtx())
+    assert cookies.asked == 0
+
+
+def test_ytdlp_age_login_goes_straight_to_cookies(tmp_path: Path) -> None:
+    """«Подтвердите возраст» — не проверка на бота: другой клиент вход не заменит, сразу cookies."""
+    run = Run(fail("ERROR: [youtube] x: Sign in to confirm your age. This video may be inappropriate"), ok("{}"))
+    cookies = Cookies(tmp_path)
+    fx.YtDlpMedia(run, checked, cookies).probe(YT, QuietCtx())
+    assert cookies.asked == 1 and len(run.cmds) == 2 and "--cookies" in run.cmds[1]
 
 
 def test_ytdlp_cookies_only_for_youtube() -> None:
@@ -309,7 +363,7 @@ def test_ytdlp_errors_have_codes(stderr: str, code: str) -> None:
 
 def test_ytdlp_cookies_did_not_help_is_not_logged_in(tmp_path: Path) -> None:
     with pytest.raises(MTError) as e:
-        fx.YtDlpMedia(Run(fail(BOT), fail(BOT)), checked, Cookies(tmp_path)).probe(YT, QuietCtx())
+        fx.YtDlpMedia(Run(fail(BOT), fail(BOT), fail(BOT)), checked, Cookies(tmp_path)).probe(YT, QuietCtx())
     assert e.value.code == E.NOT_LOGGED_IN
     assert "профиле youtube" in e.value.message
 

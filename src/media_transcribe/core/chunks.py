@@ -25,7 +25,8 @@ from typing import Any, Final, cast
 
 from . import transcript
 
-KRISP_CHUNK: Final = 7200  # предел куска, с; тот же, что у `make_audio` для expert-corpus (adapters/ffmpeg.py)
+# предел куска, с: «Recording exceeds maximum duration» у Krisp на 4 ч 06 мин, 2 ч 08 мин — берёт
+KRISP_CHUNK: Final = 7200
 WINDOW_SECONDS: Final = 300.0  # где искать паузу для реза: последние 5 мин перед пределом
 END_EPS: Final = 0.5  # тишина «доходит до конца», если кончается не раньше чем за полсекунды до него
 MEETING_PREFIX: Final = "mt: "  # начало имени каждой встречи службы (`meeting_name`); по нему адаптер Krisp узнаёт свои

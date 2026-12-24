@@ -9,7 +9,8 @@ GigaAM v3), Krisp — необязательная разгрузка ([ADR 0009
 
 - Mac с macOS 15 или новее, Apple Silicon (на Intel не проверялось);
 - Homebrew: `ffmpeg`, `deno`; [uv](https://docs.astral.sh/uv/) (он сам ставит Python 3.14);
-- для расшифровки на Mac: ~6 ГБ на диске и один раз сеть (`media-transcribe setup`);
+- для расшифровки на Mac: ~3,5 ГБ на диске (обе модели в общем кэше Hugging Face) и один раз сеть
+  (`media-transcribe setup`);
 - по желанию: ключ Krisp Meeting API в Связке ключей;
 - по желанию: Chrome с расширением «Мост» (проект browser-bridge, отдельный репозиторий) — для слов со временем и
   уборки в Krisp; профиль Chrome со входом в YouTube — для роликов, где нужен вход;
@@ -31,7 +32,7 @@ make bootstrap                      # программы из Brewfile, uv sync,
 brew bundle --file Brewfile         # или: brew install ffmpeg deno
 uv sync
 uv run media-transcribe install     # служба: LaunchAgent, стартует при входе в систему
-uv run media-transcribe setup       # расшифровка на Mac: окружение и модель (один раз, нужна сеть)
+uv run media-transcribe setup       # расшифровка на Mac: окружение и обе модели (один раз, нужна сеть)
 uv run media-transcribe status      # ожидается: «очередь: работает; выполняется 0, ждёт 0»
 ```
 
@@ -60,9 +61,10 @@ media-transcribe show <номер|ссылка|файл> --json     # result.tra
 media-transcribe add <ссылка> --engine local --json  # движок только для этого задания
 ```
 
-`contract` — версия формы ответов (сейчас `1.1`): поля только добавляются, вторая цифра растёт. `result.engine` —
+`contract` — версия формы ответов (сейчас `1.2`): поля только добавляются, вторая цифра растёт. `result.engine` —
 чем получен текст (`subtitles`, `parakeet`, `gigaam`, `krisp`), `result.engine_fallback` — почему на Mac, а не в
-Krisp. Через сокет службы — [протокол](docs/reference/protocol.md). Krisp программе не нужен.
+Krisp, `result.model_fallback` — почему GigaAM, а не Parakeet (Parakeet не хватило памяти). Модель на Mac по
+умолчанию выбирается по свободной памяти (`local_model auto`). Через сокет службы — [протокол](docs/reference/protocol.md). Krisp программе не нужен.
 
 ## Дальше
 

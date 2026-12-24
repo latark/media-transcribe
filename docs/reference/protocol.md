@@ -9,10 +9,12 @@
 `tests/test_protocol_fixtures.py` проверяет по ним службу, `app/Tests/.../ProtocolFixturesTests.swift` — приложение.
 Меняется протокол — меняются таблица ниже и фикстура вместе.
 
-Версия формы ответов для сторонних программ — `contract` (`core/protocol.CONTRACT`, сейчас `1.1`): она есть в
+Версия формы ответов для сторонних программ — `contract` (`core/protocol.CONTRACT`, сейчас `1.2`): она есть в
 `status` и в каждом `--json` CLI рядом со `schema`. Меняется вторая цифра — поля только добавились; первая — поле
 убрано или поменяло смысл. `1.1` (25.12.2026, ADR 0009) добавила движок расшифровки: `engine` в `add`, `Job`,
-`Queue`, `Result` и настройках.
+`Queue`, `Result` и настройках. `1.2` (25.12.2026): `local_model` — ещё и `auto` (по умолчанию, выбор по
+свободной памяти в начале задания), `model_fallback` в `Job` и `Result` — GigaAM вместо Parakeet, которому не
+хватило памяти.
 
 ## Запросы клиента
 
@@ -23,7 +25,7 @@
 |---|---|---|
 | `hello` | `{"v": 1, "client": "bar\|cli"}` | `{"v": 1, "min_v": 1, "caps": ["check", "decide", "again", "keep_media", "lang", "space_cached", "show", "engine"], "server": "<версия пакета>"}` (п. 1); `engine` — служба знает движки расшифровки (ADR 0009) |
 | `add` | `{"target", "frames"?, "every"?, "subs"?, "title"?, "out"?, "now"?, "lang"?, "keep_media"?, "again"?, "check"?, "engine"?}` — `engine`: `auto`, `local` или `krisp` только для этого задания (иначе `BAD_REQUEST`; без него — настройка `engine`) | `{"job": Job, "existing": bool}`; с `check: true` и записью в реестре — `{"already": Registry}` без задания (см. «Реестр и дубли») |
-| `status` | `{}` | `{"contract": "1.1", "queue": Queue, "jobs": [Job]}` (последние 50) |
+| `status` | `{}` | `{"contract": "1.2", "queue": Queue, "jobs": [Job]}` (последние 50) |
 | `show` | `{"job": id}` или `{"target": "<ссылка или полный путь к файлу>"}` — ровно одно из двух | `{"key": str, "job": Job\|null, "registry": Registry\|null, "result": Result\|null}`. Только чтение, в сеть не ходит. По `target` ключ считается как у `add` (ссылка — нормализуется, файл — sha256), задание — живое с этим ключом или последнее из 50 недавних; запись реестра — по тому же ключу (она переживает `forget`). `result` — что лежит сейчас в папке результата (`job.out_dir`, иначе `registry.out_dir`); папки нет — `null`. Нет ни задания, ни записи — `NOT_FOUND`; ни одного, оба или пустой `target` — `BAD_REQUEST`; площадка не в белом списке — `NOT_ALLOWED`. Возможность `show` в `caps` |
 | `pause` | `{"job"?: id, "reason"?: "user\|power\|thermal"}` | `{}` (без `job` — вся очередь) |
 | `resume` | `{"job"?: id, "reason"?}` | `{}` |
@@ -36,8 +38,8 @@
 | `krisp_space` | `{"fresh"?: bool}` | `{"used_bytes": int, "meetings": int, "limit_bytes"?: int, "checked": iso}` (п. 12). Из кэша службы любой давности (`checked` — когда замерено): сама служба ходит в Krisp раз в 2 часа (решение владельца 10.12) и после пробы, корзины, выгрузки; `fresh: true` — замер сейчас (мост отвечает до ~10 с, клиенту — до 60 с). Кэша ещё нет — один замер на всех, кто спросил одновременно. Возможность `space_cached` в `caps` |
 | `krisp_probe` | `{"meeting"?: "<32 hex>"}` | `queue.krisp` после пробы (п. 13) |
 | `youtube_login` | `{}` | `{"logged_in": bool\|null, "reason": str\|null}` — `youtube.login` моста сразу, кэш `queue.youtube` обновляется. Сбой моста — не ошибка: `logged_in: null` и `reason` (профиль youtube не запущен — служба сама открывает его без окна и ждёт до 20 с; не вышло — причина вроде «Профиль youtube открыт, но мост не увидел его за 20 с», «Не удалось открыть Chrome в профиле youtube: …», «Профиль youtube не открылся, следующая попытка через N мин»; без адаптера запуска `PROFILE_NOT_RUNNING` — «Откройте Chrome в профиле youtube»; `AMBIGUOUS_PROFILE`/`WRONG_PROFILE` — «Мост: модуль youtube не привязан к профилю»; `NO_BRIDGE` — «Chrome не запущен или мост не установлен»). Нет входа — `false` и «YouTube: нет входа — войдите в Chrome в профиле youtube». Адаптера нет — `UNSUPPORTED`. Операции `chrome_profiles` больше нет (`UNSUPPORTED`): профиль выбирает мост |
-| `settings_get` | `{}` | `{"extra_hosts": [str], "krisp_limit_bytes": int (действующий), "krisp_limit_default_bytes": int, "known_sites": [{"site": str, "title": str, "domains": [str]}], "engine": "auto\|local\|krisp", "krisp_failure": "local\|pause", "local_model": "parakeet\|gigaam", "local_hint": str}`; `known_sites` — известные площадки белого списка в его порядке (только чтение; поле добавлено без смены версии, клиент без него обходится); `local_hint` — пусто, если расшифровка на Mac готова, иначе что сделать («выполните media-transcribe setup») |
-| `settings_set` | `{"key", "value"}` — ключи белого списка: `extra_hosts` (список доменов вида `example.org`: нижний регистр, повторы и пустое убираются; не домен — `BAD_REQUEST`; `null` или `[]` — убрать), `krisp_limit_bytes` (целое больше нуля; `null` — умолчание, тариф Core 10 ГБ; смена уходит в `queue.updated`), `engine` (`auto` — по умолчанию, `local`, `krisp`), `krisp_failure` (`local` — по умолчанию, `pause`), `local_model` (`parakeet` — по умолчанию, `gigaam`); у трёх последних `null` — умолчание, другое значение — `BAD_REQUEST`; новое значение действует с ближайшего задания, которое ещё не выбрало движок | `{}` |
+| `settings_get` | `{}` | `{"extra_hosts": [str], "krisp_limit_bytes": int (действующий), "krisp_limit_default_bytes": int, "known_sites": [{"site": str, "title": str, "domains": [str]}], "engine": "auto\|local\|krisp", "krisp_failure": "local\|pause", "local_model": "auto\|parakeet\|gigaam", "local_hint": str}`; `known_sites` — известные площадки белого списка в его порядке (только чтение; поле добавлено без смены версии, клиент без него обходится); `local_hint` — пусто, если расшифровка на Mac готова, иначе что сделать («выполните media-transcribe setup») |
+| `settings_set` | `{"key", "value"}` — ключи белого списка: `extra_hosts` (список доменов вида `example.org`: нижний регистр, повторы и пустое убираются; не домен — `BAD_REQUEST`; `null` или `[]` — убрать), `krisp_limit_bytes` (целое больше нуля; `null` — умолчание, тариф Core 10 ГБ; смена уходит в `queue.updated`), `engine` (`auto` — по умолчанию, `local`, `krisp`), `krisp_failure` (`local` — по умолчанию, `pause`), `local_model` (`auto` — по умолчанию, `parakeet`, `gigaam`); у трёх последних `null` — умолчание, другое значение — `BAD_REQUEST`; новое значение действует с ближайшего задания, которое ещё не выбрало движок | `{}` |
 | `subscribe` | `{}` | `{}` — дальше идут события |
 
 ## События (после `subscribe`)
@@ -59,8 +61,9 @@ Job   = {"id": int, "key": "youtube:abc", "title": str, "url": str|null, "source
          "duration": float|null (секунды, у `done` — из `audio.json`/`meta.json`; иначе null),
          "pause_reason": "user"|"duplicate"|null (только у `paused`), "duplicate": Registry|null (у ждущего решения),
          "side": {"step": "frames", "progress": 0..1|null, "label": str}|null (фоновая часть задания, пока идёт),
-         "engine": "krisp"|"local"|null (шаг звука ещё не выбрал), "model": "parakeet"|"gigaam"|null (у `local`),
-         "engine_fallback": Fallback|null}
+         "engine": "krisp"|"local"|null (шаг звука ещё не выбрал), "model": "parakeet"|"gigaam"|null (у `local`: какую модель взяло задание),
+         "engine_fallback": Fallback|null, "model_fallback": ModelFallback|null}
+ModelFallback = {"from": "parakeet", "reason": str (например «не хватило памяти»), "message": str, "at": ISO}
 Fallback = {"from": "krisp", "reason": код отказа Krisp, "message": str, "step": str, "at": ISO,
          "meetings_left"?: int (встречи уже загруженных кусков: уходят в корзину на уборке или самоуборкой)}
 Registry = {"key": str, "title": str, "done_at": ISO, "out_dir": str|null, "source_url": str|null,
@@ -70,12 +73,13 @@ Result = {"out_dir": str, "transcript": path|null, "words": path|null, "meta": p
          "title": str|null, "duration": float|null, "language": str|null, "upload_date": "ГГГГ-ММ-ДД"|null,
          "channel": str|null, "source_url": str|null (всё — из `meta.json`),
          "speakers": {ключ: подпись} (из `words.json`, как в операции `speakers`; нет файла — {}),
-         "engine": "krisp"|"parakeet"|"gigaam"|"subtitles"|null (из `words.json`), "engine_fallback": Fallback|null}
+         "engine": "krisp"|"parakeet"|"gigaam"|"subtitles"|null (из `words.json`), "engine_fallback": Fallback|null,
+         "model_fallback": ModelFallback|null}
 Queue = {"paused": bool, "pause_reasons": [str], "running": int, "queued": int,
          "krisp": {"ok": bool, "last_probe": ISO|null, "meeting"?: "<32 hex>", "error"?: {"code","message"}, "space"?: {…},
                    "space_error"?: {"code","message"}, "skipped"?: str}, "youtube": {"logged_in": bool|null, "reason"?: str|null, "checked"?: iso,
                    "busy"?: "checking"|"launching"}, "out_dir": str,
-         "engine": {"mode": "auto"|"local"|"krisp", "krisp_failure": "local"|"pause", "model": "parakeet"|"gigaam",
+         "engine": {"mode": "auto"|"local"|"krisp", "krisp_failure": "local"|"pause", "model": "auto"|"parakeet"|"gigaam" (настройка),
                     "krisp_down_until": ISO|null (в `auto` после отказа Krisp новые задания до этого времени идут на Mac)}}
 ```
 

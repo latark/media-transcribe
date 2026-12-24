@@ -11,7 +11,7 @@
 
 `--json` (у всех команд, что печатают): в stdout один JSON-объект с ключами `ok`, `schema` (1) и `contract` (версия
 контракта для программ, `core/protocol.py`); сбой — `{"ok": false, "error": {"code", "message", "hint",
-"retryable"}, "schema": 1, "contract": "1.1"}` (`core/error_hints.py`), код выхода тот же, что без `--json`. Ход
+"retryable"}, "schema": 1, "contract": "1.2"}` (`core/error_hints.py`), код выхода тот же, что без `--json`. Ход
 `add --wait` — в stderr и при `--json`.
 """
 
@@ -34,6 +34,7 @@ from .adapters.bridge import Bridge
 from .adapters.chrome_profile import ChromeProfileLauncher
 from .adapters.frames import FfmpegFrames
 from .adapters.local_asr import MacAsr, asr_root
+from .adapters.pot import Pot, setup_pot
 from .adapters.socket_client import Client, NotRunning
 from .adapters.socket_server import AlreadyRunning, serve
 from .adapters.store import SQLiteStore
@@ -220,7 +221,8 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 — по стр�
         "krisp_limit_bytes (байт; 0 или пусто — вернуть умолчание), "
         "engine (auto — Krisp, если подключён, иначе на Mac; local — всегда на Mac; krisp — только Krisp), "
         "krisp_failure (что делать, когда Krisp отказал, при engine auto: local — расшифровать на Mac с пометкой; "
-        "pause — пауза очереди), local_model (parakeet — быстрее, до 6 ГБ памяти; gigaam — медленнее, до 2 ГБ). "
+        "pause — пауза очереди), local_model (auto — по свободной памяти в начале расшифровки; parakeet — быстрее, "
+        "до 6 ГБ памяти; gigaam — медленнее, до 2 ГБ). "
         "Пусто — вернуть умолчание.",
     )
     st_cmd.add_argument("key", nargs="?", help="extra_hosts | krisp_limit_bytes | engine | krisp_failure | local_model")
@@ -238,13 +240,19 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 — по стр�
 
     su = sub.add_parser(
         "setup",
-        help="поставить расшифровку на Mac: окружение Python и модель (один раз, нужна сеть)",
-        description="Ставит окружение в ~/.local/share/media-transcribe (MT_ASR меняет папку) и скачивает модель; "
-        "проверяет место на диске. Повтор безопасен: готовое пропускается. Служба не нужна.",
+        help="поставить расшифровку на Mac: окружение Python и модели (один раз, нужна сеть)",
+        description="Ставит окружение в ~/.local/share/media-transcribe (MT_ASR меняет папку), веса моделей — в общий "
+        "кэш Hugging Face (HF_HUB_CACHE, HF_HOME/hub, иначе ~/.cache/huggingface/hub): модель, которая там уже есть "
+        "той же ревизии, не качается заново. Проверяет место на диске и sha256 весов. Повтор безопасен: готовое "
+        "пропускается. Служба не нужна.",
     )
-    su.add_argument("--model", choices=list(engine.MODELS), default=engine.PARAKEET,
-                    help="parakeet (по умолчанию, ~6 мин на час звука, до 6 ГБ памяти) "
-                         "или gigaam (~18 мин, до 2 ГБ)")  # fmt: skip
+    su.add_argument("--model", choices=list(engine.MODELS), action="append",
+                    help="только эта модель (можно дважды); без флага — обе: parakeet (~6 мин на час звука, "
+                         "до 6 ГБ памяти) и gigaam (~18 мин, до 2 ГБ); модель задания выбирает настройка "
+                         "local_model")  # fmt: skip
+    su.add_argument("--pot", action="store_true",
+                    help="ещё генератор PO-токенов YouTube (bgutil на Deno): реже проверка «вы не бот»; "
+                         "по желанию")  # fmt: skip
     _json_flag(su)
 
     sub.add_parser("serve", help="служба (её запускает launchd)")
@@ -332,11 +340,18 @@ def run_doctor(args: argparse.Namespace, env: doctor.Env) -> int:
 
 def run_setup(args: argparse.Namespace) -> int:
     """`setup`: окружение и модель для расшифровки на Mac; ход — в stderr, итог — строкой или JSON."""
+
+    def say(line: str) -> None:
+        print(line, file=sys.stderr, flush=True)
+
     try:
-        res = asr_setup.setup(MacAsr(asr_root()), args.model, lambda line: print(line, file=sys.stderr, flush=True))
+        res = asr_setup.setup(MacAsr(asr_root()), args.model or [], say)
+        if args.pot:
+            res["pot"] = setup_pot(Pot(asr_root()), say)
     except MTError as err:
         return _fail(args, err.code, err.message, EXIT_ERROR, f"setup: {err.message}")
-    _emit(args, res, f"модель {res['model']} готова: {res['root']}")
+    names = ", ".join(str(cast(JSON, m)["model"]) for m in cast(list[object], res["models"]))
+    _emit(args, res, f"модели готовы ({names}): веса в {res['cache']}")
     return 0
 
 
@@ -715,6 +730,10 @@ def format_show(res: JSON) -> str:
     if isinstance(fallback, dict):
         f = cast(JSON, fallback)
         lines.append(f"расшифровано на Mac вместо Krisp: {f.get('reason')}: {f.get('message')}")
+    swap = out.get("model_fallback")
+    if isinstance(swap, dict):
+        f = cast(JSON, swap)
+        lines.append(f"модель {f.get('from')} заменена на gigaam: {f.get('reason')}")
     speakers = cast(JSON, out.get("speakers") or {})
     lines.append("спикеры: " + (", ".join(f"{k}={v}" for k, v in speakers.items()) if speakers else "—"))
     return "\n".join(lines)
@@ -789,7 +808,7 @@ def real_ports(paths: Paths) -> Ports:
     # временные cookies.txt — в папке службы, не в /tmp; профиль youtube не запущен — служба откроет его без окна
     youtube = YoutubeCookies(bridge, paths.home / "cookies-tmp", ProfileWake(ChromeProfileLauncher()))
     return Ports(
-        fetcher=fetchers.MediaFetcher.default(youtube.file),
+        fetcher=fetchers.MediaFetcher.default(youtube.file, Pot(asr_root()).args),
         audio=FfmpegAudio(),
         frames=FfmpegFrames(),
         transcriber=transcriber,

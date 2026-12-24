@@ -6,9 +6,9 @@
 
 - yt-dlp: сведения — `-J --skip-download`, скачивание — mp4 до 720p (`ytdlp.VIDEO_FORMAT`) в `media.<ext>`; кадры
   не нужны и исходник не хранится (`audio_only`) — только звук (`ytdlp.AUDIO_FORMAT`),
-  паузы между запросами (`subtitles.SLEEP`). Гостем; отказ «нужен вход» у YouTube — один повтор с cookies из
-  моста (`--cookies <временный файл>`, как субтитры; ADR 0006). Программа идёт через `proc.run`: отмена задания
-  её останавливает.
+  паузы между запросами (`subtitles.SLEEP`). Гостем, той же лестницей, что субтитры (`subtitles.guest_ladder`):
+  проверка на бота у YouTube — другие клиенты, затем PO-токен (если поставлен), затем cookies из моста
+  (`--cookies <временный файл>`; ADR 0006). Программа идёт через `proc.run`: отмена задания её останавливает.
 - Файл: жёсткая ссылка (тот же диск) или копия в папку задания; ключ дубля по sha256 считает служба при `add`.
 - Скачанное проходит проверку медиа (`ffmpeg.probe`: размер, контейнер, звук, длительность) — иначе
   `UNAVAILABLE`.
@@ -22,7 +22,7 @@ import os
 import re
 import shutil
 import subprocess
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any, Protocol, cast
 
@@ -114,9 +114,9 @@ class SubtitleSource(Protocol):
 # --- yt-dlp ---
 
 
-def probe_command(url: str, cookies: Path | None) -> list[str]:
+def probe_command(url: str, cookies: Path | None, extra: Sequence[str] = ()) -> list[str]:
     cmd = ytdlp_command("--no-warnings", "--skip-download", "-J")
-    return [*cmd, *subtitles.SLEEP, *(cookies_args(cookies) if cookies else []), "--", url]
+    return [*cmd, *subtitles.SLEEP, *(cookies_args(cookies) if cookies else []), *extra, "--", url]
 
 
 def audio_only(frames: str, keep_media: bool) -> bool:
@@ -124,39 +124,39 @@ def audio_only(frames: str, keep_media: bool) -> bool:
     return frames == "none" and not keep_media
 
 
-def fetch_command(url: str, dest_dir: Path, cookies: Path | None, *, audio: bool = False) -> list[str]:
+def fetch_command(
+    url: str, dest_dir: Path, cookies: Path | None, *, audio: bool = False, extra: Sequence[str] = ()
+) -> list[str]:
     cmd = ytdlp_command("--no-progress", "--no-warnings")
     cmd += ["-f", ytdlp.AUDIO_FORMAT if audio else ytdlp.VIDEO_FORMAT, "--merge-output-format", "mp4", *subtitles.SLEEP]
     cmd += ["-P", str(dest_dir), "-o", "media.%(ext)s"]
-    return [*cmd, *(cookies_args(cookies) if cookies else []), "--", url]
+    return [*cmd, *(cookies_args(cookies) if cookies else []), *extra, "--", url]
 
 
 class YtDlpMedia:
     """Сведения и скачивание ссылок, которые ведёт yt-dlp."""
 
     def __init__(
-        self, run: Run = _run_default, check: Check = ffmpeg.probe, cookies: subtitles.CookieSource | None = None
+        self,
+        run: Run = _run_default,
+        check: Check = ffmpeg.probe,
+        cookies: subtitles.CookieSource | None = None,
+        pot: subtitles.PotArgs | None = None,
     ) -> None:
         self._run = run
         self._check = check
         self._cookies = cookies
+        self._pot = pot
 
     def _call(
-        self, url: str, build: Callable[[Path | None], list[str]], ctx: StepContext, timeout: float
+        self, url: str, build: subtitles.Build, ctx: StepContext, timeout: float
     ) -> subprocess.CompletedProcess[str]:
-        """Гостем; YouTube ответил «нужен вход» — один повтор с cookies из моста. Ошибка — `MTError`."""
-        cookies = False
+        """Лестница гостя (`subtitles.guest_ladder`): файл cookies живёт только на время захода, ошибки моста — со
+        своими кодами. Ошибка yt-dlp — `MTError`."""
         try:
-            done = self._run(build(None), ctx, timeout)
-            if (
-                done.returncode != 0
-                and self._cookies is not None
-                and jobkey.site_of(url) == "youtube"
-                and subtitles.needs_login(done.stderr + done.stdout)
-            ):
-                cookies = True
-                with self._cookies() as path:  # файл живёт только на время захода; ошибки моста — со своими кодами
-                    done = self._run(build(path), ctx, timeout)
+            done, cookies = subtitles.guest_ladder(
+                url, build, lambda cmd: self._run(cmd, ctx, timeout), self._cookies, self._pot
+            )
         except subprocess.TimeoutExpired:
             raise MTError(E.NETWORK, f"yt-dlp: нет итога за {timeout / 60:g} мин") from None
         if done.returncode != 0:
@@ -165,7 +165,9 @@ class YtDlpMedia:
 
     def probe(self, source: str, ctx: StepContext) -> Probe:
         ctx.progress(None, "Сведения о записи")
-        info = subtitles.parse_info(self._call(source, lambda c: probe_command(source, c), ctx, PROBE_TIMEOUT).stdout)
+        info = subtitles.parse_info(
+            self._call(source, lambda c, x: probe_command(source, c, x), ctx, PROBE_TIMEOUT).stdout
+        )
         language = info.get("language")  # язык ролика по площадке (`en`, `en-US`…); обрезает core/language.py
         desc = _text(info.get("description"))
         return Probe(
@@ -183,7 +185,7 @@ class YtDlpMedia:
     ) -> Path:
         ctx.progress(None, "Скачиваю")
         audio = audio_only(frames, keep_media)
-        self._call(source, lambda c: fetch_command(source, dest_dir, c, audio=audio), ctx, FETCH_TIMEOUT)
+        self._call(source, lambda c, x: fetch_command(source, dest_dir, c, audio=audio, extra=x), ctx, FETCH_TIMEOUT)
         got = [
             p
             for p in dest_dir.glob("media.*")
@@ -244,13 +246,16 @@ class MediaFetcher:
         self._subs = subs
 
     @classmethod
-    def default(cls, cookies: subtitles.CookieSource | None = None) -> MediaFetcher:
+    def default(
+        cls, cookies: subtitles.CookieSource | None = None, pot: subtitles.PotArgs | None = None
+    ) -> MediaFetcher:
         """Настоящие программы: yt-dlp, ffprobe. Ничего не запускает, пока нет шага. `cookies` — файл
-        cookies YouTube из моста (`YoutubeCookies.file`); без него yt-dlp ходит только гостем."""
+        cookies YouTube из моста (`YoutubeCookies.file`); без него yt-dlp ходит только гостем. `pot` — флаги
+        генератора PO-токенов (`pot.Pot.args`), если он поставлен."""
         return cls(
-            ytdlp=YtDlpMedia(cookies=cookies),
+            ytdlp=YtDlpMedia(cookies=cookies, pot=pot),
             local=LocalMedia(),
-            subs=subtitles.YtDlpSubtitles(cookies=cookies),
+            subs=subtitles.YtDlpSubtitles(cookies=cookies, pot=pot),
         )
 
     def probe(self, source: str, ctx: StepContext) -> Probe:

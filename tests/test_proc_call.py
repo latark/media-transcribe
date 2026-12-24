@@ -223,11 +223,9 @@ def test_killed_service_leaves_record_and_reap_kills_process(tmp_path: Path) -> 
 
 # --- страж: других точек запуска нет ---
 
-# запуск без `proc`: только скрипт кадров слайдов — он идёт внутри группы вызова `make_slides` (причина — в шапке файла
-# и в `pyproject.toml`), и предел времени у него есть
-# asr_worker.py — отдельная программа в своём окружении (asr-venv): пакета media_transcribe там нет, ffmpeg
-# она зовёт сама; её саму служба запускает через proc.run.
-DIRECT_ALLOWED = {"adapters/proc.py", "adapters/slide_frames.py", "adapters/asr_worker.py"}
+# запуск без `proc`: только asr_worker.py — отдельная программа в своём окружении (asr-venv): пакета
+# media_transcribe там нет, ffmpeg она зовёт сама; её саму служба запускает через proc.run.
+DIRECT_ALLOWED = {"adapters/proc.py", "adapters/asr_worker.py"}
 BANNED = {"run", "Popen", "call", "check_call", "check_output", "getoutput", "getstatusoutput"}
 
 
@@ -268,12 +266,20 @@ def test_every_proc_call_names_its_timeout() -> None:
                 assert "timeout" in kw, f"{rel}:{node.lineno}: proc.call без timeout"
                 val = kw["timeout"]
                 assert not (isinstance(val, ast.Constant) and val.value is None), f"{rel}:{node.lineno}: timeout=None"
-    assert calls >= 14  # страж не пустой: вызовов в src столько, сколько их там есть
+    assert calls >= 12  # страж не пустой: вызовов в src столько, сколько их там есть
 
 
 def test_direct_exceptions_have_timeout() -> None:
-    """`slide_frames.py` запускает ffmpeg прямо: предел времени обязателен и там."""
-    tree = ast.parse((SRC / "adapters" / "slide_frames.py").read_text(encoding="utf-8"))
-    runs = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and getattr(n.func, "attr", "") == "run"]
+    """`asr_worker.py` запускает ffmpeg прямо: предел времени обязателен и там."""
+    tree = ast.parse((SRC / "adapters" / "asr_worker.py").read_text(encoding="utf-8"))
+    runs = [
+        n
+        for n in ast.walk(tree)
+        if isinstance(n, ast.Call)
+        and isinstance(n.func, ast.Attribute)
+        and n.func.attr == "run"
+        and isinstance(n.func.value, ast.Name)
+        and n.func.value.id == "subprocess"
+    ]
     assert runs
     assert all(any(k.arg == "timeout" for k in n.keywords) for n in runs)

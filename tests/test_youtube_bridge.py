@@ -258,7 +258,7 @@ def test_login_required_goes_to_bridge_then_cookies_flag(tmp_path: Path) -> None
                 assert VALUE_A not in " ".join(cmd)  # в командной строке — только путь
             return super().__call__(cmd, ctx, timeout)
 
-    run = Spy(fail(BOT), ok('{"title": "Т"}'))
+    run = Spy(fail(BOT), fail(BOT), ok('{"title": "Т"}'))
     p = fx.YtDlpMedia(run, checked, yt.file).probe(YT, QuietCtx())
     assert p.title == "Т"
     assert transport.calls == ["youtube.cookies"]
@@ -280,7 +280,7 @@ def test_subtitles_login_flow_and_file_cleanup_on_ytdlp_crash(tmp_path: Path) ->
 
     with pytest.raises(RuntimeError):
         subtitles.YtDlpSubtitles(crashing, yt.file).subtitles(YT, False, QuietCtx())  # pyright: ignore[reportArgumentType]
-    assert len(calls) == 2 and transport.calls == ["youtube.cookies"]
+    assert len(calls) == 3 and transport.calls == ["youtube.cookies"]
     assert list(folder.iterdir()) == []
 
 
@@ -300,7 +300,7 @@ def test_no_cookie_values_in_logs_output_or_messages(
             cmds.append(cmd)
             return super().__call__(cmd, ctx, timeout)
 
-    run = Spy(fail(BOT), fail(BOT))  # и с cookies вход не принят — ошибка с текстом yt-dlp
+    run = Spy(fail(BOT), fail(BOT), fail(BOT))  # и с cookies вход не принят — ошибка с текстом yt-dlp
     with pytest.raises(MTError) as e:
         fx.YtDlpMedia(run, checked, yt.file).probe(YT, QuietCtx())
     out = capsys.readouterr()

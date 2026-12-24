@@ -70,20 +70,92 @@ def test_job_engine_and_memory_need() -> None:
     assert engine.memory_need("other") == 6 * G
 
 
+VM_STAT = """Mach Virtual Memory Statistics: (page size of 16384 bytes)
+Pages free:                               10000.
+Pages active:                            300000.
+Pages inactive:                           20000.
+Pages speculative:                         5000.
+Pages wired down:                        100000.
+"""
+
+
 @pytest.mark.parametrize(
     ("text", "want"),
     [
-        ("31\n17179869184\n", 17179869184 * 31 // 100),
-        ("100 1000", 1000),
-        ("140 1000", 1000),  # доля больше 100 % — не больше объёма
-        ("31", None),
+        (VM_STAT, 35000 * 16384),
+        (VM_STAT.replace("Pages speculative:                         5000.\n", ""), None),  # не все строки
+        (VM_STAT.replace("page size of 16384 bytes", "page size unknown"), None),
         ("", None),
-        ("a b", None),
-        ("50 0", None),
     ],
 )
-def test_memory_available(text: str, want: int | None) -> None:
-    assert engine.memory_available(text) == want
+def test_parse_vm_stat(text: str, want: int | None) -> None:
+    assert engine.parse_vm_stat(text) == want
+
+
+@pytest.mark.parametrize(
+    ("text", "want"),
+    [
+        ("17179869184\n1\n", (17179869184, 1)),
+        ("8589934592\n4\n", (8589934592, 4)),
+        ("17179869184\n", (17179869184, None)),
+        ("", (None, None)),
+        ("0\nx\n", (None, None)),
+    ],
+)
+def test_parse_sysctl(text: str, want: tuple[int | None, int | None]) -> None:
+    assert engine.parse_sysctl(text) == want
+
+
+BOTH = ("parakeet", "gigaam")
+
+
+@pytest.mark.parametrize(
+    ("setting", "ready", "mem", "want"),
+    [
+        ("parakeet", (), engine.Memory(None), "parakeet"),  # ручной выбор — как есть
+        ("gigaam", BOTH, engine.Memory(20 * G, 32 * G, 1), "gigaam"),
+        ("auto", (), engine.Memory(20 * G, 32 * G, 1), None),
+        ("auto", ("gigaam",), engine.Memory(20 * G, 32 * G, 1), "gigaam"),  # готова одна — она
+        ("auto", ("parakeet",), engine.Memory(1 * G, 16 * G, 4), "parakeet"),
+        ("auto", BOTH, engine.Memory(6 * G, 16 * G, 1), "parakeet"),  # ровно порог
+        ("auto", BOTH, engine.Memory(6 * G - 1, 16 * G, 1), "gigaam"),
+        ("auto", BOTH, engine.Memory(20 * G, 8 * G, 1), "gigaam"),  # Mac на 8 ГБ
+        ("auto", BOTH, engine.Memory(20 * G, 8 * G + 1, 1), "parakeet"),
+        ("auto", BOTH, engine.Memory(20 * G, None, 1), "parakeet"),  # объём не прочитан — по памяти
+        ("auto", BOTH, engine.Memory(7 * G, 16 * G, 2), "parakeet"),  # предупреждение: порог + 1 ГБ
+        ("auto", BOTH, engine.Memory(7 * G - 1, 16 * G, 2), "gigaam"),
+        ("auto", BOTH, engine.Memory(20 * G, 16 * G, 4), "gigaam"),  # критично
+        ("auto", BOTH, engine.Memory(20 * G, 16 * G, None), "gigaam"),  # давление неизвестно
+        ("auto", BOTH, engine.Memory(20 * G, 16 * G, 3), "gigaam"),  # незнакомое значение
+        ("auto", BOTH, engine.Memory(None, 16 * G, 1), "gigaam"),  # память неизвестна
+    ],
+)
+def test_pick_model(setting: str, ready: tuple[str, ...], mem: engine.Memory, want: str | None) -> None:
+    assert engine.pick_model(setting, ready, mem) == want
+
+
+def test_candidates_and_model_meta() -> None:
+    assert engine.candidates("auto") == ("parakeet", "gigaam")
+    assert engine.candidates("gigaam") == ("gigaam",)
+    assert engine.model_meta("auto") == {"model_setting": "auto"}
+    assert engine.model_meta("gigaam") == {"model": "gigaam", "model_setting": "gigaam"}
+    assert engine.DEFAULTS["local_model"] == "auto" and engine.Conf().model == "auto"
+
+
+@pytest.mark.parametrize(
+    ("code", "stderr", "want"),
+    [
+        (3, "", "не хватило памяти"),
+        (1, "Traceback\nMemoryError", "не хватило памяти"),
+        (1, "libc++abi: terminating: [metal::malloc] Attempting to allocate 3 GB", "не хватило памяти"),
+        (1, "std::bad_alloc", "не хватило памяти"),
+        (-9, "", "процесс убит сигналом 9"),
+        (1, "ValueError: плохой звук", None),
+        (0, "", None),
+    ],
+)
+def test_out_of_memory(code: int, stderr: str, want: str | None) -> None:
+    assert engine.out_of_memory(code, stderr) == want
 
 
 def test_local_words_schema_like_krisp() -> None:

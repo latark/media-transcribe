@@ -293,7 +293,8 @@ class Service:
         local = self.ports.local
         if local is None:
             return "в этой службе нет расшифровки на Mac"
-        return local.ready(self._engine_load().model) or ""
+        why = [local.ready(m) for m in engine.candidates(self._engine_load().model)]
+        return "" if None in why else str(why[0])  # у `auto` хватит любой готовой модели
 
     def _fall_back(self, job: Job, step: State, started: str, err: MTError, output: str | None) -> bool:
         """Отказ Krisp на шаге задания → это задание расшифровывается на Mac (режим `auto`, `krisp_failure` =
@@ -316,8 +317,8 @@ class Service:
         left = sum(1 for m in F.meetings(d) if not m.get("trashed"))
         fallback: JSON = {"from": engine.KRISP, "reason": err.code, "message": err.message, "step": str(step),
                           "at": self.iso(), **({"meetings_left": left} if left else {})}  # fmt: skip
-        F.write_json(d / "meta.json", {**meta, "engine": engine.LOCAL, "model": meta.get("model") or conf.model,
-                                       "engine_fallback": fallback})  # fmt: skip
+        model = {} if meta.get("model") else engine.model_meta(conf.model)
+        F.write_json(d / "meta.json", {**meta, "engine": engine.LOCAL, **model, "engine_fallback": fallback})
         self.krisp_failed(err)
         self.alert(
             "warning", err.code, "Krisp не ответил — расшифровываю на Mac", f"{job.title}: {err.message}", job.id
@@ -402,7 +403,7 @@ class Service:
 
     def _job_engine(self, job: Job) -> JSON:
         """Движок задания для строки меню: `engine` (`krisp`, `local`; None — ещё не выбран или субтитры),
-        `model` и `engine_fallback` из `meta.json`. Файл читается раз на версию строки задания."""
+        `model`, `engine_fallback` и `model_fallback` из `meta.json`. Файл читается раз на версию строки задания."""
         cached = self._engines.get(job.id)
         if cached is not None and cached[0] == job.rev:
             return cached[1]
@@ -411,10 +412,12 @@ class Service:
         meta = next((m for d in dirs if (m := F.read_json_or_empty(d / "meta.json"))), empty)
         eng = meta.get("engine")
         fallback = meta.get("engine_fallback")
+        model_fallback = meta.get("model_fallback")
         view: JSON = {
             "engine": eng if eng in (engine.KRISP, engine.LOCAL) else None,
             "model": meta.get("model") if eng == engine.LOCAL else None,
             "engine_fallback": fallback if isinstance(fallback, dict) else None,
+            "model_fallback": model_fallback if eng == engine.LOCAL and isinstance(model_fallback, dict) else None,
         }
         self._engines[job.id] = (job.rev, view)
         return view
