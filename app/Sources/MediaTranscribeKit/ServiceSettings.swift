@@ -108,7 +108,7 @@ public nonisolated enum LocalModel {
   public static let gigaam = "gigaam"
   public static let choices: [(value: String, title: String)] = [
     (auto, "Авто (по свободной памяти)"),
-    (parakeet, "Parakeet v3 — быстрее, нужно ~6 ГБ памяти"),
+    (parakeet, "Parakeet v3 — быстрее, нужно ~3 ГБ памяти"),
     (gigaam, "GigaAM v3 — медленнее, ~2 ГБ памяти"),
   ]
 }

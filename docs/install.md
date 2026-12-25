@@ -102,7 +102,7 @@ launchctl print gui/$(id -u)/com.latark.media-transcribe | grep -E "state|progra
 ## 3а. Расшифровка на Mac
 
 ```bash
-uv run media-transcribe setup                   # обе модели: Parakeet v3 (~2,5 ГБ) и GigaAM v3 (~0,9 ГБ)
+uv run media-transcribe setup                   # обе модели: Parakeet v3 (~2,3 ГБ) и GigaAM v3 (~0,8 ГБ)
 uv run media-transcribe setup --model gigaam    # только одна модель
 uv run media-transcribe setup --pot             # по желанию: PO-токены YouTube (usage.md, «YouTube»)
 ```

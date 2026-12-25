@@ -222,7 +222,7 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 — по стр�
         "engine (auto — Krisp, если подключён, иначе на Mac; local — всегда на Mac; krisp — только Krisp), "
         "krisp_failure (что делать, когда Krisp отказал, при engine auto: local — расшифровать на Mac с пометкой; "
         "pause — пауза очереди), local_model (auto — по свободной памяти в начале расшифровки; parakeet — быстрее, "
-        "до 6 ГБ памяти; gigaam — медленнее, до 2 ГБ). "
+        "до ~3 ГБ памяти; gigaam — медленнее, до 2 ГБ). "
         "Пусто — вернуть умолчание.",
     )
     st_cmd.add_argument("key", nargs="?", help="extra_hosts | krisp_limit_bytes | engine | krisp_failure | local_model")
@@ -248,7 +248,7 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 — по стр�
     )
     su.add_argument("--model", choices=list(engine.MODELS), action="append",
                     help="только эта модель (можно дважды); без флага — обе: parakeet (~6 мин на час звука, "
-                         "до 6 ГБ памяти) и gigaam (~18 мин, до 2 ГБ); модель задания выбирает настройка "
+                         "до ~3 ГБ памяти) и gigaam (~18 мин, до 2 ГБ); модель задания выбирает настройка "
                          "local_model")  # fmt: skip
     su.add_argument("--pot", action="store_true",
                     help="ещё генератор PO-токенов YouTube (bgutil на Deno): реже проверка «вы не бот»; "

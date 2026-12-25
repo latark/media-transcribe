@@ -270,7 +270,7 @@ usage: media-transcribe settings [-h] [--json] [key] [value]
 krisp_limit_bytes (байт; 0 или пусто — вернуть умолчание), engine (auto — Krisp, если подключён,
 иначе на Mac; local — всегда на Mac; krisp — только Krisp), krisp_failure (что делать, когда Krisp
 отказал, при engine auto: local — расшифровать на Mac с пометкой; pause — пауза очереди),
-local_model (auto — по свободной памяти в начале расшифровки; parakeet — быстрее, до 6 ГБ памяти;
+local_model (auto — по свободной памяти в начале расшифровки; parakeet — быстрее, до ~3 ГБ памяти;
 gigaam — медленнее, до 2 ГБ). Пусто — вернуть умолчание.
 
 positional arguments:
@@ -310,7 +310,7 @@ options:
   -h, --help            show this help message and exit
   --model {parakeet,gigaam}
                         только эта модель (можно дважды); без флага — обе: parakeet (~6 мин на час
-                        звука, до 6 ГБ памяти) и gigaam (~18 мин, до 2 ГБ); модель задания
+                        звука, до ~3 ГБ памяти) и gigaam (~18 мин, до 2 ГБ); модель задания
                         выбирает настройка local_model
   --pot                 ещё генератор PO-токенов YouTube (bgutil на Deno): реже проверка «вы не
                         бот»; по желанию
