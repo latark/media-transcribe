@@ -9,7 +9,7 @@ GigaAM v3), Krisp — необязательная разгрузка ([ADR 0009
 
 - Mac с macOS 15 или новее, Apple Silicon (на Intel не проверялось);
 - Homebrew: `ffmpeg`, `deno`; [uv](https://docs.astral.sh/uv/) (он сам ставит Python 3.14);
-- для расшифровки на Mac: ~3,5 ГБ на диске (обе модели в общем кэше Hugging Face) и один раз сеть
+- для расшифровки на Mac: ~3,2 ГБ на диске (обе модели в общем кэше Hugging Face) и один раз сеть
   (`media-transcribe setup`);
 - по желанию: ключ Krisp Meeting API в Связке ключей;
 - по желанию: Chrome с расширением «Мост» (проект browser-bridge, отдельный репозиторий) — для слов со временем и
