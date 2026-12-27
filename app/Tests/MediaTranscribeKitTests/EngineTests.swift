@@ -83,6 +83,9 @@ struct EngineTests {
     #expect(jobEngineText(Job(id: 1)) == nil)
     #expect(jobEngineText(Job(id: 1, engine: "krisp")) == "Krisp")
     #expect(jobEngineText(Job(id: 1, engine: "local", model: "gigaam")) == "на Mac (GigaAM)")
+    #expect(
+      jobEngineText(Job(id: 1, engine: "local", model: "gigaam-multi"))
+        == "на Mac (GigaAM Multilingual)")
     #expect(jobEngineText(Job(id: 1, engine: "local")) == "на Mac")
     let swap = EngineFallback(reason: "не хватило памяти")
     #expect(

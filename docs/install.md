@@ -102,8 +102,8 @@ launchctl print gui/$(id -u)/com.latark.media-transcribe | grep -E "state|progra
 ## 3а. Расшифровка на Mac
 
 ```bash
-uv run media-transcribe setup                   # обе модели: Parakeet v3 (~2,3 ГБ) и GigaAM v3 (~0,8 ГБ)
-uv run media-transcribe setup --model gigaam    # только одна модель
+uv run media-transcribe setup                   # все модели: Parakeet v3 (~2,3 ГБ), GigaAM v4 (~0,9 ГБ), Multilingual v2 (~3,1 ГБ)
+uv run media-transcribe setup --model gigaam    # только выбранные (флаг можно повторить)
 uv run media-transcribe setup --pot             # по желанию: PO-токены YouTube (usage.md, «YouTube»)
 ```
 
@@ -123,13 +123,18 @@ uv run media-transcribe setup --pot             # по желанию: PO-ток
 
 Какую модель брать — настройка `local_model`: по умолчанию `auto`, выбор по свободной памяти в начале каждого
 задания ([usage.md](usage.md#чем-расшифровывать)); явно — `media-transcribe settings local_model gigaam`, в
-приложении — «Настройки» → «Расшифровка». Точность у обеих на замере одинаковая (ошибка слов 2,1–2,4 %). Parakeet
-быстрее (~5 мин на час звука против ~18), но ему нужно ~4 ГБ свободной памяти, GigaAM — ~2 ГБ.
+приложении — «Настройки» → «Расшифровка». Parakeet быстрее GigaAM, но ему нужно ~4 ГБ
+свободной памяти, GigaAM v4 — ~2 ГБ (замеры — [ADR 0009](adr/0009-local-engine-default.md)). GigaAM v4 знает только
+русский: задания на других языках идут в Parakeet или GigaAM Multilingual v2 (~4 ГБ).
+
+С 28.12.2026 вместо GigaAM v3 — v4 и Multilingual v2: после обновления `doctor` пишет «gigaam не готова», пока не
+запущен `media-transcribe setup`. Папку v3 в кэше `setup` не удаляет (`models--istupakov--gigaam-v3-onnx`, 0,9 ГБ) —
+освободить место можно, как ниже.
 
 Удаление — папка `~/.local/share/media-transcribe`. Общий кэш моделей ни `uninstall`, ни `--purge` не трогают:
 им могут пользоваться другие программы. Освободить место — `hf cache ls` и `hf cache rm <модель>` (пакет
-`huggingface_hub`) или удалить папки `models--senstella--parakeet-tdt-0.6b-v3-mlx`,
-`models--istupakov--gigaam-v3-onnx` в кэше.
+`huggingface_hub`) или удалить папки `models--mlx-community--parakeet-tdt-0.6b-v3`,
+`models--istupakov--gigaam-v4-onnx`, `models--istupakov--gigaam-multilingual-v2-onnx` в кэше.
 
 ## 4. Ключ Krisp
 

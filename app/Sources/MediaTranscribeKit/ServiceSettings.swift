@@ -28,7 +28,7 @@ public nonisolated struct ServiceSettings: Codable, Sendable, Equatable {
   public var engine: String
   /// Что делать в `auto`, если Krisp отказал: `local` — расшифровать на Mac, `pause` — пауза очереди.
   public var krispFailure: String
-  /// Модель на Mac: `parakeet` или `gigaam`.
+  /// Модель на Mac: `auto`, `parakeet` или `gigaam` (GigaAM для языка задания).
   public var localModel: String
   /// Пусто — расшифровка на Mac готова; иначе что сделать (`media-transcribe setup`).
   public var localHint: String
@@ -114,10 +114,12 @@ public nonisolated enum LocalModel {
   public static let auto = "auto"
   public static let parakeet = "parakeet"
   public static let gigaam = "gigaam"
+  /// GigaAM Multilingual v2 — модель задания не на русском; значения настройки у неё нет (`gigaam` выбирает её сам).
+  public static let gigaamMulti = "gigaam-multi"
   public static let choices: [(value: String, title: String)] = [
-    (auto, "Авто (по свободной памяти)"),
+    (auto, "Авто (по свободной памяти и языку)"),
     (parakeet, "Parakeet v3 — быстрее, нужно ~3 ГБ памяти"),
-    (gigaam, "GigaAM v3 — медленнее, ~2 ГБ памяти"),
+    (gigaam, "GigaAM v4 (не русский — Multilingual) — медленнее"),
   ]
 }
 
@@ -130,6 +132,7 @@ public nonisolated func jobEngineText(_ job: Job) -> String? {
     switch job.model {
     case LocalModel.parakeet?: "Parakeet"
     case LocalModel.gigaam?: "GigaAM"
+    case LocalModel.gigaamMulti?: "GigaAM Multilingual"
     case let other?: other
     case nil: ""
     }

@@ -138,11 +138,49 @@ def test_pick_model(setting: str, ready: tuple[str, ...], mem: engine.Memory, wa
     assert engine.pick_model(setting, ready, mem) == want
 
 
+ALL = ("parakeet", "gigaam", "gigaam-multi")
+
+
+@pytest.mark.parametrize(
+    ("setting", "ready", "mem", "lang", "want"),
+    [
+        ("gigaam", ALL, engine.Memory(20 * G, 32 * G, 1), "en", "gigaam-multi"),  # ручной GigaAM — для языка
+        ("gigaam", ALL, engine.Memory(20 * G, 32 * G, 1), "auto", "gigaam-multi"),
+        ("parakeet", (), engine.Memory(None), "en", "parakeet"),
+        ("auto", ALL, engine.Memory(20 * G, 32 * G, 1), "en", "parakeet"),
+        ("auto", ALL, engine.Memory(1 * G, 16 * G, 1), "en", "gigaam-multi"),  # памяти мало — лёгкая для языка
+        ("auto", ALL, engine.Memory(1 * G, 16 * G, 1), "ru", "gigaam"),
+        ("auto", ALL, engine.Memory(20 * G, 8 * G, 1), "de", "gigaam-multi"),  # Mac на 8 ГБ
+        ("auto", ("gigaam",), engine.Memory(1 * G, 16 * G, 1), "en", None),  # русскоязычная не берёт английское
+        ("auto", ("parakeet", "gigaam"), engine.Memory(1 * G, 16 * G, 1), "en", "parakeet"),
+        ("auto", ("gigaam-multi",), engine.Memory(20 * G, 32 * G, 1), "ru", None),  # для русского — v4
+    ],
+)
+def test_pick_model_by_language(
+    setting: str, ready: tuple[str, ...], mem: engine.Memory, lang: str, want: str | None
+) -> None:
+    """Задание не на русском русскоязычной модели (GigaAM v4) не достаётся никогда."""
+    got = engine.pick_model(setting, ready, mem, lang)
+    assert got == want
+    assert not (lang != "ru" and got in engine.RU_ONLY)
+
+
 def test_candidates_and_model_meta() -> None:
-    assert engine.candidates("auto") == ("parakeet", "gigaam")
-    assert engine.candidates("gigaam") == ("gigaam",)
+    assert engine.candidates("auto") == ("parakeet", "gigaam", "gigaam-multi")  # язык не известен — все
+    assert engine.candidates("auto", "ru") == ("parakeet", "gigaam")
+    assert engine.candidates("auto", "en") == ("parakeet", "gigaam-multi")
+    assert engine.candidates("gigaam") == ("gigaam", "gigaam-multi")
+    assert engine.candidates("gigaam", "ru") == ("gigaam",)
+    assert engine.candidates("parakeet", "en") == ("parakeet",)
     assert engine.model_meta("auto") == {"model_setting": "auto"}
     assert engine.model_meta("gigaam") == {"model": "gigaam", "model_setting": "gigaam"}
+    assert engine.model_meta("gigaam", "en") == {"model": "gigaam-multi", "model_setting": "gigaam"}
+    assert engine.model_meta("parakeet", "en") == {"model": "parakeet", "model_setting": "parakeet"}
+    assert engine.model_for_lang("gigaam", "en") == "gigaam-multi"  # запись до 28.12: v3 не берёт английское
+    assert engine.model_for_lang("gigaam", "ru") == "gigaam"
+    assert engine.model_for_lang("parakeet", "en") == "parakeet"
+    assert engine.model_for_lang("gigaam-multi", "ru") == "gigaam-multi"
+    assert engine.MODEL_CHOICES == ("auto", "parakeet", "gigaam")  # у Multilingual своего значения настройки нет
     assert engine.DEFAULTS["local_model"] == "auto" and engine.Conf().model == "auto"
 
 
@@ -301,7 +339,11 @@ def test_worker_parses_on_python_312() -> None:
 
 
 def test_long_span_whole_for_overlapping_model_and_windows() -> None:
-    assert L.CHUNK_SECONDS["parakeet"] == 60.0 and L.OVERLAP_SECONDS == {"parakeet": 15.0, "gigaam": 0.0}
+    assert L.CHUNK_SECONDS["parakeet"] == 60.0 and L.OVERLAP_SECONDS == {
+        "parakeet": 15.0,
+        "gigaam": 0.0,
+        "gigaam-multi": 0.0,
+    }
     assert L.pieces([(0.0, 10.0), (12.0, 140.0)], 60.0, split=False) == [(0.0, 10.0), (12.0, 140.0)]
     assert L.windows(60, 60, 15) == [(0, 60)]
     assert L.windows(61, 60, 15) == [(0, 60), (45, 61)]
@@ -448,3 +490,38 @@ def test_worker_parakeet_hotwords_beam_with_booster(monkeypatch: pytest.MonkeyPa
     assert beam_conf.decoding.beam_size == L.BEAM_SIZE
     assert beam_conf.decoding.booster == "lift(prebind(words))"
     assert greedy_conf.decoding == "greedy"
+
+
+def test_worker_gigaam_names_and_language(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """GigaAM v4 и Multilingual грузятся по своим именам onnx-asr; Multilingual получает язык задания (кода нет в
+    `language_slots` — `auto`); русскоязычной v4 задание на другом языке процесс не возьмёт сам."""
+    loaded: list[str] = []
+    calls: list[dict[str, object]] = []
+
+    class Model:
+        def with_timestamps(self) -> Model:
+            return self
+
+        def recognize(self, samples: object, **kw: object) -> SimpleNamespace:
+            calls.append(kw)
+            return SimpleNamespace(tokens=[], timestamps=[])
+
+    def load_model(name: str, folder: str, providers: list[str]) -> Model:
+        loaded.append(name)
+        return Model()
+
+    monkeypatch.setitem(sys.modules, "numpy", SimpleNamespace())
+    monkeypatch.setitem(sys.modules, "onnx_asr", SimpleNamespace(load_model=load_model))
+    worker = runpy.run_path(str(Path(engine.__file__).parent.parent / "adapters" / "asr_worker.py"))
+    (tmp_path / "config.json").write_text('{"language_slots": {"ru": 1, "en": 2, "auto": 0}}', encoding="utf-8")
+    worker["load"]("gigaam", tmp_path, None, "ru").tokens([0.0] * 16, 16)
+    worker["load"]("gigaam-multi", tmp_path, None, "en").tokens([0.0] * 16, 16)
+    worker["load"]("gigaam-multi", tmp_path, None, "ja").tokens([0.0] * 16, 16)
+    assert loaded == ["gigaam-v4-e2e-rnnt", "gigaam-multilingual-v2-e2e-rnnt", "gigaam-multilingual-v2-e2e-rnnt"]
+    assert calls == [
+        {"sample_rate": 16},
+        {"sample_rate": 16, "language": "en"},
+        {"sample_rate": 16, "language": "auto"},
+    ]
+    with pytest.raises(RuntimeError, match="только русский"):
+        worker["load"]("gigaam", tmp_path, None, "en")

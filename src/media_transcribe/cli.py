@@ -227,8 +227,9 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 — по стр�
         "krisp_limit_bytes (байт; 0 или пусто — вернуть умолчание), "
         "engine (auto — Krisp, если подключён, иначе на Mac; local — всегда на Mac; krisp — только Krisp), "
         "krisp_failure (что делать, когда Krisp отказал, при engine auto: local — расшифровать на Mac с пометкой; "
-        "pause — пауза очереди), local_model (auto — по свободной памяти в начале расшифровки; parakeet — быстрее, "
-        "до ~3 ГБ памяти; gigaam — медленнее, до 2 ГБ), hotwords (общие термины через запятую, например "
+        "pause — пауза очереди), local_model (auto — по свободной памяти и языку задания в начале расшифровки; "
+        "parakeet — быстрее, до ~3 ГБ памяти; gigaam — медленнее: GigaAM v4 для русского, до 2 ГБ, GigaAM "
+        "Multilingual для остальных языков, до ~4 ГБ), hotwords (общие термины через запятую, например "
         "Kubernetes,Claude Code: имена, названия, английские слова; их применяет только Parakeet). "
         "Пусто — вернуть умолчание.",
     )
@@ -260,9 +261,10 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 — по стр�
         "пропускается. Служба не нужна.",
     )
     su.add_argument("--model", choices=list(engine.MODELS), action="append",
-                    help="только эта модель (можно дважды); без флага — обе: parakeet (~6 мин на час звука, "
-                         "до ~3 ГБ памяти) и gigaam (~18 мин, до 2 ГБ); модель задания выбирает настройка "
-                         "local_model")  # fmt: skip
+                    help="только эта модель (можно несколько раз); без флага — все: parakeet (~6 мин на час "
+                         "звука, до ~3 ГБ памяти, 25 европейских языков), gigaam (GigaAM v4, только русский, до 2 ГБ) "
+                         "и gigaam-multi (GigaAM Multilingual v2, русский, английский и ещё 19 языков, до ~4 ГБ); "
+                         "модель задания выбирают настройка local_model и язык задания")  # fmt: skip
     su.add_argument("--pot", action="store_true",
                     help="ещё генератор PO-токенов YouTube (bgutil на Deno): реже проверка «вы не бот»; "
                          "по желанию")  # fmt: skip
@@ -809,7 +811,7 @@ def format_show(res: JSON) -> str:
     swap = out.get("model_fallback")
     if isinstance(swap, dict):
         f = cast(JSON, swap)
-        lines.append(f"модель {f.get('from')} заменена на gigaam: {f.get('reason')}")
+        lines.append(f"модель {f.get('from')} заменена на {f.get('to') or engine.GIGAAM}: {f.get('reason')}")
     speakers = cast(JSON, out.get("speakers") or {})
     lines.append("спикеры: " + (", ".join(f"{k}={v}" for k, v in speakers.items()) if speakers else "—"))
     return "\n".join(lines)

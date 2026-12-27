@@ -9,7 +9,7 @@ GigaAM v3), Krisp — необязательная разгрузка ([ADR 0009
 
 - Mac с macOS 15 или новее, Apple Silicon (на Intel не проверялось);
 - Homebrew: `ffmpeg`, `deno`; [uv](https://docs.astral.sh/uv/) (он сам ставит Python 3.14);
-- для расшифровки на Mac: ~3,2 ГБ на диске (обе модели в общем кэше Hugging Face) и один раз сеть
+- для расшифровки на Mac: ~6,3 ГБ на диске (три модели в общем кэше Hugging Face) и один раз сеть
   (`media-transcribe setup`);
 - по желанию: ключ Krisp Meeting API в Связке ключей;
 - по желанию: Chrome с расширением «Мост» (проект browser-bridge, отдельный репозиторий) — для слов со временем и
@@ -32,7 +32,7 @@ make bootstrap                      # программы из Brewfile, uv sync,
 brew bundle --file Brewfile         # или: brew install ffmpeg deno
 uv sync
 uv run media-transcribe install     # служба: LaunchAgent, стартует при входе в систему
-uv run media-transcribe setup       # расшифровка на Mac: окружение и обе модели (один раз, нужна сеть)
+uv run media-transcribe setup       # расшифровка на Mac: окружение и модели (один раз, нужна сеть)
 uv run media-transcribe status      # ожидается: «очередь: работает; выполняется 0, ждёт 0»
 ```
 

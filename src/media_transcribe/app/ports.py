@@ -125,10 +125,13 @@ class LocalAsr(Protocol):
         """Память Mac на сейчас (`engine.Memory`: доступная, объём, давление); что не прочиталось — None."""
         ...
 
-    def transcribe(self, audio: Path, work: Path, model: str, ctx: StepContext, hotwords: Sequence[str] = ()) -> JSON:
+    def transcribe(  # noqa: PLR0913, PLR0917 — термины и язык задания идут к модели рядом со звуком
+        self, audio: Path, work: Path, model: str, ctx: StepContext, hotwords: Sequence[str] = (), lang: str = "ru"
+    ) -> JSON:
         """Итог процесса модели для записи `audio`: `words` — [{"w", "s", "e"}] со временем от начала записи,
         `duration`, `pieces`, `speech_seconds`, `peak_bytes`, `hotwords` (сколько терминов модель применила); в
-        `words.json` его переводит шаг (`engine.local_words`). `hotwords` — термины задания (их знает только Parakeet).
+        `words.json` его переводит шаг (`engine.local_words`). `hotwords` — термины задания (их знает только Parakeet),
+        `lang` — язык задания (GigaAM Multilingual получает его как язык речи).
         `work` — пустая папка для служебных файлов процесса. Отмена (`ctx.cancelled`) гасит процесс —
         `StepInterrupted`; процессу не хватило памяти — `OutOfMemory`."""
         ...

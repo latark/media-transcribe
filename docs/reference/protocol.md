@@ -63,10 +63,10 @@ Job   = {"id": int, "key": "youtube:abc", "title": str, "url": str|null, "source
          "duration": float|null (секунды, у `done` — из `audio.json`/`meta.json`; иначе null),
          "pause_reason": "user"|"duplicate"|null (только у `paused`), "duplicate": Registry|null (у ждущего решения),
          "side": {"step": "frames", "progress": 0..1|null, "label": str}|null (фоновая часть задания, пока идёт),
-         "engine": "krisp"|"local"|null (шаг звука ещё не выбрал), "model": "parakeet"|"gigaam"|null (у `local`: какую модель взяло задание),
+         "engine": "krisp"|"local"|null (шаг звука ещё не выбрал), "model": "parakeet"|"gigaam"|"gigaam-multi"|null (у `local`: какую модель взяло задание; `gigaam-multi` — GigaAM Multilingual для языка не ru),
          "engine_fallback": Fallback|null, "model_fallback": ModelFallback|null,
          "hotwords": [str] (термины задания из `add`; общие из настроек сюда не входят)}
-ModelFallback = {"from": "parakeet", "reason": str (например «не хватило памяти»), "message": str, "at": ISO}
+ModelFallback = {"from": "parakeet", "to": "gigaam"|"gigaam-multi" (GigaAM языка задания; поле добавлено 28.12.2026, раньше всегда `gigaam` — без него читать `gigaam`), "reason": str (например «не хватило памяти»), "message": str, "at": ISO}
 Fallback = {"from": "krisp", "reason": код отказа Krisp, "message": str, "step": str, "at": ISO,
          "meetings_left"?: int (встречи уже загруженных кусков: уходят в корзину на уборке или самоуборкой)}
 Registry = {"key": str, "title": str, "done_at": ISO, "out_dir": str|null, "source_url": str|null,
@@ -76,7 +76,7 @@ Result = {"out_dir": str, "transcript": path|null, "words": path|null, "meta": p
          "title": str|null, "duration": float|null, "language": str|null, "upload_date": "ГГГГ-ММ-ДД"|null,
          "channel": str|null, "source_url": str|null (всё — из `meta.json`),
          "speakers": {ключ: подпись} (из `words.json`, как в операции `speakers`; нет файла — {}),
-         "engine": "krisp"|"parakeet"|"gigaam"|"subtitles"|null (из `words.json`), "engine_fallback": Fallback|null,
+         "engine": "krisp"|"parakeet"|"gigaam"|"gigaam-multi"|"subtitles"|null (из `words.json`), "engine_fallback": Fallback|null,
          "model_fallback": ModelFallback|null}
 Queue = {"paused": bool, "pause_reasons": [str], "running": int, "queued": int,
          "krisp": {"ok": bool, "last_probe": ISO|null, "meeting"?: "<32 hex>", "error"?: {"code","message"}, "space"?: {…},

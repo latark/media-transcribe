@@ -437,7 +437,8 @@ def _engine(env: Env, status: JSON | None, krisp_off: bool) -> Outcome:
     cache = env.asr.model_cache(usable[0]) if usable else env.asr.cache
     if len(usable) == len(need):
         return OK, f"{head}: {line} (веса в {cache})", None
-    fix = "media-transcribe setup" + ("" if model == engine.MODEL_AUTO else f" --model {model}")
+    missing = [m for m in need if states[m] is not None]
+    fix = "media-transcribe setup" + ("" if model == engine.MODEL_AUTO else "".join(f" --model {m}" for m in missing))
     if usable:
         return WARN, f"{head}: {line}; работает только {usable[0]}", fix
     if mode == engine.LOCAL or krisp_off:

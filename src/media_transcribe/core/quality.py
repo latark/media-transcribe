@@ -41,7 +41,7 @@ WPM_MAX: Final = 300.0
 COVER_TOLERANCE: Final = 0.03
 COVER_FLOOR_SECONDS: Final = 15.0
 # Движки, у которых проверяется покрытие: Krisp и локальные модели (`core/engine.py`). У субтитров — нет (шапка).
-COVERED: Final = frozenset({"krisp", "parakeet", "gigaam"})
+COVERED: Final = frozenset({"krisp", "parakeet", "gigaam", "gigaam-multi"})
 
 
 class Piece(NamedTuple):

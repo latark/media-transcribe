@@ -737,7 +737,7 @@ def test_engine_states(world: World, tmp_path: Path) -> None:
     assert with_asr(bare).status == doctor.OK  # только Krisp: модель не нужна
     queue["engine"]["mode"] = "local"
     c = with_asr(bare)
-    assert c.status == doctor.FAIL and c.fix == "media-transcribe setup --model gigaam"
+    assert c.status == doctor.FAIL and c.fix == "media-transcribe setup --model gigaam --model gigaam-multi"
     world.connect_error = OSError("нет сокета")
     assert with_asr(MacAsr(Path(str(bare.root)))).status == doctor.FAIL  # служба не запущена: умолчания, модели нет
 
@@ -749,7 +749,7 @@ def test_engine_auto_with_one_model_and_broken_weights(world: World) -> None:
     asr.marker("parakeet").unlink()
     c = world.checks()["engine"]
     assert c.status == doctor.WARN and "работает только gigaam" in c.detail and c.fix == "media-transcribe setup"
-    weights = asr.snapshot("gigaam") / "v3_e2e_rnnt_encoder.onnx"
+    weights = asr.snapshot("gigaam") / "v4_rnnt_encoder.onnx"
     os.utime(weights, ns=(1, 1))
     c = world.checks()["engine"]
     assert "gigaam: веса не сошлись с закреплёнными" in c.detail

@@ -95,6 +95,7 @@ class Fakes:
         self.local_words: list[JSON] | None = None  # слова процесса модели; нет — три синтетических
         self.local_models: list[str] = []
         self.local_hotwords: list[list[str]] = []  # термины, с которыми звали модель, по вызовам
+        self.local_langs: list[str] = []  # язык задания, с которым звали модель, по вызовам
         self.sleep = sleep
         self.hold: dict[str, threading.Event] = {}  # вызов метода ждёт события: тест решает, когда задание дойдёт
         self.calls: Counter[str] = Counter()
@@ -236,12 +237,15 @@ class FakeLocal:
     def memory(self) -> Memory:
         return Memory(self.f.free.pop(0) if self.f.free else self.f.available, self.f.total, self.f.pressure)
 
-    def transcribe(self, audio: Path, work: Path, model: str, ctx: StepContext, hotwords: Sequence[str] = ()) -> JSON:
+    def transcribe(  # noqa: PLR0913, PLR0917 — термины и язык задания идут к модели рядом со звуком
+        self, audio: Path, work: Path, model: str, ctx: StepContext, hotwords: Sequence[str] = (), lang: str = "ru"
+    ) -> JSON:
         assert audio.is_file()
         assert work.is_dir()
         ctx.progress(0.5, "Расшифровываю на Mac: кусок 1 из 1")
         self.f.local_models.append(model)
         self.f.local_hotwords.append(list(hotwords))
+        self.f.local_langs.append(lang)
         self.f.hit("local")
         words = self.f.local_words
         if words is None:

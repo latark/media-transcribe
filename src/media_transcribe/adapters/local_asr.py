@@ -186,13 +186,15 @@ class MacAsr:
         env = [f"HF_HUB_CACHE={cache or self.cache}", *(["HF_HUB_OFFLINE=1"] if offline else [])]
         return ["/usr/bin/nice", "-n", "19", "/usr/bin/env", *env, str(self.python), "-I", str(WORKER), *args]
 
-    def transcribe(self, audio: Path, work: Path, model: str, ctx: StepContext, hotwords: Sequence[str] = ()) -> JSON:
+    def transcribe(  # noqa: PLR0913, PLR0917 — термины и язык задания идут к модели рядом со звуком
+        self, audio: Path, work: Path, model: str, ctx: StepContext, hotwords: Sequence[str] = (), lang: str = "ru"
+    ) -> JSON:
         out, progress = work / "words.json", work / "progress.jsonl"
         progress.touch()
         reader = _Progress(progress, ctx)
         cmd = self.command(
             "transcribe", "--model", model, "--model-dir", str(self.snapshot(model)), "--audio", str(audio),
-            "--out", str(out), "--progress", str(progress), "--vad", str(VAD), "--vad-sha", VAD_SHA256,
+            "--out", str(out), "--progress", str(progress), "--vad", str(VAD), "--vad-sha", VAD_SHA256, "--lang", lang,
             *(arg for term in hotwords for arg in ("--hotword", term)),
             cache=self.model_cache(model),
         )  # fmt: skip

@@ -128,7 +128,7 @@ public nonisolated struct Job: Codable, Sendable, Equatable, Identifiable {
   public var side: JobSide?
   /// Движок расшифровки (`krisp` или `local`); пока шаг звука не выбрал его или у старой службы — `nil`.
   public var engine: String?
-  /// Модель на Mac (`parakeet`, `gigaam`), если движок `local`.
+  /// Модель на Mac (`parakeet`, `gigaam`, `gigaam-multi`), если движок `local`.
   public var model: String?
   /// Krisp отказал — задание расшифровано на Mac; иначе `nil`.
   public var engineFallback: EngineFallback?

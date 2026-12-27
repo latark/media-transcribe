@@ -274,8 +274,9 @@ usage: media-transcribe settings [-h] [--json] [key] [value]
 krisp_limit_bytes (байт; 0 или пусто — вернуть умолчание), engine (auto — Krisp, если подключён,
 иначе на Mac; local — всегда на Mac; krisp — только Krisp), krisp_failure (что делать, когда Krisp
 отказал, при engine auto: local — расшифровать на Mac с пометкой; pause — пауза очереди),
-local_model (auto — по свободной памяти в начале расшифровки; parakeet — быстрее, до ~3 ГБ памяти;
-gigaam — медленнее, до 2 ГБ), hotwords (общие термины через запятую, например Kubernetes,Claude
+local_model (auto — по свободной памяти и языку задания в начале расшифровки; parakeet — быстрее,
+до ~3 ГБ памяти; gigaam — медленнее: GigaAM v4 для русского, до 2 ГБ, GigaAM Multilingual для
+остальных языков, до ~4 ГБ), hotwords (общие термины через запятую, например Kubernetes,Claude
 Code: имена, названия, английские слова; их применяет только Parakeet). Пусто — вернуть умолчание.
 
 positional arguments:
@@ -307,7 +308,7 @@ options:
 ## media-transcribe setup
 
 ```
-usage: media-transcribe setup [-h] [--model {parakeet,gigaam}] [--pot] [--json]
+usage: media-transcribe setup [-h] [--model {parakeet,gigaam,gigaam-multi}] [--pot] [--json]
 
 Ставит окружение в ~/.local/share/media-transcribe (MT_ASR меняет папку), веса моделей — в общий
 кэш Hugging Face (HF_HUB_CACHE, HF_HOME/hub, иначе ~/.cache/huggingface/hub): модель, которая там
@@ -316,10 +317,12 @@ usage: media-transcribe setup [-h] [--model {parakeet,gigaam}] [--pot] [--json]
 
 options:
   -h, --help            show this help message and exit
-  --model {parakeet,gigaam}
-                        только эта модель (можно дважды); без флага — обе: parakeet (~6 мин на час
-                        звука, до ~3 ГБ памяти) и gigaam (~18 мин, до 2 ГБ); модель задания
-                        выбирает настройка local_model
+  --model {parakeet,gigaam,gigaam-multi}
+                        только эта модель (можно несколько раз); без флага — все: parakeet (~6 мин
+                        на час звука, до ~3 ГБ памяти, 25 европейских языков), gigaam (GigaAM v4,
+                        только русский, до 2 ГБ) и gigaam-multi (GigaAM Multilingual v2, русский,
+                        английский и ещё 19 языков, до ~4 ГБ); модель задания выбирают настройка
+                        local_model и язык задания
   --pot                 ещё генератор PO-токенов YouTube (bgutil на Deno): реже проверка «вы не
                         бот»; по желанию
   --json                машиночитаемый ответ: один JSON-объект в stdout

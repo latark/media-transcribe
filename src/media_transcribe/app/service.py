@@ -318,7 +318,7 @@ class Service:
         left = sum(1 for m in F.meetings(d) if not m.get("trashed"))
         fallback: JSON = {"from": engine.KRISP, "reason": err.code, "message": err.message, "step": str(step),
                           "at": self.iso(), **({"meetings_left": left} if left else {})}  # fmt: skip
-        model = {} if meta.get("model") else engine.model_meta(conf.model)
+        model = {} if meta.get("model") else engine.model_meta(conf.model, F.job_lang(job, meta))
         F.write_json(d / "meta.json", {**meta, "engine": engine.LOCAL, **model, "engine_fallback": fallback})
         self.krisp_failed(err)
         self.alert(

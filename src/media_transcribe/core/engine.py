@@ -11,11 +11,14 @@
   результат, уведомление); `pause` — пауза очереди, как до ADR 0009. Действует только при `engine` = `auto`:
   выбранный явно Krisp не подменяется молча.
 - Настройка `local_model`: `auto` (по умолчанию) — модель по свободной памяти в момент старта шага расшифровки
-  (`pick_model`), `parakeet` (Parakeet TDT v3 на MLX) или `gigaam` (GigaAM v3, ONNX) — всегда эта. Замер 25.12.2026
-  на записях владельца: точность одна (WER 2,1–2,4 %); Parakeet ~4–5 мин на час звука и до ~2,8 ГБ памяти
-  (куски 60 с, кэш MLX выключен), GigaAM ~18 мин и 1,1–1,3 ГБ.
-- Правило `auto` (решение владельца 25.12.2026): Mac с памятью не больше `SMALL_MAC` — всегда GigaAM; Parakeet —
-  если доступно не меньше `MEMORY_NEED[parakeet]` при давлении памяти macOS «норма», не меньше порога плюс
+  (`pick_model`), `parakeet` (Parakeet TDT v3 на MLX) или `gigaam` (GigaAM, ONNX) — всегда эта. С 28.12.2026
+  `gigaam` — GigaAM для языка задания (`gigaam_for`): русский — GigaAM v4 (только русский), другой язык или `auto` —
+  GigaAM Multilingual v2 (`gigaam-multi`). Русскоязычной модели задание на другом языке не достаётся никогда; в
+  `meta.json` такого задания, записанном до замены, модель меняется на шаге расшифровки (`model_for_lang`).
+  Замер 25.12.2026 на записях владельца: точность одна (WER 2,1–2,4 %); Parakeet ~4–5 мин на час звука и до
+  ~2,8 ГБ памяти (куски 60 с, кэш MLX выключен), GigaAM v3 ~18 мин и 1,1–1,3 ГБ; замер v4 и Multilingual — ADR 0009.
+- Правило `auto` (решение владельца 25.12.2026): Mac с памятью не больше `SMALL_MAC` — всегда GigaAM языка задания;
+  Parakeet — если доступно не меньше `MEMORY_NEED[parakeet]` при давлении памяти macOS «норма», не меньше порога плюс
   `PRESSURE_WARN_MARGIN` при «предупреждении» (на Mac владельца уровень скачет между 1 и 2 и в обычной работе); при
   «критично» или неизвестном давлении — не Parakeet. Иначе сразу GigaAM, без ожидания.
   Готова только одна модель — она. Выбранная модель пишется в `meta.json` и до конца задания не меняется; не
@@ -46,10 +49,15 @@ AUTO, LOCAL, KRISP = "auto", "local", "krisp"
 ENGINES: Final[tuple[str, ...]] = (AUTO, LOCAL, KRISP)
 ON_FAILURE_LOCAL, ON_FAILURE_PAUSE = "local", "pause"
 FAILURES: Final[tuple[str, ...]] = (ON_FAILURE_LOCAL, ON_FAILURE_PAUSE)
-PARAKEET, GIGAAM = "parakeet", "gigaam"
-MODELS: Final[tuple[str, ...]] = (PARAKEET, GIGAAM)
+PARAKEET, GIGAAM, GIGAAM_MULTI = "parakeet", "gigaam", "gigaam-multi"
+# Модели на Mac (`setup --model`, `meta.json` `model`, `words.json` `engine`). Настройка `local_model` называет
+# семейство: `gigaam` — GigaAM для языка задания (`gigaam_for`), отдельного значения у Multilingual нет.
+MODELS: Final[tuple[str, ...]] = (PARAKEET, GIGAAM, GIGAAM_MULTI)
+SETTING_MODELS: Final[tuple[str, ...]] = (PARAKEET, GIGAAM)
+RU_ONLY: Final[frozenset[str]] = frozenset({GIGAAM})  # GigaAM v4 знает только русский
+RU: Final = "ru"
 MODEL_AUTO: Final = "auto"
-MODEL_CHOICES: Final[tuple[str, ...]] = (MODEL_AUTO, *MODELS)
+MODEL_CHOICES: Final[tuple[str, ...]] = (MODEL_AUTO, *SETTING_MODELS)
 DEFAULTS: Final[dict[str, str]] = {ENGINE_SETTING: AUTO, FAILURE_SETTING: ON_FAILURE_LOCAL, MODEL_SETTING: MODEL_AUTO}
 CHOICES: Final[dict[str, tuple[str, ...]]] = {
     ENGINE_SETTING: ENGINES,
@@ -61,7 +69,9 @@ CHOICES: Final[dict[str, tuple[str, ...]]] = {
 # выключенным кэшем MLX, GigaAM 1,3 ГБ) с запасом. Меньше — задание ждёт, а не роняет Mac (M3 с 16 ГБ в замере
 # память исчерпал). Пороги выбора `auto` — здесь же, одно место.
 GB: Final = 1 << 30
-MEMORY_NEED: Final[dict[str, int]] = {PARAKEET: 4 * GB, GIGAAM: 2 * GB}
+# GigaAM v4 — веса 0,94 ГБ против 0,89 у v3, порог тот же. Multilingual v2 — одни веса кодера fp32 3,07 ГБ: порог
+# 4 ГБ по размеру весов с запасом (замер пика — docs/adr/0009).
+MEMORY_NEED: Final[dict[str, int]] = {PARAKEET: 4 * GB, GIGAAM: 2 * GB, GIGAAM_MULTI: 4 * GB}
 SMALL_MAC: Final = 8 * GB  # памяти у Mac не больше — `auto` всегда берёт GigaAM: Parakeet загнал бы его в подкачку
 # Давление памяти macOS (`kern.memorystatus_vm_pressure_level`): 1 — норма, 2 — предупреждение, 4 — критично.
 PRESSURE_NORMAL, PRESSURE_WARN, PRESSURE_CRITICAL = 1, 2, 4
@@ -158,10 +168,20 @@ def falls_back(mode: str, on_failure: str, code: str) -> bool:
     return mode == AUTO and on_failure == ON_FAILURE_LOCAL and code in FALLBACK_CODES
 
 
-def model_meta(setting: str) -> dict[str, str]:
-    """Поля модели для `meta.json` при выборе движка на Mac: ручная модель пишется сразу (`model`), у `auto` — только
-    `model_setting`: модель выберет шаг расшифровки по памяти (`pick_model`)."""
-    return {"model": setting, "model_setting": setting} if setting in MODELS else {"model_setting": MODEL_AUTO}
+def model_meta(setting: str, lang: str = RU) -> dict[str, str]:
+    """Поля модели для `meta.json` при выборе движка на Mac: ручная модель пишется сразу (`model`; `gigaam` — GigaAM
+    языка задания), у `auto` — только `model_setting`: модель выберет шаг расшифровки по памяти (`pick_model`)."""
+    if setting == PARAKEET:
+        return {"model": PARAKEET, "model_setting": setting}
+    if setting == GIGAAM:
+        return {"model": gigaam_for(lang), "model_setting": setting}
+    return {"model_setting": MODEL_AUTO}
+
+
+def model_for_lang(model: str, lang: str) -> str:
+    """Модель из `meta.json` для языка задания: русскоязычная (запись до 28.12.2026 или язык поменялся) на задании
+    не на русском заменяется GigaAM этого языка; остальные — как есть."""
+    return gigaam_for(lang) if model in RU_ONLY and lang != RU else model
 
 
 def memory_need(model: str) -> int:
@@ -198,26 +218,40 @@ class Memory:
     pressure: int | None = None
 
 
-def candidates(setting: str) -> tuple[str, ...]:
-    """Модели, которые может взять настройка `local_model`: у `auto` — обе, у ручного выбора — одна."""
-    return (setting,) if setting in MODELS else MODELS
+def gigaam_for(lang: str | None) -> str:
+    """GigaAM для языка задания: русский — GigaAM v4, любой другой (и `auto`) — Multilingual v2. Русскоязычной
+    модели задание на другом языке не достаётся никогда."""
+    return GIGAAM if lang == RU else GIGAAM_MULTI
 
 
-def pick_model(setting: str, ready: Sequence[str], mem: Memory) -> str | None:
-    """Модель задания по настройке `local_model` (правило `auto` — в шапке модуля). `ready` — готовые модели.
-    None — взять нечего (ни одна не готова)."""
-    if setting in MODELS:
-        return setting
-    got = [m for m in MODELS if m in ready]
+def candidates(setting: str, lang: str | None = None) -> tuple[str, ...]:
+    """Модели, которые может взять настройка `local_model` для задания на языке `lang`: у `auto` — Parakeet и GigaAM
+    этого языка, у ручного выбора — одна. `lang` None (язык ещё не известен: готов ли Mac вообще) — все модели,
+    которые настройка может взять на любом языке."""
+    gigaam = (GIGAAM, GIGAAM_MULTI) if lang is None else (gigaam_for(lang),)
+    if setting == PARAKEET:
+        return (PARAKEET,)
+    return gigaam if setting == GIGAAM else (PARAKEET, *gigaam)
+
+
+def pick_model(setting: str, ready: Sequence[str], mem: Memory, lang: str = RU) -> str | None:
+    """Модель задания по настройке `local_model` и языку задания (правило `auto` — в шапке модуля). `ready` —
+    готовые модели. None — взять нечего (ни одна не готова)."""
+    light = gigaam_for(lang)
+    if setting == PARAKEET:
+        return PARAKEET
+    if setting == GIGAAM:
+        return light
+    got = [m for m in (PARAKEET, light) if m in ready]
     if len(got) <= 1:
         return got[0] if got else None
     if mem.total is not None and mem.total <= SMALL_MAC:
-        return GIGAAM
+        return light
     # давление «критично» или не прочиталось — не Parakeet: его берём только при уверенности, что память есть
     margin = {PRESSURE_NORMAL: 0, PRESSURE_WARN: PRESSURE_WARN_MARGIN}.get(mem.pressure or 0)
     if margin is None or mem.available is None:
-        return GIGAAM
-    return PARAKEET if mem.available >= MEMORY_NEED[PARAKEET] + margin else GIGAAM
+        return light
+    return PARAKEET if mem.available >= MEMORY_NEED[PARAKEET] + margin else light
 
 
 # Признаки нехватки памяти в последних строках stderr процесса расшифровки: MemoryError Python (код 3 процесса),

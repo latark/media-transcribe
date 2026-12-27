@@ -67,7 +67,7 @@ def test_older_and_prerelease_on_pypi() -> None:
 
 def test_network_failure_is_unknown_and_others_go_on() -> None:
     pypi, hf = pinned()
-    found = updates.check(fake(pypi, hf, frozenset({"onnxruntime", "gigaam"})))
+    found = updates.check(fake(pypi, hf, frozenset({"onnxruntime", "gigaam-v4"})))
     by = {u.name.split(" ", 1)[0]: u for u in found}
     assert by["onnxruntime"].status == updates.UNKNOWN and "URLError" in by["onnxruntime"].reason
     assert by["gigaam"].status == updates.UNKNOWN
