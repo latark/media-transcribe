@@ -313,7 +313,7 @@ class Steps:
         eng = engine.resolve(mode, krisp_ready=ready, local_ready=local)
         meta = {**meta, "engine": eng, "engine_mode": mode}
         if eng == engine.LOCAL:
-            meta.update(engine.model_meta(conf.model))
+            meta.update(engine.model_meta(conf.model, F.job_lang(job, meta)))
         F.write_json(path, meta)
         return eng
 
@@ -371,18 +371,24 @@ class Steps:
         """Расшифровка на Mac: процесс модели в своём окружении (`ports.LocalAsr`). Модель выбирается здесь, один раз
         на задание (`engine.pick_model`, настройка `local_model`), и пишется в `meta.json`. Перед загрузкой модели шаг
         ждёт свободной памяти (`engine.memory_need`): на Mac с 16 ГБ модель рядом с браузером память исчерпала.
-        Parakeet, выбранному `auto`, не хватило памяти — один повтор на GigaAM (`model_fallback` в `meta.json`)."""
+        Parakeet, выбранному `auto`, не хватило памяти — один повтор на GigaAM (`model_fallback` в `meta.json`).
+        Термины задания (`engine.job_hotwords`) получает только Parakeet; что применилось — `hotwords` в `meta.json`."""
         if (d / "words.json").is_file():
             return
         local = self._ports.local
         if local is None:
             raise MTError(E.LOCAL_NOT_READY, "в этой службе нет расшифровки на Mac — выберите движок krisp")
         meta = F.read_json_or_empty(d / "meta.json")
+        lang = F.job_lang(job, meta)
         setting = str(meta.get("model_setting") or "")
         model = str(meta.get("model") or "")
+        if model in engine.MODELS and engine.model_for_lang(model, lang) != model:  # русскоязычной — только русское
+            model = engine.model_for_lang(model, lang)
+            meta = {**meta, "model": model}
+            F.write_json(d / "meta.json", meta)
         if model not in engine.MODELS:  # модель ещё не выбрана (`auto`) — выбрать по памяти и записать
             setting = engine.value(engine.MODEL_SETTING, self._host.engine_conf().model)
-            model = self._pick_model(local, setting, run)
+            model = self._pick_model(local, setting, lang, run)
             meta = {**meta, "model": model, "model_setting": setting}
             F.write_json(d / "meta.json", meta)
         else:
@@ -390,41 +396,59 @@ class Steps:
             if why:
                 raise MTError(E.LOCAL_NOT_READY, why)
             self._wait_memory(local, model, run)
+        terms = engine.job_hotwords(job.hotwords, self._host.engine_conf().hotwords)
+        meta = self._hotwords_meta(d, meta, terms, model)
         work = F.fresh_dir(d / "asr.part")
+        light = engine.gigaam_for(lang)
         try:
-            got = local.transcribe(d / "audio.mp3", work, model, run)
+            got = local.transcribe(d / "audio.mp3", work, model, run, self._model_terms(terms, model), lang)
         except OutOfMemory as exc:
-            if not (model == engine.PARAKEET and setting == engine.MODEL_AUTO and local.ready(engine.GIGAAM) is None):
+            if not (model == engine.PARAKEET and setting == engine.MODEL_AUTO and local.ready(light) is None):
                 raise
-            model = engine.GIGAAM
-            fallback: JSON = {"from": engine.PARAKEET, "reason": exc.reason, "message": exc.message,
+            model = light
+            fallback: JSON = {"from": engine.PARAKEET, "to": model, "reason": exc.reason, "message": exc.message,
                               "at": self._host.iso()}  # fmt: skip
             meta = {**meta, "model": model, "model_fallback": fallback}
             F.write_json(d / "meta.json", meta)  # повтор шага после сбоя возьмёт GigaAM: модель записана
+            meta = self._hotwords_meta(d, meta, terms, model)
             self._host.alert(
                 "warning", E.INTERNAL, "Parakeet не хватило памяти — расшифровываю GigaAM",
                 f"{job.title}: {exc.message}", job.id,
             )  # fmt: skip
             self._wait_memory(local, model, run)
             work = F.fresh_dir(d / "asr.part")
-            got = local.transcribe(d / "audio.mp3", work, model, run)
+            got = local.transcribe(d / "audio.mp3", work, model, run, self._model_terms(terms, model), lang)
         raw = got.get("words")
         items = cast(list[JSON], raw) if isinstance(raw, list) else []
         plan = F.read_json_or_empty(d / "audio.json")
         seconds = F.num(plan.get("duration")) or F.num(got.get("duration")) or 0.0
-        F.write_json(d / "words.json", engine.local_words(items, model, F.job_lang(job, meta), seconds))
+        F.write_json(d / "words.json", engine.local_words(items, model, lang, seconds))
         shutil.rmtree(work, ignore_errors=True)
 
-    def _pick_model(self, local: LocalAsr, setting: str, run: Run) -> str:
-        """Модель `auto` по памяти на сейчас; даже GigaAM не помещается — ждёт и выбирает заново на каждом опросе
-        (освободилось много — может взять и Parakeet). Ни одной готовой модели — `LOCAL_NOT_READY`."""
-        why = {m: local.ready(m) for m in engine.candidates(setting)}
+    @staticmethod
+    def _model_terms(terms: list[str], model: str) -> list[str]:
+        """Термины, которые уходят модели: только Parakeet их знает (GigaAM — без них, замены после нет)."""
+        return terms if model == engine.PARAKEET else []
+
+    def _hotwords_meta(self, d: Path, meta: JSON, terms: list[str], model: str) -> JSON:
+        """`hotwords` в `meta.json`: термины задания и применены ли они (`applied` — модель их знает). Терминов нет —
+        поля нет."""
+        if not terms:
+            return meta
+        meta = {**meta, "hotwords": {"terms": terms, "applied": bool(self._model_terms(terms, model))}}
+        F.write_json(d / "meta.json", meta)
+        return meta
+
+    def _pick_model(self, local: LocalAsr, setting: str, lang: str, run: Run) -> str:
+        """Модель `auto` по памяти на сейчас и языку задания; даже GigaAM не помещается — ждёт и выбирает заново на
+        каждом опросе (освободилось много — может взять и Parakeet). Ни одной готовой модели — `LOCAL_NOT_READY`."""
+        why = {m: local.ready(m) for m in engine.candidates(setting, lang)}
         ready = [m for m, w in why.items() if w is None]
         if not ready:
             raise MTError(E.LOCAL_NOT_READY, next((w for w in why.values() if w), "модель на Mac не готова"))
         while True:
             mem = local.memory()
-            model = engine.pick_model(setting, ready, mem)
+            model = engine.pick_model(setting, ready, mem, lang)
             if model is None:  # не бывает: готовая есть; на случай правки правила — та же ошибка
                 raise MTError(E.LOCAL_NOT_READY, "модель на Mac не готова")
             if not self._short(model, mem.available, run):

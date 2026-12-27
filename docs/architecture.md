@@ -23,7 +23,7 @@
 | 0006 | Cookies YouTube — через мост (`youtube.cookies`) во временный `cookies.txt`; чтение папки Chrome отклонено (macOS блокирует службу). |
 | 0007 | Репозиторий публичный на время разработки; в нём только синтетика. Пересмотр — при первой рабочей версии. |
 | 0008 | Реестр «уже расшифровывали» — отдельная таблица `registry`; повтор по ключу — сразу, похожее по названию и длительности — пауза до решения; только с `add.check` (приложение, CLI), expert-corpus не задет. Отпечаток звука — нет: нужна закачка. |
-| 0009 | По умолчанию расшифровка на Mac локальной моделью (Parakeet v3 или GigaAM v3), Krisp — необязательная разгрузка; движок (`auto`/`local`/`krisp`), реакция на сбой Krisp и модель — настройки. Раздел «Движок расшифровки». |
+| 0009 | По умолчанию расшифровка на Mac локальной моделью (Parakeet v3 или GigaAM v4; для других языков — Multilingual v2), Krisp — необязательная разгрузка; движок (`auto`/`local`/`krisp`), реакция на сбой Krisp и модель — настройки. Раздел «Движок расшифровки». |
 
 ## Слои
 
@@ -43,7 +43,9 @@ src/media_transcribe/
   adapters/   ytdlp, ffmpeg, krisp_api (официальный), bridge (мост: krisp.tree, krisp.trash), pot
               (PO-токены YouTube, по желанию), local_asr, asr_worker и asr_setup (расшифровка на Mac),
               store (SQLite), files, socket_server и socket_client, launchagent (plist службы), doctor
-              (проверки установки для `media-transcribe doctor`); порты службы —
+              (проверки установки для `media-transcribe doctor`), updates (`doctor --updates`: закреплённые пакеты
+              окружения расшифровки и ревизии моделей против PyPI и Hugging Face, только отчёт), search_index (индекс SQLite FTS5 для
+              `media-transcribe search`, правила абзацев и запроса — `core/search.py`); порты службы —
               fetchers (yt-dlp, файл), subtitles, audio, frames, krisp_steps; proc (единая точка запуска
               внешних программ: своя группа, предел времени, журнал групп и уборка сирот).
   cli.py      команда `media-transcribe`.
@@ -192,7 +194,7 @@ done → cancelled (переделка: add --again, add с check)
 
 ## Формат результата
 
-`words.json` — `{"engine": "krisp|subtitles|parakeet|gigaam", "language": "ru", "duration": сек, "speakers": {"1": "Имя"},
+`words.json` — `{"engine": "krisp|subtitles|parakeet|gigaam|gigaam-multi", "language": "ru", "duration": сек, "speakers": {"1": "Имя"},
 "words": [{"w": "слово", "s": начало_сек, "e": конец_сек, "sp": "1"}]}`. Ключ спикера — раздел «Спикеры».
 `transcript.md` — абзацы по спикеру, метка `**Имя | ЧЧ:ММ:СС**` в начале каждого абзаца и не реже раза в 60 с.
 Формат `transcript.md` читают клиенты (expert-corpus): он не меняется без причины.
@@ -226,14 +228,15 @@ ADR [0009](adr/0009-local-engine-default.md). Выбор — `core/engine.py` (�
    `kern.memorystatus_vm_pressure_level`). Parakeet — если доступно ≥ 4 ГБ и давление в норме (при «предупреждении»
    +1 ГБ запаса; «критично» или не прочиталось — GigaAM); Mac ≤ 8 ГБ — всегда GigaAM; готова одна модель — она.
    Выбор пишется в `meta.json` (`model`) один раз, повтор шага его не меняет.
-2. Ждёт свободной памяти для выбранной модели: Parakeet — 4 ГБ, GigaAM — 2 ГБ (`engine.MEMORY_NEED`). Подпись
+2. Ждёт свободной памяти для выбранной модели: Parakeet — 4 ГБ, GigaAM v4 — 2 ГБ, Multilingual — 5 ГБ (`engine.MEMORY_NEED`). Подпись
    шага — «Жду свободной памяти: нужно 4 ГБ, свободно 1.0 ГБ», отмена и пауза работают. На M3 с 16 ГБ замер без
    этого кончился нехваткой памяти.
 3. Запускает `adapters/asr_worker.py` в окружении `<MT_ASR>/asr-venv` (Python 3.12, ставит `media-transcribe
    setup`) через `proc.run` с `nice -n 19` и пределом 12 ч. Процесс один раз декодирует звук в 16 кГц моно (видео
    для расшифровки не декодируется), находит речь Silero VAD v6 (`assets/silero-vad`, sha256 проверяется),
    режет по паузам на куски до 60 с (Parakeet) или 20 с (GigaAM) и отдаёт модели только речь: на тишине модели
-   выдумывают текст. Речь без пауз длиннее 60 с Parakeet проходит окнами с перекрытием 15 с (склейка токенов —
+   выдумывают текст. Участок речи короче 0,25 с (одиночное «да», «I») не выбрасывается, а расширяется до 0,25 с
+   и сливается с соседом, если тот рядом. Речь без пауз длиннее 60 с Parakeet проходит окнами с перекрытием 15 с (склейка токенов —
    `parakeet_mlx.alignment`); кэш MLX выключен (`mx.set_cache_limit(0)`): пик памяти ~2,8 ГБ. Правила VAD и кусков — `core/local_asr.py`, общие для службы и процесса.
 4. Ход — строки JSON в файл (`{"progress", "label"}`), итог — `{"words", "duration", "pieces"}`. Служба пишет
    `words.json` той же схемы, что у Krisp: `engine` — имя модели, один спикер «Спикер 1» (спикеров модель не

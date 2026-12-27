@@ -749,7 +749,7 @@ def test_engine_auto_with_one_model_and_broken_weights(world: World) -> None:
     asr.marker("parakeet").unlink()
     c = world.checks()["engine"]
     assert c.status == doctor.WARN and "работает только gigaam" in c.detail and c.fix == "media-transcribe setup"
-    weights = asr.snapshot("gigaam") / "v3_e2e_rnnt_encoder.onnx"
+    weights = asr.snapshot("gigaam") / "v4_rnnt_encoder.onnx"
     os.utime(weights, ns=(1, 1))
     c = world.checks()["engine"]
     assert "gigaam: веса не сошлись с закреплёнными" in c.detail

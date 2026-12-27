@@ -78,8 +78,12 @@ public nonisolated enum ServiceCap {
   public static let show = "show"
   /// Движок расшифровки (ADR 0009): настройки `engine`, `krisp_failure`, `local_model`, поля движка в задании.
   public static let engine = "engine"
+  /// Термины для Parakeet (контракт 1.3): настройка `hotwords`, `hotwords` в `add` и задании.
+  public static let hotwords = "hotwords"
   /// Все возможности, которые приложение знает.
-  public static let all = [check, decide, again, keepMedia, lang, spaceCached, show, engine]
+  public static let all = [
+    check, decide, again, keepMedia, lang, spaceCached, show, engine, hotwords,
+  ]
 }
 
 /// Аргументы операции `add`: только то, что отличается от умолчаний службы, и `check` — сверка с реестром

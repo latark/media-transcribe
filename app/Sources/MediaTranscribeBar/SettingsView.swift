@@ -16,6 +16,8 @@ struct SettingsView: View {
   @State private var limitError: String?
   @State private var saved: String?
   @State private var engineError: String?
+  @State private var hotwordsField = ""
+  @State private var hotwordsError: String?
 
   private var loginItem: LoginItemPresentation { loginItemPresentation(status: loginStatus) }
 
@@ -162,6 +164,9 @@ struct SettingsView: View {
           enginePicker(
             "Модель на Mac", key: "local_model", value: s.localModel, choices: LocalModel.choices)
         }
+        if s.engine != EngineMode.krisp && s.hasHotwords {
+          hotwordsBlock(s)
+        }
         if let hint = localHintText(s) {
           Text(hint).font(.caption).foregroundStyle(.secondary).fixedSize(
             horizontal: false, vertical: true)
@@ -172,6 +177,29 @@ struct SettingsView: View {
         }
       }
       .disabled(!connected)
+    }
+  }
+
+  private func hotwordsBlock(_ s: ServiceSettings) -> some View {
+    VStack(alignment: .leading, spacing: 4) {
+      HStack {
+        TextField("Термины", text: $hotwordsField, prompt: Text("Kubernetes, Claude Code"))
+          .textFieldStyle(.roundedBorder)
+          .onSubmit { Task { await saveHotwords() } }
+        Button("Сохранить") { Task { await saveHotwords() } }
+          .disabled(parseHotwords(hotwordsField) == s.hotwords)
+      }
+      Text(hotwordsError ?? hotwordsHintText)
+        .font(.caption)
+        .foregroundStyle(hotwordsError == nil ? Color.secondary : Color.red)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+  }
+
+  private func saveHotwords() async {
+    hotwordsError = await model.saveHotwords(parseHotwords(hotwordsField))
+    if hotwordsError == nil, let s = model.serviceSettings {
+      hotwordsField = hotwordsText(s.hotwords)
     }
   }
 
@@ -263,6 +291,7 @@ struct SettingsView: View {
   private func fillFields() {
     guard let s = model.serviceSettings else { return }
     limitField = limitGBText(s.krispLimitBytes)
+    hotwordsField = hotwordsText(s.hotwords)
   }
 
   private func addSite() async {

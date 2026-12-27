@@ -131,6 +131,8 @@ _MIGRATIONS: tuple[str, ...] = (
     "ALTER TABLE jobs ADD COLUMN rev INTEGER NOT NULL DEFAULT 0;",
     # 7: движок задания из `add --engine` (25.12.2026, ADR 0009); NULL — по настройке `engine` службы.
     "ALTER TABLE jobs ADD COLUMN engine TEXT;",
+    # 8: свои термины задания из `add --hotword` (28.12.2026), JSON-список; NULL — нет своих.
+    "ALTER TABLE jobs ADD COLUMN hotwords TEXT;",
 )
 
 SCHEMA_VERSION = len(_MIGRATIONS)
@@ -197,8 +199,8 @@ class SQLiteStore:
                 return _job(row), True
             cur = self._db.execute(
                 "INSERT INTO jobs (key, source, url, title, state, step, frames, every, subs, out, now, lang,"
-                " keep_media, check_registry, engine, created, updated)"
-                " VALUES (?, ?, ?, ?, 'queued', 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " keep_media, check_registry, engine, hotwords, created, updated)"
+                " VALUES (?, ?, ?, ?, 'queued', 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     new.key,
                     new.source,
@@ -213,6 +215,7 @@ class SQLiteStore:
                     int(o.keep_media),
                     int(o.check and not o.again),  # «заново» — владелец знает, что запись уже была
                     o.engine,
+                    json.dumps(list(o.hotwords), ensure_ascii=False) if o.hotwords else None,
                     now,
                     now,
                 ),
@@ -426,6 +429,7 @@ def _job(r: Any) -> Job:
         duplicate=json.loads(row["duplicate"]) if row["duplicate"] else None,
         rev=row["rev"],
         engine=row["engine"],
+        hotwords=tuple(json.loads(row["hotwords"])) if row["hotwords"] else (),
     )
 
 

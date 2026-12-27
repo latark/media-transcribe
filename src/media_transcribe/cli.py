@@ -1,8 +1,8 @@
 """Команда `media-transcribe` (docs/architecture.md, «CLI»).
 
-Всё, кроме `serve`, `install`, `uninstall` (с `--dry-run`, `--purge` — adapters/purge.py), `doctor` и `setup`
-(окружение и модель для расшифровки на Mac — adapters/asr_setup.py), идёт в службу через сокет (ADR 0004: пишет
-только служба).
+Всё, кроме `serve`, `install`, `uninstall` (с `--dry-run`, `--purge` — adapters/purge.py), `doctor`, `setup`
+(окружение и модель для расшифровки на Mac — adapters/asr_setup.py) и `search` (поиск по готовым расшифровкам,
+свой индекс — adapters/search_index.py), идёт в службу через сокет (ADR 0004: пишет только служба).
 Коды выхода: 0 — готово, 1 — служба ответила ошибкой, 2 — неверные аргументы, 3 — служба не запущена,
 4 — `add`: запись уже расшифрована (реестр), задание не поставлено; заново — `add --again`,
 5 — `add --wait`: задание не дошло до готовности (failed, dead, cancelled или ждёт решения `decide`),
@@ -19,6 +19,7 @@ import argparse
 import asyncio
 import json
 import signal
+import sqlite3
 import sys
 import tempfile
 import time
@@ -28,13 +29,14 @@ from pathlib import Path
 from typing import Any, NoReturn, cast
 
 from . import __version__
-from .adapters import asr_setup, doctor, fetchers, krisp_probe, krisp_steps, launchagent, purge
+from .adapters import asr_setup, doctor, fetchers, krisp_probe, krisp_steps, launchagent, purge, updates
 from .adapters.audio import FfmpegAudio
 from .adapters.bridge import Bridge
 from .adapters.chrome_profile import ChromeProfileLauncher
 from .adapters.frames import FfmpegFrames
 from .adapters.local_asr import MacAsr, asr_root
 from .adapters.pot import Pot, setup_pot
+from .adapters.search_index import SearchIndex
 from .adapters.socket_client import Client, NotRunning
 from .adapters.socket_server import AlreadyRunning, serve
 from .adapters.store import SQLiteStore
@@ -43,7 +45,7 @@ from .app.paths import Paths
 from .app.ports import JSON, Ports
 from .app.profile_wake import ProfileWake
 from .app.service import Service, ServiceBroken
-from .core import engine, jobkey, protocol
+from .core import engine, jobkey, protocol, search
 from .core import error_hints as H
 from .core import errors as E
 from .core.errors import MTError
@@ -145,6 +147,10 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 — по стр�
     add.add_argument("--engine", choices=list(engine.ENGINES),
                      help="чем расшифровать это задание: auto — Krisp, если подключён, иначе на Mac; local — на Mac; "
                           "krisp — только Krisp; без флага — по настройке engine")  # fmt: skip
+    add.add_argument("--hotword", action="append", metavar="ТЕРМИН",
+                     help="термин этого задания (имя, название, англ. слово); флаг повторяется, к ним добавятся "
+                          "общие из настройки hotwords. Применяет только Parakeet (медленнее: лучевой поиск); GigaAM и "
+                          "Krisp идут без них")  # fmt: skip
     add.add_argument("--again", action="store_true", help="готовое задание с той же ссылкой — сделать заново")
     add.add_argument("--wait", action="store_true",
                      help="ждать конца задания (события службы): ход — в stderr, в конце путь к папке результата "
@@ -221,11 +227,15 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 — по стр�
         "krisp_limit_bytes (байт; 0 или пусто — вернуть умолчание), "
         "engine (auto — Krisp, если подключён, иначе на Mac; local — всегда на Mac; krisp — только Krisp), "
         "krisp_failure (что делать, когда Krisp отказал, при engine auto: local — расшифровать на Mac с пометкой; "
-        "pause — пауза очереди), local_model (auto — по свободной памяти в начале расшифровки; parakeet — быстрее, "
-        "до ~3 ГБ памяти; gigaam — медленнее, до 2 ГБ). "
+        "pause — пауза очереди), local_model (auto — по свободной памяти и языку задания в начале расшифровки; "
+        "parakeet — быстрее, до ~3 ГБ памяти; gigaam — медленнее: GigaAM v4 для русского и английского, до 2 ГБ, "
+        "GigaAM Multilingual для остальных языков, до ~5 ГБ), hotwords (общие термины через запятую, например "
+        "Kubernetes,Claude Code: имена, названия, английские слова; их применяет только Parakeet). "
         "Пусто — вернуть умолчание.",
     )
-    st_cmd.add_argument("key", nargs="?", help="extra_hosts | krisp_limit_bytes | engine | krisp_failure | local_model")
+    st_cmd.add_argument(
+        "key", nargs="?", help="extra_hosts | krisp_limit_bytes | engine | krisp_failure | local_model | hotwords"
+    )
     st_cmd.add_argument("value", nargs="?", help="новое значение; пустая строка — вернуть умолчание")
     _json_flag(st_cmd)
 
@@ -234,8 +244,12 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 — по стр�
         help="проверить установку: программы, службу, Krisp, мост, приложение; у каждой проверки — как исправить",
         description="Независимые проверки с итогом ok, warn, fail или off (не подключено: Krisp, мост — не сбой); "
         f"служба не нужна. Код выхода 0 — fail нет, {EXIT_DOCTOR_FAIL} — есть. "
-        "Ничего не меняет; ключ Krisp — только наличие записи в Связке.",
+        "Ничего не меняет; ключ Krisp — только наличие записи в Связке. С --updates — только сверка закреплённых "
+        "версий расшифровки на Mac с PyPI и Hugging Face (нужна сеть, код выхода 0 при любом итоге).",
     )
+    doc.add_argument("--updates", action="store_true",
+                     help="есть ли новее пакеты окружения расшифровки (parakeet-mlx, onnx-asr, onnxruntime) и "
+                          "ревизии моделей; только отчёт, ничего не ставит")  # fmt: skip
     _json_flag(doc)
 
     su = sub.add_parser(
@@ -247,13 +261,32 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 — по стр�
         "пропускается. Служба не нужна.",
     )
     su.add_argument("--model", choices=list(engine.MODELS), action="append",
-                    help="только эта модель (можно дважды); без флага — обе: parakeet (~6 мин на час звука, "
-                         "до ~3 ГБ памяти) и gigaam (~18 мин, до 2 ГБ); модель задания выбирает настройка "
-                         "local_model")  # fmt: skip
+                    help="только эта модель (можно несколько раз); без флага — parakeet (~6 мин на час звука, "
+                         "до ~3 ГБ памяти, 25 европейских языков) и gigaam (GigaAM v4, русский и английский, до 2 ГБ); "
+                         "по желанию gigaam-multi (GigaAM Multilingual v2, ещё 19 языков, до ~5 ГБ памяти, 3,1 ГБ "
+                         "весов); модель задания выбирают настройка local_model и язык задания")  # fmt: skip
     su.add_argument("--pot", action="store_true",
                     help="ещё генератор PO-токенов YouTube (bgutil на Deno): реже проверка «вы не бот»; "
                          "по желанию")  # fmt: skip
     _json_flag(su)
+
+    se = sub.add_parser(
+        "search",
+        help="поиск по готовым расшифровкам: запись, файл, минута и текст вокруг",
+        description="Ищет в папке результатов (MT_OUT, по умолчанию ~/Documents/media-transcribe) абзацы "
+        "transcript.md, где есть все слова запроса; регистр и диакритика не важны (ё = е), слово* — по началу "
+        "слова. Служба не нужна: свой индекс SQLite FTS5 в MT_HOME догоняет папку перед каждым поиском. "
+        "Ничего не найдено — код 0 и пустой список.",
+        epilog="примеры:\n"
+        "  media-transcribe search harness\n"
+        "  # по началу слова: агент, агенты, агентов\n"
+        "  media-transcribe search 'агент* память' --json",
+    )
+    se.add_argument("query", nargs="+", help="слова запроса")
+    se.add_argument(
+        "--limit", type=int, default=search.LIMIT, help=f"сколько мест вернуть (по умолчанию {search.LIMIT})"
+    )
+    _json_flag(se)
 
     sub.add_parser("serve", help="служба (её запускает launchd)")
     sub.add_parser("install", help="поставить LaunchAgent")
@@ -274,7 +307,7 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 — по стр�
     return p
 
 
-def main(argv: list[str] | None = None) -> int:  # noqa: PLR0911 — по выходу на команду
+def main(argv: list[str] | None = None) -> int:  # noqa: PLR0911, PLR0912 — по выходу на команду
     argv = sys.argv[1:] if argv is None else argv
     if argv[:1] == ["--version"]:
         print(__version__)
@@ -289,10 +322,14 @@ def main(argv: list[str] | None = None) -> int:  # noqa: PLR0911 — по вых
         return purge.run_purge(paths, dry_run=args.dry_run, yes=args.yes)
     if cmd in ("install", "uninstall"):
         return _launch(cmd, paths)
+    if cmd == "doctor" and args.updates:
+        return run_updates(args)
     if cmd == "doctor":
         return run_doctor(args, doctor.Env(paths))
     if cmd == "setup":
         return run_setup(args)
+    if cmd == "search":
+        return run_search(args, paths)
     if cmd == "add" and args.timeout is not None and not args.wait:
         return _fail(args, H.USAGE, "--timeout нужен вместе с --wait", EXIT_USAGE)
     try:
@@ -336,6 +373,42 @@ def run_doctor(args: argparse.Namespace, env: doctor.Env) -> int:
         data["error"] = H.error_object(H.DOCTOR_FAIL, f"проверки с итогом fail: {', '.join(failed)}")
     _emit(args, data, doctor.format_checks(checks), ok=not failed)
     return EXIT_DOCTOR_FAIL if failed else 0
+
+
+def run_updates(args: argparse.Namespace, fetch: updates.Fetch = updates.fetch_json) -> int:
+    """`doctor --updates`: только отчёт о новых версиях — код 0 при любом итоге (сеть не ответила — `unknown`)."""
+    found = updates.check(fetch)
+    data: JSON = {"updates": [u.view() for u in found], "summary": updates.summary(found)}
+    _emit(args, data, updates.format_updates(found))
+    return 0
+
+
+def run_search(args: argparse.Namespace, paths: Paths) -> int:
+    """`search`: индекс догоняет папку результатов, затем поиск; служба не нужна."""
+    query = " ".join(args.query)
+    if search.fts_query(query) is None:
+        return _fail(args, H.USAGE, "в запросе нет слов", EXIT_USAGE)
+    if args.limit < 1:
+        return _fail(args, H.USAGE, "--limit — число от 1", EXIT_USAGE)
+    try:
+        paths.ensure_home()  # служебная папка 0700, как у службы: индекс хранит тексты расшифровок
+        with SearchIndex(paths.home / "search.sqlite3") as index:
+            stats = index.refresh(paths.out_root)
+            found = index.search(query, paths.out_root, args.limit)
+    except (sqlite3.Error, OSError) as exc:
+        return _fail(args, E.INTERNAL, f"индекс поиска: {exc}", EXIT_ERROR)
+    _emit(args, {"query": query, "results": found, "index": stats}, format_search(found, stats))
+    return 0
+
+
+def format_search(found: list[dict[str, object]], stats: dict[str, int]) -> str:
+    if not found:
+        return f"ничего не нашлось (расшифровок в индексе: {stats['folders']})"
+    lines: list[str] = []
+    for r in found:
+        job, file, snippet = (search.printable(r[k]) for k in ("job", "file", "snippet"))
+        lines += [f"{job} — {r['time']}", f"  {file}", f"  {snippet}", ""]
+    return "\n".join(lines).rstrip()
 
 
 def run_setup(args: argparse.Namespace) -> int:
@@ -430,6 +503,8 @@ def _add(client: Client, args: argparse.Namespace) -> int:
         value = getattr(args, name)
         if value is not None:
             req[name] = str(Path(value).expanduser().resolve()) if name == "out" else value
+    if args.hotword:
+        req["hotwords"] = engine.hotwords_value(args.hotword)
     if args.wait:
         client.request("subscribe")  # до постановки: события задания не пропадут (снимок после — перекроет раннее)
     res = client.request("add", req)
@@ -571,6 +646,8 @@ def settings_value(key: str, raw: str) -> object:
     text = raw.strip()
     if key == "extra_hosts":
         return [h.strip() for h in text.split(",") if h.strip()]
+    if key == engine.HOTWORDS_SETTING:
+        return engine.hotwords_value(text.split(",")) or None
     if key in engine.CHOICES:
         return engine.check(key, text)
     if key == "krisp_limit_bytes":
@@ -594,6 +671,7 @@ def format_settings(res: JSON) -> str:
         f"krisp_limit_bytes\t{limit}{' (по умолчанию)' if default else ''}",
         *(f"{key}\t{res[key]}{' (по умолчанию)' if res[key] == engine.DEFAULTS[key] else ''}"
           for key in engine.CHOICES if isinstance(res.get(key), str)),
+        *([f"hotwords\t{', '.join(cast(list[str], res['hotwords'])) or '—'}"] if "hotwords" in res else []),
         *([f"расшифровка на Mac\t{res['local_hint']}"] if res.get("local_hint") else []),
     ])  # fmt: skip
 
@@ -733,7 +811,7 @@ def format_show(res: JSON) -> str:
     swap = out.get("model_fallback")
     if isinstance(swap, dict):
         f = cast(JSON, swap)
-        lines.append(f"модель {f.get('from')} заменена на gigaam: {f.get('reason')}")
+        lines.append(f"модель {f.get('from')} заменена на {f.get('to') or engine.GIGAAM}: {f.get('reason')}")
     speakers = cast(JSON, out.get("speakers") or {})
     lines.append("спикеры: " + (", ".join(f"{k}={v}" for k, v in speakers.items()) if speakers else "—"))
     return "\n".join(lines)

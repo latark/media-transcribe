@@ -62,11 +62,16 @@ def small(monkeypatch: pytest.MonkeyPatch) -> dict[str, dict[str, bytes]]:
     """Закрепление моделей на маленьких синтетических файлах: размер и sha256 — как у настоящего, только меньше."""
     content = {
         "parakeet": {"config.json": b"{}", "model.safetensors": PARAKEET_W},
-        "gigaam": {"v3_e2e_rnnt_vocab.txt": b"a b", "v3_e2e_rnnt_encoder.onnx": GIGAAM_W},
+        "gigaam": {"v4_rnnt_e2e_vocab.txt": b"a b", "v4_rnnt_encoder.onnx": GIGAAM_W},
+        "gigaam-multi": {"config.json": b"{}", "multilingual_v2_rnnt_encoder.onnx.data": GIGAAM_W + b"m"},
     }
     files = {
         "parakeet": {"config.json": (2, None), "model.safetensors": (len(PARAKEET_W), _sha(PARAKEET_W))},
-        "gigaam": {"v3_e2e_rnnt_vocab.txt": (3, None), "v3_e2e_rnnt_encoder.onnx": (len(GIGAAM_W), _sha(GIGAAM_W))},
+        "gigaam": {"v4_rnnt_e2e_vocab.txt": (3, None), "v4_rnnt_encoder.onnx": (len(GIGAAM_W), _sha(GIGAAM_W))},
+        "gigaam-multi": {
+            "config.json": (2, None),
+            "multilingual_v2_rnnt_encoder.onnx.data": (len(GIGAAM_W) + 1, _sha(GIGAAM_W + b"m")),
+        },
     }
     monkeypatch.setattr(rules, "MODEL_FILES", files)
     return content
@@ -195,18 +200,18 @@ def test_ready_and_verify(tmp_path: Path, small: dict[str, dict[str, bytes]]) ->
     assert a.ready("gigaam") is None
     assert a.verify("gigaam") is None
     # битый blob того же размера: ready (дёшево) не видит, verify — видит
-    blob = (snap / "v3_e2e_rnnt_encoder.onnx").resolve()
+    blob = (snap / "v4_rnnt_encoder.onnx").resolve()
     blob.write_bytes(b"x" * len(GIGAAM_W))
     assert a.ready("gigaam") is None
-    assert a.verify("gigaam") == "v3_e2e_rnnt_encoder.onnx: sha256 не совпал с закреплённым"
+    assert a.verify("gigaam") == "v4_rnnt_encoder.onnx: sha256 не совпал с закреплённым"
     st = blob.stat()
-    known = {"v3_e2e_rnnt_encoder.onnx": [st.st_size, st.st_mtime_ns]}
+    known = {"v4_rnnt_encoder.onnx": [st.st_size, st.st_mtime_ns]}
     assert a.verify("gigaam", known=known) is None  # не менялся с отметки — не читается заново
     blob.write_bytes(b"x")
     assert a.ready("gigaam") is not None
-    assert a.verify("gigaam", known=known) == f"v3_e2e_rnnt_encoder.onnx: 1 байт вместо {len(GIGAAM_W)}"
-    (snap / "v3_e2e_rnnt_vocab.txt").unlink()
-    assert a.verify("gigaam") == "нет файла v3_e2e_rnnt_vocab.txt"
+    assert a.verify("gigaam", known=known) == f"v4_rnnt_encoder.onnx: 1 байт вместо {len(GIGAAM_W)}"
+    (snap / "v4_rnnt_e2e_vocab.txt").unlink()
+    assert a.verify("gigaam") == "нет файла v4_rnnt_e2e_vocab.txt"
 
 
 def test_vad_asset_matches_hash() -> None:
@@ -331,10 +336,12 @@ def test_setup_installs_then_is_idempotent(tmp_path: Path, rec: Recorder) -> Non
     assert again["installed"] is False
     assert steps(rec) == ["prepare parakeet"]  # веса не качаются: «модель уже есть»
     assert f"модель уже есть: {a.snapshot('parakeet', rec.cache)}, не скачиваю" in said
-    # Без --model — обе: окружение уже стоит, Parakeet есть — качается только GigaAM.
+    # Без --model — все: окружение уже стоит, Parakeet есть — качаются только GigaAM v4 и Multilingual.
     rec.cmds.clear()
     asr_setup.setup(a, [], said.append)
-    assert steps(rec) == ["prepare parakeet", "fetch gigaam", "prepare gigaam"]
+    assert steps(rec) == [
+        "prepare parakeet", "fetch gigaam", "prepare gigaam",
+    ]  # fmt: skip
     assert said[-1].startswith("Готово")
 
 
@@ -352,7 +359,7 @@ def test_setup_finds_model_of_another_program(
 
 def test_setup_redownloads_broken_snapshot(tmp_path: Path, rec: Recorder, small: dict[str, dict[str, bytes]]) -> None:
     snap = put(rec.cache, "gigaam", small)
-    (snap / "v3_e2e_rnnt_encoder.onnx").resolve().write_bytes(b"y" * len(GIGAAM_W))  # битый blob того же размера
+    (snap / "v4_rnnt_encoder.onnx").resolve().write_bytes(b"y" * len(GIGAAM_W))  # битый blob того же размера
     a = MacAsr(tmp_path / "asr", rec.cache)
     asr_setup.setup(a, ["gigaam"], lambda _: None)
     fetch = rec.cmds[2]
@@ -440,7 +447,7 @@ def test_setup_failure_leaves_no_marker(tmp_path: Path, rec: Recorder) -> None:
 
 
 def test_setup_download_mismatch_is_error(tmp_path: Path, rec: Recorder, small: dict[str, dict[str, bytes]]) -> None:
-    small["gigaam"]["v3_e2e_rnnt_encoder.onnx"] = b"q" * len(GIGAAM_W)  # «скачалось» не то
+    small["gigaam"]["v4_rnnt_encoder.onnx"] = b"q" * len(GIGAAM_W)  # «скачалось» не то
     a = MacAsr(tmp_path / "asr", rec.cache)
     with pytest.raises(MTError) as err:
         asr_setup.setup(a, ["gigaam"], lambda _: None)
@@ -524,3 +531,17 @@ def test_youtube_login_without_bridge_fails_only_this_job(tmp_path: Path) -> Non
         pass
     assert (err.value.code, err.value.message) == (E.UNAVAILABLE, NO_BRIDGE_LOGIN)
     assert err.value.code not in retry.SYSTEM_CODES
+
+
+def test_transcribe_passes_hotwords(asr: ScriptAsr, tmp_path: Path) -> None:
+    audio = tmp_path / "audio.mp3"
+    audio.write_bytes(b"\0")
+    work = tmp_path / "work"
+    work.mkdir()
+    asr.transcribe(audio, work, "parakeet", QuietCtx(), ["Kubernetes", "Claude Code"])
+    run(asr, tmp_path)  # без терминов — флагов нет
+    with_terms, plain = asr.commands
+    assert with_terms[with_terms.index("--vad-sha") + 2 :] == [
+        "--lang", "ru", "--hotword", "Kubernetes", "--hotword", "Claude Code",
+    ]  # fmt: skip
+    assert "--hotword" not in plain

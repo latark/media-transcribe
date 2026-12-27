@@ -102,8 +102,9 @@ launchctl print gui/$(id -u)/com.latark.media-transcribe | grep -E "state|progra
 ## 3а. Расшифровка на Mac
 
 ```bash
-uv run media-transcribe setup                   # обе модели: Parakeet v3 (~2,3 ГБ) и GigaAM v3 (~0,8 ГБ)
-uv run media-transcribe setup --model gigaam    # только одна модель
+uv run media-transcribe setup                   # Parakeet v3 (~2,3 ГБ) и GigaAM v4 (~0,9 ГБ)
+uv run media-transcribe setup --model gigaam-multi  # по желанию: GigaAM Multilingual v2 (~3,1 ГБ) для других языков
+uv run media-transcribe setup --model gigaam    # только выбранные (флаг можно повторить)
 uv run media-transcribe setup --pot             # по желанию: PO-токены YouTube (usage.md, «YouTube»)
 ```
 
@@ -113,6 +114,8 @@ uv run media-transcribe setup --pot             # по желанию: PO-ток
 у весов сверяется sha256. Та же ревизия уже есть в кэше (её скачала другая программа) — `setup` пишет «модель уже
 есть: <путь>, не скачиваю» и второй копии не делает. Нужны сеть и `uv`; ход скачивания виден в терминале. Повтор
 безопасен: готовое пропускается. Проверка — `media-transcribe doctor`, строка «расшифровка на Mac»: `ok`.
+Есть ли новее закреплённых пакетов окружения и ревизий моделей — `media-transcribe doctor --updates` (только отчёт,
+ничего не ставит; раз в неделю его же гоняет GitHub Actions, workflow `updates`).
 
 Веса, скачанные до 25.12.2026 в `~/.local/share/media-transcribe/models`, `setup` переносит в общий кэш
 переименованием (без копии, если кэш на том же диске) и удаляет старую папку только после сверки sha256 перенесённых
@@ -121,13 +124,18 @@ uv run media-transcribe setup --pot             # по желанию: PO-ток
 
 Какую модель брать — настройка `local_model`: по умолчанию `auto`, выбор по свободной памяти в начале каждого
 задания ([usage.md](usage.md#чем-расшифровывать)); явно — `media-transcribe settings local_model gigaam`, в
-приложении — «Настройки» → «Расшифровка». Точность у обеих на замере одинаковая (ошибка слов 2,1–2,4 %). Parakeet
-быстрее (~5 мин на час звука против ~18), но ему нужно ~4 ГБ свободной памяти, GigaAM — ~2 ГБ.
+приложении — «Настройки» → «Расшифровка». Parakeet быстрее GigaAM, но ему нужно ~4 ГБ
+свободной памяти, GigaAM v4 — ~2 ГБ (замеры — [ADR 0009](adr/0009-local-engine-default.md)). GigaAM v4 знает русский и
+английский: задания на других языках идут в Parakeet или, если поставлена, в GigaAM Multilingual v2 (~5 ГБ).
+
+С 28.12.2026 вместо GigaAM v3 — v4: после обновления `doctor` пишет «gigaam не готова», пока не
+запущен `media-transcribe setup`. Папку v3 в кэше `setup` не удаляет (`models--istupakov--gigaam-v3-onnx`, 0,9 ГБ) —
+освободить место можно, как ниже.
 
 Удаление — папка `~/.local/share/media-transcribe`. Общий кэш моделей ни `uninstall`, ни `--purge` не трогают:
 им могут пользоваться другие программы. Освободить место — `hf cache ls` и `hf cache rm <модель>` (пакет
-`huggingface_hub`) или удалить папки `models--senstella--parakeet-tdt-0.6b-v3-mlx`,
-`models--istupakov--gigaam-v3-onnx` в кэше.
+`huggingface_hub`) или удалить папки `models--mlx-community--parakeet-tdt-0.6b-v3`,
+`models--istupakov--gigaam-v4-onnx`, `models--istupakov--gigaam-multilingual-v2-onnx` в кэше.
 
 ## 4. Ключ Krisp
 

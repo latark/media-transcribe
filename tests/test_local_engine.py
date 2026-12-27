@@ -487,7 +487,7 @@ def test_settings_roundtrip_and_views(tmp_path: Path) -> None:
         setting(env, "local_model", "whisper")
     assert err.value.code == E.BAD_REQUEST
     assert Env(tmp_path / "bare").service.settings_get()["local_hint"] == "в этой службе нет расшифровки на Mac"
-    assert env.service.status()["contract"] == "1.2"
+    assert env.service.status()["contract"] == "1.3"
 
 
 def test_engine_survives_service_restart(tmp_path: Path) -> None:
@@ -498,3 +498,141 @@ def test_engine_survives_service_restart(tmp_path: Path) -> None:
     job = again.add(URL)
     again.drain()
     assert_local(again, job.id)
+
+
+def test_hotwords_job_and_setting_go_to_parakeet(tmp_path: Path) -> None:
+    """Термины задания, затем общие, без повторов — только Parakeet; что применилось — в meta.json и виде задания."""
+    env = local_env(tmp_path, krisp=False)
+    setting(env, "hotwords", ["Kubernetes", "  Claude   Code ", "kubernetes", ""])
+    assert env.service.settings_get()["hotwords"] == ["Kubernetes", "Claude Code"]
+    job = env.add(hotwords=("Синтетика", "KUBERNETES"))
+    assert env.service.job_view(env.job(job.id))["hotwords"] == ["Синтетика", "KUBERNETES"]
+    env.drain()
+    assert_local(env, job.id)
+    assert env.fakes.local_hotwords == [["Синтетика", "KUBERNETES", "Claude Code"]]
+    assert result(env, job.id, "meta.json")["hotwords"] == {
+        "terms": ["Синтетика", "KUBERNETES", "Claude Code"],
+        "applied": True,
+    }
+
+
+def test_hotwords_not_given_to_gigaam(tmp_path: Path) -> None:
+    env = local_env(tmp_path, krisp=False)
+    setting(env, "local_model", "gigaam")
+    job = env.add(hotwords=("Kubernetes",))
+    env.drain()
+    assert_local(env, job.id, "gigaam")
+    assert env.fakes.local_hotwords == [[]]
+    assert result(env, job.id, "meta.json")["hotwords"] == {"terms": ["Kubernetes"], "applied": False}
+
+
+def test_hotwords_dropped_on_gigaam_fallback_and_absent_without_terms(tmp_path: Path) -> None:
+    env = local_env(tmp_path, krisp=False)
+    env.fakes.fail["local"] = [OutOfMemory("parakeet: MemoryError", "не хватило памяти")]
+    job = env.add(hotwords=("Kubernetes",))
+    env.drain()
+    assert_local(env, job.id, "gigaam")
+    assert env.fakes.local_hotwords == [["Kubernetes"], []]
+    assert result(env, job.id, "meta.json")["hotwords"] == {"terms": ["Kubernetes"], "applied": False}
+    plain = env.add(OTHER)
+    env.drain()
+    assert "hotwords" not in result(env, plain.id, "meta.json")
+    assert env.fakes.local_hotwords[-1] == []
+
+
+def test_hotwords_bad_values_rejected(tmp_path: Path) -> None:
+    env = local_env(tmp_path, krisp=False)
+    for bad in ("Kubernetes", [1], ["x" * 65], [f"t{n}" for n in range(101)]):
+        with pytest.raises(MTError) as err:
+            setting(env, "hotwords", bad)
+        assert err.value.code == E.BAD_REQUEST
+    with pytest.raises(MTError) as err:
+        env.add(hotwords=("x" * 65,))
+    assert err.value.code == E.BAD_REQUEST
+    setting(env, "hotwords", ["A"])
+    setting(env, "hotwords", None)  # null — убрать общий список
+    assert env.service.settings_get()["hotwords"] == []
+
+
+def test_hotwords_survive_restart_and_bad_stored_value(tmp_path: Path) -> None:
+    env = local_env(tmp_path, krisp=False)
+    job = env.add(hotwords=("Kubernetes",))
+    assert env.store.get(job.id).hotwords == ("Kubernetes",)  # pyright: ignore[reportOptionalMemberAccess]
+    setting(env, "hotwords", ["Kubernetes"])
+    env.store.set_setting("hotwords", "не список")  # правили базу руками — служба не падает, терминов нет
+    setting(env, "engine", "local")  # снимок настроек перечитан из базы
+    assert env.service.settings_get()["hotwords"] == []
+
+
+def assert_model(env: Env, job_id: int, model: str) -> None:
+    """Задание готово на Mac моделью `model` (подпись спикера — на языке задания, её не сверяем)."""
+    job = env.job(job_id)
+    assert job.state is S.DONE, (job.state, job.error_code, job.error_message)
+    assert result(env, job_id, "words.json")["engine"] == model
+    assert result(env, job_id, "meta.json")["model"] == model
+
+
+@pytest.mark.parametrize(
+    ("lang", "pressure", "want"),
+    [
+        ("en", 1, "parakeet"),  # памяти хватает — Parakeet, он знает и английский
+        ("en", 4, "gigaam"),  # давление критично — GigaAM v4, она знает и английский
+        ("de", 4, "gigaam-multi"),  # немецкого v4 не знает — Multilingual
+        ("ru", 4, "gigaam"),
+    ],
+)
+def test_auto_picks_model_by_language(tmp_path: Path, lang: str, pressure: int, want: str) -> None:
+    env = local_env(tmp_path, krisp=False)
+    env.fakes.available, env.fakes.total, env.fakes.pressure = 12 * G, 16 * G, pressure
+    job = env.add(lang=lang)
+    env.drain()
+    assert_model(env, job.id, want)
+    assert env.fakes.local_models == [want] and env.fakes.local_langs == [lang]
+    assert result(env, job.id, "words.json")["language"] == lang
+
+
+def test_manual_gigaam_on_german_job_takes_multilingual(tmp_path: Path) -> None:
+    env = local_env(tmp_path, krisp=False)
+    setting(env, "local_model", "gigaam")
+    job = env.add(lang="de")
+    env.drain()
+    assert_model(env, job.id, "gigaam-multi")
+    assert env.fakes.local_langs == ["de"]
+
+
+def test_german_job_never_goes_to_gigaam_v4(tmp_path: Path) -> None:
+    """Готова только GigaAM v4 (русский и английский), Parakeet не поставлен: немецкое задание не идёт в v4 —
+    `LOCAL_NOT_READY` с подсказкой поставить Multilingual."""
+    env = local_env(tmp_path, krisp=False)
+    env.fakes.not_ready = {"parakeet": NOT_READY, "gigaam-multi": "поставьте gigaam-multi"}
+    job = env.add(lang="de")
+    env.drain()
+    assert env.job(job.id).error_code == E.LOCAL_NOT_READY
+    assert "gigaam" not in env.fakes.local_models
+
+
+def test_old_meta_with_russian_only_model_is_remapped(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """В `meta.json` немецкого задания записано `model: gigaam` (например, язык поменяли после выбора) — шаг
+    расшифровки берёт Multilingual и перезаписывает модель."""
+    env = local_env(tmp_path, krisp=False)
+    setting(env, "local_model", "gigaam")
+
+    def old_meta(setting: str, lang: str = "ru") -> dict[str, str]:
+        return {"model": "gigaam", "model_setting": setting}
+
+    monkeypatch.setattr(engine, "model_meta", old_meta)
+    job = env.add(lang="de")
+    env.drain()
+    assert_model(env, job.id, "gigaam-multi")
+    assert env.fakes.local_models == ["gigaam-multi"]
+
+
+def test_parakeet_oom_on_german_job_falls_back_to_multilingual(tmp_path: Path) -> None:
+    env = local_env(tmp_path, krisp=False)
+    env.fakes.fail["local"] = [OutOfMemory("parakeet: MemoryError", "не хватило памяти")]
+    job = env.add(lang="de")
+    env.drain()
+    assert_model(env, job.id, "gigaam-multi")
+    assert env.fakes.local_models == ["parakeet", "gigaam-multi"]
+    swap = result(env, job.id, "meta.json")["model_fallback"]
+    assert isinstance(swap, dict) and swap["to"] == "gigaam-multi"

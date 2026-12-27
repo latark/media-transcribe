@@ -383,6 +383,12 @@ public final class AppModel {
     await saveSetting("extra_hosts", .array(hosts.map { JSONValue.string($0) }))
   }
 
+  /// Сохранить общие термины (`hotwords`); пустой список убирает их. Ошибка — текст для окна.
+  public func saveHotwords(_ terms: [String]) async -> String? {
+    await saveSetting(
+      "hotwords", terms.isEmpty ? .null : .array(terms.map { JSONValue.string($0) }))
+  }
+
   /// Сохранить предел места в Krisp; `nil` — вернуть значение по умолчанию.
   public func saveKrispLimit(bytes: Int?) async -> String? {
     let error = await saveSetting("krisp_limit_bytes", bytes.map { JSONValue.int($0) } ?? .null)

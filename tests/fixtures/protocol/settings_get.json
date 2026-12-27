@@ -26,6 +26,10 @@
       "engine": "auto",
       "krisp_failure": "local",
       "local_model": "auto",
+      "hotwords": [
+        "Kubernetes",
+        "Claude Code"
+      ],
       "local_hint": ""
     }
   }

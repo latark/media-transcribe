@@ -5,9 +5,11 @@
 стандартная библиотека и синтаксис Python 3.12 — это проверяет `tests/test_engine.py`.
 
 - Детектор речи — Silero VAD (окно `FRAME` отсчётов при 16 кГц): вероятность речи на каждое окно. Речь начинается
-  с `THRESHOLD`, кончается, когда вероятность ниже `THRESHOLD − NEG_GAP` дольше `MIN_SILENCE`; участок короче
-  `MIN_SPEECH` — не речь. Параметры — как у голосового ввода finances (`scripts/voice.py`), запас по краям `PAD`
-  шире: слово на краю участка не теряется.
+  с `THRESHOLD`, кончается, когда вероятность ниже `THRESHOLD − NEG_GAP` дольше `MIN_SILENCE`. Параметры — как у
+  голосового ввода finances (`scripts/voice.py`), запас по краям `PAD` шире: слово на краю участка не теряется.
+  Участок короче `MIN_SPEECH` не выбрасывается (28.12.2026): одиночное «да» или «I» на уроке длится 0,2 с, а
+  выброшенное слово уже ничто не вернёт. Он расширяется до `MIN_SPEECH` вокруг своей середины и, как любой участок,
+  получает запас `PAD`; оказался рядом с соседом — сливается с ним.
 - Куски — участки речи подряд, пока кусок не длиннее `CHUNK_SECONDS` модели; рез — в паузе между участками
   (как WhisperX). Участок длиннее предела режется на равные части не длиннее его; модель с перекрытием
   (`OVERLAP_SECONDS`, Parakeet) получает его целиком и проходит окнами `windows` — резать речь без паузы встык
@@ -25,25 +27,51 @@ CONTEXT: Final = 64  # отсчётов прошлого окна, которы�
 THRESHOLD: Final = 0.4
 NEG_GAP: Final = 0.15
 MIN_SILENCE: Final = 0.1  # с
-MIN_SPEECH: Final = 0.25  # с
+MIN_SPEECH: Final = 0.25  # с: короче — участок расширяется до этой длины, а не выбрасывается
 PAD: Final = 0.2  # с запаса с каждой стороны участка речи
 # Предел куска, с, на модель — одно место (замер 25.12.2026 на 10-минутной лекции, кэш MLX выключен): Parakeet на
 # куске 60 с — пик памяти ~2,8 ГБ и та же точность, что на 120 с (5,4 ГБ с кэшем), 30 с уже режет фразы; GigaAM
 # обучен на коротких фразах — куски до 20 с, как VAD onnx-asr в замере.
-CHUNK_SECONDS: Final[dict[str, float]] = {"parakeet": 60.0, "gigaam": 20.0}
+CHUNK_SECONDS: Final[dict[str, float]] = {"parakeet": 60.0, "gigaam": 20.0, "gigaam-multi": 20.0}
 # Перекрытие окон, с, внутри участка речи длиннее предела; 0 — такой участок режется встык (`pieces`).
-OVERLAP_SECONDS: Final[dict[str, float]] = {"parakeet": 15.0, "gigaam": 0.0}
+OVERLAP_SECONDS: Final[dict[str, float]] = {"parakeet": 15.0, "gigaam": 0.0, "gigaam-multi": 0.0}
+# GigaAM (28.12.2026, замер — docs/adr/0009): `gigaam` — GigaAM v4 e2e RNN-T, только русский; `gigaam-multi` —
+# GigaAM Multilingual v2 e2e RNN-T (русский, английский и другие; язык задания уходит в onnx-asr как `language`).
+# Имя — то, по которому onnx-asr знает, какие файлы папки брать (`onnx_asr/model_specs.py`).
+ONNX_NAMES: Final[dict[str, str]] = {
+    "gigaam": "gigaam-v4-e2e-rnnt",
+    "gigaam-multi": "gigaam-multilingual-v2-e2e-rnnt",
+}
+# Языки моделей с ограниченным списком: GigaAM v4 — русский и английский (словарь — кириллица и латиница; замер
+# 28.12.2026: WER на английском 3,6–6,7 %, как у Multilingual). Модели вне словаря берут любой язык задания.
+MODEL_LANGS: Final[dict[str, frozenset[str]]] = {"gigaam": frozenset({"ru", "en"})}
+
+
+def speaks(model: str, lang: str | None) -> bool:
+    """Можно ли дать модели задание на языке `lang` (None или `auto` — язык не известен: только модели без списка)."""
+    langs = MODEL_LANGS.get(model)
+    return langs is None or lang in langs
+
+
 UNKNOWN: Final = "<unk>"
+# Термины задания (`hotwords`, 28.12.2026): Parakeet с ними идёт лучевым поиском (`Beam` parakeet-mlx) с бустером
+# слов — прибавка `HOTWORD_BOOST` к log-вероятности, когда гипотеза дописала термин целиком (по границе слова, без
+# регистра). Без терминов — жадный поиск, как раньше: луч медленнее (замер — docs/adr/0009). GigaAM (onnx-asr)
+# терминов не знает: задание с ними идёт без них, замены после расшифровки нет.
+HOTWORD_BOOST: Final = 2.0
+BEAM_SIZE: Final = 5
 
 # Веса моделей — в общем кэше Hugging Face (`~/.cache/huggingface/hub`, как у других программ на Mac), ревизия
 # закреплена: то, что сверил `setup`, — то и грузит процесс. Файл — (размер, sha256); у мелких файлов без LFS sha256
 # в API нет — только размер. Ревизия — `main` на 25.12.2026 (API Hugging Face `/api/models/<repo>`), sha256 весов —
-# `lfs.sha256` из `/api/models/<repo>/tree/<ревизия>`. GigaAM — файлы, которые onnx-asr берёт для
-# `gigaam-v3-e2e-rnnt` (`onnx_asr/model_specs.py`: `rnnt_files("v3_e2e_rnnt", vocab=...)`), без копий int8.
+# `lfs.sha256` из `/api/models/<repo>/tree/<ревизия>`. GigaAM — файлы, которые onnx-asr 0.13 берёт для имён
+# `ONNX_NAMES` (fp32, без копий int8); ревизии — `main` на 28.12.2026. GigaAM v3 (`istupakov/gigaam-v3-onnx`) больше
+# не нужен: его снимок в общем кэше не удаляется (кэш общий с другими программами).
 type Pin = dict[str, tuple[int, str | None]]
 MODEL_REPOS: Final[dict[str, tuple[str, str]]] = {
     "parakeet": ("mlx-community/parakeet-tdt-0.6b-v3", "ed2b7e8c15f9aaa0b5772e2efb986255eaef7e15"),
-    "gigaam": ("istupakov/gigaam-v3-onnx", "7f6d12bba540bd0b3bb1c198ad18d7e5b0f043c2"),
+    "gigaam": ("istupakov/gigaam-v4-onnx", "8dc5855a691fb7f77081a46bf74c33980647c137"),
+    "gigaam-multi": ("istupakov/gigaam-multilingual-v2-onnx", "39b9977f675ece233cb98c6a6aad03262bc47165"),
 }
 MODEL_FILES: Final[dict[str, Pin]] = {
     "parakeet": {
@@ -51,13 +79,25 @@ MODEL_FILES: Final[dict[str, Pin]] = {
         "model.safetensors": (2508288736, "05e01c7f396c298cf7d23f61da7b504adeab698f0aaeafd9c82d198625464592"),
     },
     "gigaam": {
-        "config.json": (169, None),
-        "v3_e2e_rnnt_vocab.txt": (13354, None),
-        "v3_e2e_rnnt_encoder.onnx": (885084534, "cd60b3764a832e8560ae6d3ad0b10adc1a42ffae412b9476f25620aae4f4a508"),
-        "v3_e2e_rnnt_decoder.onnx": (4599910, "7b0a16d67fd2cb37061decc93c69e364a9ab27afee3c57495d55b1c974cf7231"),
-        "v3_e2e_rnnt_joint.onnx": (2712896, "602ff7017a93311aad34df1437c8d7f49911353c13d6eae7a6ee7b041339465c"),
+        "config.json": (259, None),
+        "v4_rnnt_e2e_vocab.txt": (9982, None),
+        "v4_rnnt_encoder.onnx": (943176567, "401ab97114efab14de7e88a94a86e13e70867a38b065d1a1dd059e62bf94f26e"),
+        "v4_rnnt_e2e_decoder.onnx": (4620615, "0dff58fd3ae31fb45eee39c31c4b1ceccba22af23ae86cd6363bf87596e6f0e3"),
+        "v4_rnnt_e2e_joint.onnx": (2724327, "290ab323122f1c2381168000dc89d8fd172734f1480cf6ad8887353b865bfe4c"),
     },
-}
+    "gigaam-multi": {
+        "config.json": (747, None),
+        "multilingual_v2_rnnt_e2e_vocab.txt": (40401, None),
+        "multilingual_v2_rnnt_encoder.onnx": (
+            6790525, "a443a5dbfea6e1766de817b6c8dc53dc168c4e3d9c55ce3096d2bc7b782476c5"),
+        "multilingual_v2_rnnt_encoder.onnx.data": (
+            3072645440, "0e9d4dba21e0f107a0b79daa31e36284123588c0a089795406cb06cf288c2382"),
+        "multilingual_v2_rnnt_e2e_decoder.onnx": (
+            8463177, "d0fc5ba7da7ca46cf844c69efd1c1a3a2b5e41ff36fa24cf46b099871294f34c"),
+        "multilingual_v2_rnnt_e2e_joint.onnx": (
+            6906577, "0efae86c281d7211912a8c5fd56af6a02fbddb0d2e0ec1566adc406bfd81216b"),
+    },
+}  # fmt: skip
 
 
 def repo_folder(repo: str) -> str:
@@ -76,7 +116,8 @@ type Span = tuple[float, float]
 
 def speech_spans(probs: Sequence[float], samples: int) -> list[Span]:
     """Вероятности речи по окнам `FRAME` → участки речи `(начало, конец)` в секундах, с запасом `PAD`, без
-    наложений. `samples` — длина звука в отсчётах (конец последнего участка не дальше конца звука)."""
+    наложений. `samples` — длина звука в отсчётах (конец последнего участка не дальше конца звука). Участок короче
+    `MIN_SPEECH` расширяется до неё вокруг середины (короткое слово не теряется)."""
     raw: list[tuple[int, int]] = []
     start: int | None = None
     quiet: int | None = None
@@ -96,9 +137,12 @@ def speech_spans(probs: Sequence[float], samples: int) -> list[Span]:
         raw.append((start, quiet if quiet is not None else samples))
     total = samples / RATE
     spans: list[Span] = []
-    for a, b in raw:
-        if b - a < MIN_SPEECH * RATE:
-            continue
+    least = round(MIN_SPEECH * RATE)
+    for first, last in raw:
+        a, b = first, last
+        if b - a < least:  # короткое слово: шире до `MIN_SPEECH` вокруг середины; у края звука — сдвиг внутрь
+            a = max(0, min(round((first + last - least) / 2), samples - least))
+            b = min(samples, a + least)
         s, e = max(0.0, a / RATE - PAD), min(total, min(b, samples) / RATE + PAD)
         if spans and s <= spans[-1][1]:
             spans[-1] = (spans[-1][0], max(spans[-1][1], e))

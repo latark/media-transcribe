@@ -4,3 +4,8 @@ updates:
     directory: /
     schedule:
       interval: weekly
+  # uv.lock и нижние границы в pyproject.toml; окружение расшифровки на Mac (asr_setup.DEPS) — workflow updates.yml
+  - package-ecosystem: uv
+    directory: /
+    schedule:
+      interval: weekly

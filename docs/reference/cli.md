@@ -9,12 +9,12 @@
 
 ```
 usage: media-transcribe [-h]
-                        {add,status,show,pause,resume,cancel,forget,decide,retry,speakers,krisp,settings,doctor,setup,serve,install,uninstall} ...
+                        {add,status,show,pause,resume,cancel,forget,decide,retry,speakers,krisp,settings,doctor,setup,search,serve,install,uninstall} ...
 
 Ссылка или файл → расшифровка и кадры
 
 positional arguments:
-  {add,status,show,pause,resume,cancel,forget,decide,retry,speakers,krisp,settings,doctor,setup,serve,install,uninstall}
+  {add,status,show,pause,resume,cancel,forget,decide,retry,speakers,krisp,settings,doctor,setup,search,serve,install,uninstall}
     add                 поставить ссылку или файл в очередь
     status              очередь и последние задания
     show                задание или готовая запись: состояние, папка результата, файлы,
@@ -32,6 +32,7 @@ positional arguments:
                         проверки — как исправить
     setup               поставить расшифровку на Mac: окружение Python и модели (один раз, нужна
                         сеть)
+    search              поиск по готовым расшифровкам: запись, файл, минута и текст вокруг
     serve               служба (её запускает launchd)
     install             поставить LaunchAgent
     uninstall           убрать LaunchAgent; с --purge — и всё остальное, с --dry-run — показать,
@@ -58,8 +59,8 @@ media-transcribe doctor
 ```
 usage: media-transcribe add [-h] [--frames {slides,screen,interval,describe,none}] [--every EVERY]
                             [--subs {manual,auto,off}] [--title TITLE] [--out OUT] [--now]
-                            [--lang LANG] [--keep-media] [--engine {auto,local,krisp}] [--again]
-                            [--wait] [--timeout СЕК] [--json]
+                            [--lang LANG] [--keep-media] [--engine {auto,local,krisp}]
+                            [--hotword ТЕРМИН] [--again] [--wait] [--timeout СЕК] [--json]
                             target
 
 positional arguments:
@@ -79,6 +80,9 @@ options:
   --engine {auto,local,krisp}
                         чем расшифровать это задание: auto — Krisp, если подключён, иначе на Mac;
                         local — на Mac; krisp — только Krisp; без флага — по настройке engine
+  --hotword ТЕРМИН      термин этого задания (имя, название, англ. слово); флаг повторяется, к ним
+                        добавятся общие из настройки hotwords. Применяет только Parakeet
+                        (медленнее: лучевой поиск); GigaAM и Krisp идут без них
   --again               готовое задание с той же ссылкой — сделать заново
   --wait                ждать конца задания (события службы): ход — в stderr, в конце путь к папке
                         результата в stdout; код 0 готово, 4 уже было, 5 не вышло, 6 срок ожидания
@@ -270,11 +274,14 @@ usage: media-transcribe settings [-h] [--json] [key] [value]
 krisp_limit_bytes (байт; 0 или пусто — вернуть умолчание), engine (auto — Krisp, если подключён,
 иначе на Mac; local — всегда на Mac; krisp — только Krisp), krisp_failure (что делать, когда Krisp
 отказал, при engine auto: local — расшифровать на Mac с пометкой; pause — пауза очереди),
-local_model (auto — по свободной памяти в начале расшифровки; parakeet — быстрее, до ~3 ГБ памяти;
-gigaam — медленнее, до 2 ГБ). Пусто — вернуть умолчание.
+local_model (auto — по свободной памяти и языку задания в начале расшифровки; parakeet — быстрее,
+до ~3 ГБ памяти; gigaam — медленнее: GigaAM v4 для русского и английского, до 2 ГБ, GigaAM
+Multilingual для остальных языков, до ~5 ГБ), hotwords (общие термины через запятую, например
+Kubernetes,Claude Code: имена, названия, английские слова; их применяет только Parakeet). Пусто —
+вернуть умолчание.
 
 positional arguments:
-  key         extra_hosts | krisp_limit_bytes | engine | krisp_failure | local_model
+  key         extra_hosts | krisp_limit_bytes | engine | krisp_failure | local_model | hotwords
   value       новое значение; пустая строка — вернуть умолчание
 
 options:
@@ -285,21 +292,24 @@ options:
 ## media-transcribe doctor
 
 ```
-usage: media-transcribe doctor [-h] [--json]
+usage: media-transcribe doctor [-h] [--updates] [--json]
 
 Независимые проверки с итогом ok, warn, fail или off (не подключено: Krisp, мост — не сбой);
 служба не нужна. Код выхода 0 — fail нет, 7 — есть. Ничего не меняет; ключ Krisp — только наличие
-записи в Связке.
+записи в Связке. С --updates — только сверка закреплённых версий расшифровки на Mac с PyPI и
+Hugging Face (нужна сеть, код выхода 0 при любом итоге).
 
 options:
   -h, --help  show this help message and exit
+  --updates   есть ли новее пакеты окружения расшифровки (parakeet-mlx, onnx-asr, onnxruntime) и
+              ревизии моделей; только отчёт, ничего не ставит
   --json      машиночитаемый ответ: один JSON-объект в stdout
 ```
 
 ## media-transcribe setup
 
 ```
-usage: media-transcribe setup [-h] [--model {parakeet,gigaam}] [--pot] [--json]
+usage: media-transcribe setup [-h] [--model {parakeet,gigaam,gigaam-multi}] [--pot] [--json]
 
 Ставит окружение в ~/.local/share/media-transcribe (MT_ASR меняет папку), веса моделей — в общий
 кэш Hugging Face (HF_HUB_CACHE, HF_HOME/hub, иначе ~/.cache/huggingface/hub): модель, которая там
@@ -308,13 +318,39 @@ usage: media-transcribe setup [-h] [--model {parakeet,gigaam}] [--pot] [--json]
 
 options:
   -h, --help            show this help message and exit
-  --model {parakeet,gigaam}
-                        только эта модель (можно дважды); без флага — обе: parakeet (~6 мин на час
-                        звука, до ~3 ГБ памяти) и gigaam (~18 мин, до 2 ГБ); модель задания
-                        выбирает настройка local_model
+  --model {parakeet,gigaam,gigaam-multi}
+                        только эта модель (можно несколько раз); без флага — parakeet (~6 мин на
+                        час звука, до ~3 ГБ памяти, 25 европейских языков) и gigaam (GigaAM v4,
+                        русский и английский, до 2 ГБ); по желанию gigaam-multi (GigaAM
+                        Multilingual v2, ещё 19 языков, до ~5 ГБ памяти, 3,1 ГБ весов); модель
+                        задания выбирают настройка local_model и язык задания
   --pot                 ещё генератор PO-токенов YouTube (bgutil на Deno): реже проверка «вы не
                         бот»; по желанию
   --json                машиночитаемый ответ: один JSON-объект в stdout
+```
+
+## media-transcribe search
+
+```
+usage: media-transcribe search [-h] [--limit LIMIT] [--json] query [query ...]
+
+Ищет в папке результатов (MT_OUT, по умолчанию ~/Documents/media-transcribe) абзацы transcript.md,
+где есть все слова запроса; регистр и диакритика не важны (ё = е), слово* — по началу слова.
+Служба не нужна: свой индекс SQLite FTS5 в MT_HOME догоняет папку перед каждым поиском. Ничего не
+найдено — код 0 и пустой список.
+
+positional arguments:
+  query          слова запроса
+
+options:
+  -h, --help     show this help message and exit
+  --limit LIMIT  сколько мест вернуть (по умолчанию 20)
+  --json         машиночитаемый ответ: один JSON-объект в stdout
+
+примеры:
+media-transcribe search harness
+# по началу слова: агент, агенты, агентов
+media-transcribe search 'агент* память' --json
 ```
 
 ## media-transcribe serve

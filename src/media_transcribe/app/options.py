@@ -33,6 +33,8 @@ def check_options(o: Options) -> Options:
         o = replace(o, lang=language.check(o.lang))
     if o.engine is not None:
         o = replace(o, engine=engine.check(engine.ENGINE_SETTING, o.engine))
+    if o.hotwords:
+        o = replace(o, hotwords=tuple(engine.hotwords_value(list(o.hotwords))))
     if o.frames == "interval" and o.every is None:
         return replace(o, every=DEFAULT_EVERY)
     return o

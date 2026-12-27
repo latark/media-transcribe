@@ -138,12 +138,63 @@ def test_pick_model(setting: str, ready: tuple[str, ...], mem: engine.Memory, wa
     assert engine.pick_model(setting, ready, mem) == want
 
 
+ALL = ("parakeet", "gigaam", "gigaam-multi")
+
+
+@pytest.mark.parametrize(
+    ("setting", "ready", "mem", "lang", "want"),
+    [
+        ("gigaam", ALL, engine.Memory(20 * G, 32 * G, 1), "en", "gigaam"),  # v4 знает и английский
+        ("gigaam", ALL, engine.Memory(20 * G, 32 * G, 1), "de", "gigaam-multi"),  # ручной GigaAM — для языка
+        ("gigaam", ALL, engine.Memory(20 * G, 32 * G, 1), "auto", "gigaam-multi"),
+        ("parakeet", (), engine.Memory(None), "de", "parakeet"),
+        ("auto", ALL, engine.Memory(20 * G, 32 * G, 1), "de", "parakeet"),
+        ("auto", ALL, engine.Memory(1 * G, 16 * G, 1), "de", "gigaam-multi"),  # памяти мало — лёгкая для языка
+        ("auto", ALL, engine.Memory(1 * G, 16 * G, 1), "en", "gigaam"),
+        ("auto", ALL, engine.Memory(1 * G, 16 * G, 1), "ru", "gigaam"),
+        ("auto", ALL, engine.Memory(20 * G, 8 * G, 1), "fr", "gigaam-multi"),  # Mac на 8 ГБ
+        ("auto", ("gigaam",), engine.Memory(1 * G, 16 * G, 1), "de", None),  # v4 немецкого не знает
+        ("auto", ("parakeet", "gigaam"), engine.Memory(1 * G, 16 * G, 1), "de", "parakeet"),
+        ("auto", ("gigaam-multi",), engine.Memory(20 * G, 32 * G, 1), "ru", None),  # для русского — v4
+    ],
+)
+def test_pick_model_by_language(
+    setting: str, ready: tuple[str, ...], mem: engine.Memory, lang: str, want: str | None
+) -> None:
+    """Модели задание на языке, которого она не знает (GigaAM v4 — только русский и английский), не достаётся."""
+    got = engine.pick_model(setting, ready, mem, lang)
+    assert got == want
+    assert got is None or L.speaks(got, lang)
+
+
 def test_candidates_and_model_meta() -> None:
-    assert engine.candidates("auto") == ("parakeet", "gigaam")
+    assert engine.candidates("auto") == ("parakeet", "gigaam")  # язык не известен — модели по умолчанию
+    assert engine.candidates("auto", "ru") == ("parakeet", "gigaam")
+    assert engine.candidates("auto", "en") == ("parakeet", "gigaam")
+    assert engine.candidates("auto", "de") == ("parakeet", "gigaam-multi")
     assert engine.candidates("gigaam") == ("gigaam",)
+    assert engine.candidates("gigaam", "es") == ("gigaam-multi",)
+    assert engine.candidates("parakeet", "de") == ("parakeet",)
+    assert engine.DEFAULT_MODELS == ("parakeet", "gigaam")
     assert engine.model_meta("auto") == {"model_setting": "auto"}
     assert engine.model_meta("gigaam") == {"model": "gigaam", "model_setting": "gigaam"}
+    assert engine.model_meta("gigaam", "en") == {"model": "gigaam", "model_setting": "gigaam"}
+    assert engine.model_meta("gigaam", "de") == {"model": "gigaam-multi", "model_setting": "gigaam"}
+    assert engine.model_meta("parakeet", "de") == {"model": "parakeet", "model_setting": "parakeet"}
+    assert engine.model_for_lang("gigaam", "de") == "gigaam-multi"  # язык задания поменялся после выбора
+    assert engine.model_for_lang("gigaam", "en") == "gigaam"
+    assert engine.model_for_lang("gigaam", "ru") == "gigaam"
+    assert engine.model_for_lang("parakeet", "de") == "parakeet"
+    assert engine.model_for_lang("gigaam-multi", "ru") == "gigaam-multi"
+    assert engine.MODEL_CHOICES == ("auto", "parakeet", "gigaam")  # у Multilingual своего значения настройки нет
     assert engine.DEFAULTS["local_model"] == "auto" and engine.Conf().model == "auto"
+    assert engine.memory_need("gigaam-multi") == 5 * G and engine.memory_need("gigaam") == 2 * G
+
+
+def test_speaks() -> None:
+    assert L.speaks("gigaam", "ru") and L.speaks("gigaam", "en")
+    assert not L.speaks("gigaam", "de") and not L.speaks("gigaam", "auto") and not L.speaks("gigaam", None)
+    assert L.speaks("gigaam-multi", "de") and L.speaks("parakeet", None)
 
 
 @pytest.mark.parametrize(
@@ -208,9 +259,29 @@ def test_speech_spans_skip_silence_and_pad() -> None:
     assert e2 == pytest.approx(8.0 + L.PAD, abs=0.05)
 
 
-def test_speech_spans_silence_only_and_short_blips() -> None:
+def test_speech_spans_silence_only() -> None:
     assert L.speech_spans(probs((10.0, 0.0)), 10 * L.RATE) == []
-    assert L.speech_spans(probs((1.0, 0.0), (0.1, 0.9), (1.0, 0.0)), round(2.1 * L.RATE)) == []  # короче MIN_SPEECH
+
+
+def test_speech_spans_keep_short_word_between_pauses() -> None:
+    """Слово 0,2 с между паузами («да», «I») — короче MIN_SPEECH, но не выбрасывается: участок расширен до
+    MIN_SPEECH вокруг середины и получил запас PAD."""
+    p = probs((2.0, 0.0), (0.2, 0.9), (2.0, 0.0))
+    [(s, e)] = L.speech_spans(p, len(p) * L.FRAME)
+    mid = 2.1
+    assert s == pytest.approx(mid - L.MIN_SPEECH / 2 - L.PAD, abs=0.04)
+    assert e == pytest.approx(mid + L.MIN_SPEECH / 2 + L.PAD, abs=0.04)
+    assert s <= 2.0 and e >= 2.2  # само слово целиком внутри
+    assert L.pieces([(s, e)], L.CHUNK_SECONDS["gigaam"]) == [(round(s, 3), round(e, 3))]  # дойдёт до модели
+
+
+def test_speech_spans_short_word_at_edge_and_next_to_speech() -> None:
+    p = probs((0.1, 0.9), (2.0, 0.0))  # в самом начале звука: расширение не уходит за 0
+    [(s, e)] = L.speech_spans(p, len(p) * L.FRAME)
+    assert s == 0.0 and e == pytest.approx(L.MIN_SPEECH + L.PAD, abs=0.04)
+    p = probs((1.0, 0.9), (0.3, 0.0), (0.15, 0.9), (2.0, 0.0))  # рядом с фразой — сливается с ней
+    [(s, e)] = L.speech_spans(p, len(p) * L.FRAME)
+    assert s == 0.0 and e == pytest.approx(1.45 + 0.05 + L.PAD, abs=0.06)
 
 
 def test_speech_spans_short_pause_joins_and_tail_runs_to_end() -> None:
@@ -281,7 +352,11 @@ def test_worker_parses_on_python_312() -> None:
 
 
 def test_long_span_whole_for_overlapping_model_and_windows() -> None:
-    assert L.CHUNK_SECONDS["parakeet"] == 60.0 and L.OVERLAP_SECONDS == {"parakeet": 15.0, "gigaam": 0.0}
+    assert L.CHUNK_SECONDS["parakeet"] == 60.0 and L.OVERLAP_SECONDS == {
+        "parakeet": 15.0,
+        "gigaam": 0.0,
+        "gigaam-multi": 0.0,
+    }
     assert L.pieces([(0.0, 10.0), (12.0, 140.0)], 60.0, split=False) == [(0.0, 10.0), (12.0, 140.0)]
     assert L.windows(60, 60, 15) == [(0, 60)]
     assert L.windows(61, 60, 15) == [(0, 60), (45, 61)]
@@ -299,7 +374,7 @@ def test_worker_parakeet_long_piece_goes_by_windows(monkeypatch: pytest.MonkeyPa
     def token(n: int) -> SimpleNamespace:
         return SimpleNamespace(text=f" w{n}", start=1.0, duration=0.5, end=1.5)
 
-    def generate(mel: list[int]) -> list[SimpleNamespace]:
+    def generate(mel: list[int], *, decoding_config: object) -> list[SimpleNamespace]:
         sizes.append(len(mel))
         return [SimpleNamespace(tokens=[token(len(sizes))])]
 
@@ -328,7 +403,7 @@ def test_worker_parakeet_long_piece_goes_by_windows(monkeypatch: pytest.MonkeyPa
     fakes: dict[str, object] = {
         "numpy": SimpleNamespace(),
         "mlx.core": SimpleNamespace(set_cache_limit=limits.append, clear_cache=done, array=same),
-        "parakeet_mlx": SimpleNamespace(from_pretrained=from_pretrained),
+        "parakeet_mlx": SimpleNamespace(from_pretrained=from_pretrained, DecodingConfig=SimpleNamespace),
         "parakeet_mlx.audio": SimpleNamespace(get_logmel=same),
         "parakeet_mlx.alignment": SimpleNamespace(
             merge_longest_contiguous=contiguous, merge_longest_common_subsequence=subsequence
@@ -341,3 +416,127 @@ def test_worker_parakeet_long_piece_goes_by_windows(monkeypatch: pytest.MonkeyPa
     got = worker["Parakeet"](Path("x")).tokens(range(150), 1)  # 150 отсчётов при 1 Гц = 150 с
     assert limits == [0] and sizes == [60, 60, 60] and merged == ["contiguous", "subsequence"]
     assert got == [(" w1", 1.0, 1.5), (" w2", 46.0, 46.5), (" w3", 91.0, 91.5)]
+
+
+def test_hotwords_value_cleans_and_limits() -> None:
+    assert engine.hotwords_value(None) == []
+    assert engine.hotwords_value([" Claude \t Code ", "claude code", "", "  ", "Ёж"]) == ["Claude Code", "Ёж"]
+    assert engine.hotwords_value(("a",)) == ["a"]
+    assert engine.hotwords_value(["x" * engine.HOTWORD_MAX_LEN]) == ["x" * engine.HOTWORD_MAX_LEN]
+    assert len(engine.hotwords_value([f"t{n}" for n in range(engine.HOTWORDS_MAX)])) == engine.HOTWORDS_MAX
+    for bad in ("Kubernetes", {"a": 1}, [1], ["x" * (engine.HOTWORD_MAX_LEN + 1)], [f"t{n}" for n in range(101)]):
+        with pytest.raises(MTError) as err:
+            engine.hotwords_value(bad)
+        assert err.value.code == E.BAD_REQUEST
+
+
+def test_job_hotwords_own_first_no_repeats_capped() -> None:
+    assert engine.job_hotwords(["B", "a"], ["A", "c"]) == ["B", "a", "c"]
+    assert engine.job_hotwords([], []) == []
+    many = [f"t{n}" for n in range(engine.HOTWORDS_MAX)]
+    assert engine.job_hotwords(["own"], many) == ["own", *many[:-1]]  # лишние общие отброшены
+
+
+def test_worker_parakeet_hotwords_beam_with_booster(monkeypatch: pytest.MonkeyPatch) -> None:
+    """С терминами Parakeet идёт лучом с бустером слов: нижний регистр, вес `HOTWORD_BOOST`, словарь модели; без
+    терминов — жадный поиск. Итог процесса называет, сколько терминов применено."""
+    configs: list[SimpleNamespace] = []
+    built: dict[str, object] = {}
+
+    def generate(mel: list[int], *, decoding_config: SimpleNamespace) -> list[SimpleNamespace]:
+        configs.append(decoding_config)
+        return [SimpleNamespace(tokens=[])]
+
+    model = SimpleNamespace(generate=generate, preprocessor_config=None, vocabulary=["▁a", "b"])
+
+    def from_pretrained(_folder: str) -> SimpleNamespace:
+        return model
+
+    def words(weights: dict[str, float], *, boundary: bool) -> str:
+        built.update(weights=weights, boundary=boundary)
+        return "words"
+
+    def prebind(f: object, machine: str) -> str:
+        built["prebind"] = f
+        return f"prebind({machine})"
+
+    def lift(machine: str, vocabulary: list[str]) -> str:
+        built["vocabulary"] = vocabulary
+        return f"lift({machine})"
+
+    def same(x: object, *_: object) -> object:
+        return x
+
+    def done() -> None:
+        pass
+
+    def config(decoding: object = "greedy") -> SimpleNamespace:
+        return SimpleNamespace(decoding=decoding)
+
+    def beam(*, beam_size: int, booster: object) -> SimpleNamespace:
+        return SimpleNamespace(beam_size=beam_size, booster=booster)
+
+    fakes: dict[str, object] = {
+        "numpy": SimpleNamespace(),
+        "mlx.core": SimpleNamespace(set_cache_limit=same, clear_cache=done, array=same),
+        "parakeet_mlx": SimpleNamespace(from_pretrained=from_pretrained, DecodingConfig=config, Beam=beam),
+        "parakeet_mlx.audio": SimpleNamespace(get_logmel=same),
+        "parakeet_mlx.alignment": SimpleNamespace(),
+        "parakeet_mlx.boost": SimpleNamespace(words=words, prebind=prebind, lift=lift),
+    }
+    for name, fake in fakes.items():
+        monkeypatch.setitem(sys.modules, name, fake)
+    path = Path(engine.__file__).parent.parent / "adapters" / "asr_worker.py"
+    worker = runpy.run_path(str(path))
+    hot = worker["Parakeet"](Path("x"), ["Claude Code", "MCP"])
+    hot.tokens(range(10), 1)
+    plain = worker["Parakeet"](Path("x"))
+    plain.tokens(range(10), 1)
+    assert (hot.hotwords, plain.hotwords) == (2, 0)
+    assert built == {
+        "weights": {"claude code": L.HOTWORD_BOOST, "mcp": L.HOTWORD_BOOST},
+        "boundary": True,
+        "prebind": str.lower,
+        "vocabulary": ["▁a", "b"],
+    }
+    beam_conf, greedy_conf = configs
+    assert beam_conf.decoding.beam_size == L.BEAM_SIZE
+    assert beam_conf.decoding.booster == "lift(prebind(words))"
+    assert greedy_conf.decoding == "greedy"
+
+
+def test_worker_gigaam_names_and_language(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """GigaAM v4 и Multilingual грузятся по своим именам onnx-asr; Multilingual получает язык задания (кода нет в
+    `language_slots` — `auto`); v4 (русский и английский) задание на другом языке процесс не возьмёт сам."""
+    loaded: list[str] = []
+    calls: list[dict[str, object]] = []
+
+    class Model:
+        def with_timestamps(self) -> Model:
+            return self
+
+        def recognize(self, samples: object, **kw: object) -> SimpleNamespace:
+            calls.append(kw)
+            return SimpleNamespace(tokens=[], timestamps=[])
+
+    def load_model(name: str, folder: str, providers: list[str]) -> Model:
+        loaded.append(name)
+        return Model()
+
+    monkeypatch.setitem(sys.modules, "numpy", SimpleNamespace())
+    monkeypatch.setitem(sys.modules, "onnx_asr", SimpleNamespace(load_model=load_model))
+    worker = runpy.run_path(str(Path(engine.__file__).parent.parent / "adapters" / "asr_worker.py"))
+    (tmp_path / "config.json").write_text('{"language_slots": {"ru": 1, "en": 2, "auto": 0}}', encoding="utf-8")
+    worker["load"]("gigaam", tmp_path, None, "ru").tokens([0.0] * 16, 16)
+    worker["load"]("gigaam", tmp_path, None, "en").tokens([0.0] * 16, 16)
+    worker["load"]("gigaam-multi", tmp_path, None, "en").tokens([0.0] * 16, 16)
+    worker["load"]("gigaam-multi", tmp_path, None, "ja").tokens([0.0] * 16, 16)
+    assert loaded == ["gigaam-v4-e2e-rnnt"] * 2 + ["gigaam-multilingual-v2-e2e-rnnt"] * 2
+    assert calls == [
+        {"sample_rate": 16},
+        {"sample_rate": 16},
+        {"sample_rate": 16, "language": "en"},
+        {"sample_rate": 16, "language": "auto"},
+    ]
+    with pytest.raises(RuntimeError, match="знает только en, ru"):
+        worker["load"]("gigaam", tmp_path, None, "de")

@@ -9,8 +9,13 @@ onnx-asr не входят в зависимости программы. Пак�
   Hugging Face (`HF_HUB_CACHE`): сначала `snapshot_download(local_files_only=True)` — есть, ничего не качает; нет —
   скачивает (ход — в stderr). `--force` — скачать заново (sha256 файла в кэше не совпал); для `setup`.
 - `prepare --model M --model-dir D` — проверить, что модель из папки снимка `D` грузится и проходит кусок тишины.
-- `transcribe --model M --model-dir D --audio A --out O --progress P --vad V --vad-sha H` — звук задания → слова в
-  `O` (JSON). Модель грузится из папки снимка `D`, без обращения к Hugging Face.
+- `transcribe --model M --model-dir D --audio A --out O --progress P --vad V --vad-sha H [--lang L]
+  [--hotword T …]` — звук задания → слова в `O` (JSON). Модель грузится из папки снимка `D`, без обращения к
+  Hugging Face. `--lang` — язык задания (по умолчанию `ru`): GigaAM Multilingual получает его как `language`
+  (кода нет в `language_slots` её `config.json` — `auto`), GigaAM v4 — только русский: другой язык — отказ, такое
+  задание служба ему не даёт (`core/engine.pick_model`). `--hotword` — термины задания: Parakeet идёт лучевым
+  поиском с бустером этих слов (`core/local_asr.HOTWORD_BOOST`, `BEAM_SIZE`), GigaAM их не знает и идёт как без
+  них.
 
 `transcribe`:
 1. Звук декодируется один раз: ffmpeg → 16 кГц моно float32 (видео сюда не попадает: шаг звука уже взял только
@@ -21,7 +26,8 @@ onnx-asr не входят в зависимости программы. Пак�
 3. Каждый кусок — в модель, слова со сдвигом начала куска. Ход — строками JSON `{"progress", "label"}` в файл `P`:
    его читает служба, пока процесс идёт.
 4. Итог — `{"model", "words", "pieces", "speech_seconds", "duration", "load_seconds", "wall_seconds",
-   "peak_bytes"}` в `O` атомарно (через `O.part`).
+   "peak_bytes", "hotwords"}` в `O` атомарно (через `O.part`); `hotwords` — сколько терминов модель применила
+   (у GigaAM — 0).
 
 Ошибка — текст последней строкой stderr и код 1; `MemoryError` — код 3 (служба повторит на GigaAM,
 `engine.OOM_EXIT`). ffmpeg идёт внутри группы процессов вызова (`proc.run`): отмена
@@ -45,8 +51,7 @@ from typing import Any
 np: Any = importlib.import_module("numpy")
 
 RULES = Path(__file__).resolve().parent.parent / "core" / "local_asr.py"
-MODELS = ("gigaam", "parakeet")
-GIGAAM_NAME = "gigaam-v3-e2e-rnnt"  # имя модели в onnx-asr: по нему он знает, какие файлы папки брать
+MODELS = ("gigaam", "gigaam-multi", "parakeet")
 DECODE_TIMEOUT = 3 * 3600.0
 
 
@@ -110,7 +115,7 @@ def vad_probs(samples: Any, model: Path, sha: str, r: ModuleType) -> list[float]
 class Parakeet:
     """Parakeet TDT v3 на MLX: время каждого токена (начало и конец)."""
 
-    def __init__(self, folder: Path) -> None:
+    def __init__(self, folder: Path, hotwords: list[str] | None = None) -> None:
         self.mx = importlib.import_module("mlx.core")
         # кэш буферов MLX выключен: с ним пик на куске 120 с — 5,4 ГБ вместо 3 (замер 25.12.2026), на 60 с — 3,1
         self.mx.set_cache_limit(0)
@@ -120,6 +125,14 @@ class Parakeet:
         self.r = rules()
         # папка снимка: config.json и model.safetensors; веса from_pretrained сам приводит к bf16
         self.model = parakeet.from_pretrained(str(folder))
+        self.hotwords = len(hotwords or [])
+        self.config: Any = parakeet.DecodingConfig()  # жадный поиск
+        if hotwords:
+            boost = importlib.import_module("parakeet_mlx.boost")
+            weights = {w.lower(): float(self.r.HOTWORD_BOOST) for w in hotwords}
+            # бустер видит символы токенов в нижнем регистре (`prebind`) и токены словаря модели (`lift`)
+            booster = boost.lift(boost.prebind(str.lower, boost.words(weights, boundary=True)), self.model.vocabulary)
+            self.config = parakeet.DecodingConfig(decoding=parakeet.Beam(beam_size=self.r.BEAM_SIZE, booster=booster))
 
     def tokens(self, samples: Any, rate: int) -> list[tuple[str, float, float]]:
         """Кусок не длиннее предела — один проход; длиннее — окнами с перекрытием, склейка как в
@@ -129,7 +142,7 @@ class Parakeet:
         got: list[Any] = []
         for a, b in self.r.windows(len(samples), size, int(seconds * rate)):
             mel = self.audio.get_logmel(self.mx.array(samples[a:b]), self.model.preprocessor_config)
-            new: list[Any] = list(self.model.generate(mel)[0].tokens)
+            new: list[Any] = list(self.model.generate(mel, decoding_config=self.config)[0].tokens)
             for t in new:
                 t.start += a / rate
                 t.end = t.start + t.duration
@@ -148,18 +161,26 @@ class Parakeet:
 
 
 class GigaAM:
-    """GigaAM v3 (end-to-end RNN-T, с пунктуацией) через onnx-asr: только начало токена, конец — начало
-    следующего."""
+    """GigaAM v4 или Multilingual v2 (end-to-end RNN-T, с пунктуацией) через onnx-asr: только начало токена, конец —
+    начало следующего."""
 
-    def __init__(self, folder: Path) -> None:
+    def __init__(self, folder: Path, model: str = "gigaam", lang: str = "ru") -> None:
+        self.r = rules()
+        if not self.r.speaks(model, lang):
+            raise RuntimeError(f"модель {model} знает только {', '.join(sorted(self.r.MODEL_LANGS[model]))}, а язык "
+                               f"задания {lang}")  # fmt: skip
         onnx_asr = importlib.import_module("onnx_asr")
         # папка есть — onnx-asr работает без сети и берёт из неё файлы fp32 (без int8-копий)
-        model = onnx_asr.load_model(GIGAAM_NAME, str(folder), providers=["CPUExecutionProvider"])
-        self.model = model.with_timestamps()
-        self.r = rules()
+        loaded = onnx_asr.load_model(self.r.ONNX_NAMES[model], str(folder), providers=["CPUExecutionProvider"])
+        self.model = loaded.with_timestamps()
+        self.opts: dict[str, str] = {}
+        if model not in self.r.MODEL_LANGS:  # Multilingual: язык задания — подсказка модели
+            config = json.loads((folder / "config.json").read_text(encoding="utf-8"))
+            self.opts["language"] = lang if lang in config.get("language_slots", {}) else "auto"
+        self.hotwords = 0  # терминов onnx-asr не знает
 
     def tokens(self, samples: Any, rate: int) -> list[tuple[str, float, float]]:
-        res: Any = self.model.recognize(samples, sample_rate=rate)
+        res: Any = self.model.recognize(samples, sample_rate=rate, **self.opts)
         raw_tokens: list[Any] = list(res.tokens or [])
         raw_starts: list[Any] = list(res.timestamps or [])
         texts = [str(t) for t in raw_tokens]
@@ -171,13 +192,13 @@ class GigaAM:
         return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss  # байт на macOS
 
 
-def load(model: str, folder: Path) -> Parakeet | GigaAM:
+def load(model: str, folder: Path, hotwords: list[str] | None = None, lang: str = "ru") -> Parakeet | GigaAM:
     if not folder.is_dir():
         raise RuntimeError(f"нет папки модели {folder}: запустите media-transcribe setup")
     if model == "parakeet":
-        return Parakeet(folder)
-    if model == "gigaam":
-        return GigaAM(folder)
+        return Parakeet(folder, hotwords)
+    if model in ("gigaam", "gigaam-multi"):
+        return GigaAM(folder, model, lang)
     raise RuntimeError(f"неизвестная модель {model}")
 
 
@@ -196,7 +217,7 @@ def transcribe(args: argparse.Namespace) -> None:
     speech = sum(e - s for s, e in plan) or 1.0
     say.say(0.0, "Загружаю модель")
     t1 = time.monotonic()
-    engine = load(args.model, Path(args.model_dir))
+    engine = load(args.model, Path(args.model_dir), args.hotword, args.lang)
     loaded = time.monotonic() - t1
     words: list[dict[str, Any]] = []
     done = 0.0
@@ -219,6 +240,7 @@ def transcribe(args: argparse.Namespace) -> None:
                 "load_seconds": round(loaded, 3),
                 "wall_seconds": round(time.monotonic() - t0, 3),
                 "peak_bytes": engine.peak(),
+                "hotwords": engine.hotwords,
             },
             ensure_ascii=False,
         ),
@@ -271,6 +293,8 @@ def main(argv: list[str] | None = None) -> int:
     tr.add_argument("--progress")
     tr.add_argument("--vad", required=True)
     tr.add_argument("--vad-sha", required=True)
+    tr.add_argument("--lang", default="ru")
+    tr.add_argument("--hotword", action="append", default=[])
     args = p.parse_args(argv)
     try:
         {"fetch": fetch, "prepare": prepare, "transcribe": transcribe}[args.cmd](args)

@@ -28,6 +28,7 @@ def test_get_defaults_and_roundtrip(home: Path) -> None:
                 "engine": "auto",
                 "krisp_failure": "local",
                 "local_model": "auto",
+                "hotwords": [],
                 "local_hint": "в этой службе нет расшифровки на Mac",
                 "known_sites": [
                     {"site": site, "title": jobkey.SITE_TITLES[site], "domains": list(domains)}
@@ -130,6 +131,12 @@ def test_cli_settings(home: Path, capsys: pytest.CaptureFixture[str]) -> None:
         assert f"krisp_limit_bytes\t{DEFAULT} (по умолчанию)" in capsys.readouterr().out
         assert main(["settings", "extra_hosts", ""]) == 0
         assert "extra_hosts\t— " in capsys.readouterr().out
+        assert main(["settings", "hotwords", " Kubernetes, Claude  Code ,kubernetes,"]) == 0
+        assert "hotwords\tKubernetes, Claude Code\n" in capsys.readouterr().out
+        assert main(["settings", "hotwords", ""]) == 0  # пусто — убрать
+        assert "hotwords\t—" in capsys.readouterr().out
+        assert main(["settings", "hotwords", "x" * 65]) == EXIT_ERROR
+        assert "64" in capsys.readouterr().err
 
 
 def test_cli_settings_errors(home: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -209,4 +216,4 @@ def test_cli_engine_settings(home: Path, capsys: pytest.CaptureFixture[str]) -> 
         assert "local_model — одно из: auto, parakeet, gigaam" in capsys.readouterr().err
         assert main(["settings", "--json"]) == 0
         got = json.loads(capsys.readouterr().out)
-        assert (got["contract"], got["settings"]["engine"]) == ("1.2", "auto")
+        assert (got["contract"], got["settings"]["engine"]) == ("1.3", "auto")
