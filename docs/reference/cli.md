@@ -9,12 +9,12 @@
 
 ```
 usage: media-transcribe [-h]
-                        {add,status,show,pause,resume,cancel,forget,decide,retry,speakers,krisp,settings,doctor,setup,serve,install,uninstall} ...
+                        {add,status,show,pause,resume,cancel,forget,decide,retry,speakers,krisp,settings,doctor,setup,search,serve,install,uninstall} ...
 
 Ссылка или файл → расшифровка и кадры
 
 positional arguments:
-  {add,status,show,pause,resume,cancel,forget,decide,retry,speakers,krisp,settings,doctor,setup,serve,install,uninstall}
+  {add,status,show,pause,resume,cancel,forget,decide,retry,speakers,krisp,settings,doctor,setup,search,serve,install,uninstall}
     add                 поставить ссылку или файл в очередь
     status              очередь и последние задания
     show                задание или готовая запись: состояние, папка результата, файлы,
@@ -32,6 +32,7 @@ positional arguments:
                         проверки — как исправить
     setup               поставить расшифровку на Mac: окружение Python и модели (один раз, нужна
                         сеть)
+    search              поиск по готовым расшифровкам: запись, файл, минута и текст вокруг
     serve               служба (её запускает launchd)
     install             поставить LaunchAgent
     uninstall           убрать LaunchAgent; с --purge — и всё остальное, с --dry-run — показать,
@@ -315,6 +316,30 @@ options:
   --pot                 ещё генератор PO-токенов YouTube (bgutil на Deno): реже проверка «вы не
                         бот»; по желанию
   --json                машиночитаемый ответ: один JSON-объект в stdout
+```
+
+## media-transcribe search
+
+```
+usage: media-transcribe search [-h] [--limit LIMIT] [--json] query [query ...]
+
+Ищет в папке результатов (MT_OUT, по умолчанию ~/Documents/media-transcribe) абзацы transcript.md,
+где есть все слова запроса; регистр и диакритика не важны (ё = е), слово* — по началу слова.
+Служба не нужна: свой индекс SQLite FTS5 в MT_HOME догоняет папку перед каждым поиском. Ничего не
+найдено — код 0 и пустой список.
+
+positional arguments:
+  query          слова запроса
+
+options:
+  -h, --help     show this help message and exit
+  --limit LIMIT  сколько мест вернуть (по умолчанию 20)
+  --json         машиночитаемый ответ: один JSON-объект в stdout
+
+примеры:
+media-transcribe search harness
+# по началу слова: агент, агенты, агентов
+media-transcribe search 'агент* память' --json
 ```
 
 ## media-transcribe serve

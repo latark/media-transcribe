@@ -1,8 +1,8 @@
 """Команда `media-transcribe` (docs/architecture.md, «CLI»).
 
-Всё, кроме `serve`, `install`, `uninstall` (с `--dry-run`, `--purge` — adapters/purge.py), `doctor` и `setup`
-(окружение и модель для расшифровки на Mac — adapters/asr_setup.py), идёт в службу через сокет (ADR 0004: пишет
-только служба).
+Всё, кроме `serve`, `install`, `uninstall` (с `--dry-run`, `--purge` — adapters/purge.py), `doctor`, `setup`
+(окружение и модель для расшифровки на Mac — adapters/asr_setup.py) и `search` (поиск по готовым расшифровкам,
+свой индекс — adapters/search_index.py), идёт в службу через сокет (ADR 0004: пишет только служба).
 Коды выхода: 0 — готово, 1 — служба ответила ошибкой, 2 — неверные аргументы, 3 — служба не запущена,
 4 — `add`: запись уже расшифрована (реестр), задание не поставлено; заново — `add --again`,
 5 — `add --wait`: задание не дошло до готовности (failed, dead, cancelled или ждёт решения `decide`),
@@ -19,6 +19,7 @@ import argparse
 import asyncio
 import json
 import signal
+import sqlite3
 import sys
 import tempfile
 import time
@@ -35,6 +36,7 @@ from .adapters.chrome_profile import ChromeProfileLauncher
 from .adapters.frames import FfmpegFrames
 from .adapters.local_asr import MacAsr, asr_root
 from .adapters.pot import Pot, setup_pot
+from .adapters.search_index import SearchIndex
 from .adapters.socket_client import Client, NotRunning
 from .adapters.socket_server import AlreadyRunning, serve
 from .adapters.store import SQLiteStore
@@ -43,7 +45,7 @@ from .app.paths import Paths
 from .app.ports import JSON, Ports
 from .app.profile_wake import ProfileWake
 from .app.service import Service, ServiceBroken
-from .core import engine, jobkey, protocol
+from .core import engine, jobkey, protocol, search
 from .core import error_hints as H
 from .core import errors as E
 from .core.errors import MTError
@@ -255,6 +257,24 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 — по стр�
                          "по желанию")  # fmt: skip
     _json_flag(su)
 
+    se = sub.add_parser(
+        "search",
+        help="поиск по готовым расшифровкам: запись, файл, минута и текст вокруг",
+        description="Ищет в папке результатов (MT_OUT, по умолчанию ~/Documents/media-transcribe) абзацы "
+        "transcript.md, где есть все слова запроса; регистр и диакритика не важны (ё = е), слово* — по началу "
+        "слова. Служба не нужна: свой индекс SQLite FTS5 в MT_HOME догоняет папку перед каждым поиском. "
+        "Ничего не найдено — код 0 и пустой список.",
+        epilog="примеры:\n"
+        "  media-transcribe search harness\n"
+        "  # по началу слова: агент, агенты, агентов\n"
+        "  media-transcribe search 'агент* память' --json",
+    )
+    se.add_argument("query", nargs="+", help="слова запроса")
+    se.add_argument(
+        "--limit", type=int, default=search.LIMIT, help=f"сколько мест вернуть (по умолчанию {search.LIMIT})"
+    )
+    _json_flag(se)
+
     sub.add_parser("serve", help="служба (её запускает launchd)")
     sub.add_parser("install", help="поставить LaunchAgent")
     un = sub.add_parser(
@@ -274,7 +294,7 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 — по стр�
     return p
 
 
-def main(argv: list[str] | None = None) -> int:  # noqa: PLR0911 — по выходу на команду
+def main(argv: list[str] | None = None) -> int:  # noqa: PLR0911, PLR0912 — по выходу на команду
     argv = sys.argv[1:] if argv is None else argv
     if argv[:1] == ["--version"]:
         print(__version__)
@@ -293,6 +313,8 @@ def main(argv: list[str] | None = None) -> int:  # noqa: PLR0911 — по вых
         return run_doctor(args, doctor.Env(paths))
     if cmd == "setup":
         return run_setup(args)
+    if cmd == "search":
+        return run_search(args, paths)
     if cmd == "add" and args.timeout is not None and not args.wait:
         return _fail(args, H.USAGE, "--timeout нужен вместе с --wait", EXIT_USAGE)
     try:
@@ -336,6 +358,32 @@ def run_doctor(args: argparse.Namespace, env: doctor.Env) -> int:
         data["error"] = H.error_object(H.DOCTOR_FAIL, f"проверки с итогом fail: {', '.join(failed)}")
     _emit(args, data, doctor.format_checks(checks), ok=not failed)
     return EXIT_DOCTOR_FAIL if failed else 0
+
+
+def run_search(args: argparse.Namespace, paths: Paths) -> int:
+    """`search`: индекс догоняет папку результатов, затем поиск; служба не нужна."""
+    query = " ".join(args.query)
+    if search.fts_query(query) is None:
+        return _fail(args, H.USAGE, "в запросе нет слов", EXIT_USAGE)
+    if args.limit < 1:
+        return _fail(args, H.USAGE, "--limit — число от 1", EXIT_USAGE)
+    try:
+        with SearchIndex(paths.home / "search.sqlite3") as index:
+            stats = index.refresh(paths.out_root)
+            found = index.search(query, paths.out_root, args.limit)
+    except sqlite3.Error as exc:
+        return _fail(args, E.INTERNAL, f"индекс поиска: {exc}", EXIT_ERROR)
+    _emit(args, {"query": query, "results": found, "index": stats}, format_search(found, stats))
+    return 0
+
+
+def format_search(found: list[dict[str, object]], stats: dict[str, int]) -> str:
+    if not found:
+        return f"ничего не нашлось (расшифровок в индексе: {stats['folders']})"
+    lines: list[str] = []
+    for r in found:
+        lines += [f"{r['job']} — {r['time']}", f"  {r['file']}", f"  {r['snippet']}", ""]
+    return "\n".join(lines).rstrip()
 
 
 def run_setup(args: argparse.Namespace) -> int:

@@ -43,7 +43,8 @@ src/media_transcribe/
   adapters/   ytdlp, ffmpeg, krisp_api (официальный), bridge (мост: krisp.tree, krisp.trash), pot
               (PO-токены YouTube, по желанию), local_asr, asr_worker и asr_setup (расшифровка на Mac),
               store (SQLite), files, socket_server и socket_client, launchagent (plist службы), doctor
-              (проверки установки для `media-transcribe doctor`); порты службы —
+              (проверки установки для `media-transcribe doctor`), search_index (индекс SQLite FTS5 для
+              `media-transcribe search`, правила абзацев и запроса — `core/search.py`); порты службы —
               fetchers (yt-dlp, файл), subtitles, audio, frames, krisp_steps; proc (единая точка запуска
               внешних программ: своя группа, предел времени, журнал групп и уборка сирот).
   cli.py      команда `media-transcribe`.

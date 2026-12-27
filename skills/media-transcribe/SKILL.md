@@ -22,6 +22,7 @@ media-transcribe retry <номер> --json                            # зада
 media-transcribe speakers <номер> --json                         # подписи спикеров; переименовать: 1=Иван 2=Мария
 media-transcribe pause [номер] | resume [номер] | cancel <номер> --json
 media-transcribe doctor --json                                   # что не так с установкой; без службы, только читает
+media-transcribe search "слово другое*" --json                   # где в готовых расшифровках сказано; без службы
 ```
 
 Полезные ключи `add`: `--lang ru|en|…|auto` (язык речи; без него — язык ролика по площадке, у файла `ru`),
