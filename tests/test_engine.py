@@ -144,44 +144,57 @@ ALL = ("parakeet", "gigaam", "gigaam-multi")
 @pytest.mark.parametrize(
     ("setting", "ready", "mem", "lang", "want"),
     [
-        ("gigaam", ALL, engine.Memory(20 * G, 32 * G, 1), "en", "gigaam-multi"),  # ручной GigaAM — для языка
+        ("gigaam", ALL, engine.Memory(20 * G, 32 * G, 1), "en", "gigaam"),  # v4 знает и английский
+        ("gigaam", ALL, engine.Memory(20 * G, 32 * G, 1), "de", "gigaam-multi"),  # ручной GigaAM — для языка
         ("gigaam", ALL, engine.Memory(20 * G, 32 * G, 1), "auto", "gigaam-multi"),
-        ("parakeet", (), engine.Memory(None), "en", "parakeet"),
-        ("auto", ALL, engine.Memory(20 * G, 32 * G, 1), "en", "parakeet"),
-        ("auto", ALL, engine.Memory(1 * G, 16 * G, 1), "en", "gigaam-multi"),  # памяти мало — лёгкая для языка
+        ("parakeet", (), engine.Memory(None), "de", "parakeet"),
+        ("auto", ALL, engine.Memory(20 * G, 32 * G, 1), "de", "parakeet"),
+        ("auto", ALL, engine.Memory(1 * G, 16 * G, 1), "de", "gigaam-multi"),  # памяти мало — лёгкая для языка
+        ("auto", ALL, engine.Memory(1 * G, 16 * G, 1), "en", "gigaam"),
         ("auto", ALL, engine.Memory(1 * G, 16 * G, 1), "ru", "gigaam"),
-        ("auto", ALL, engine.Memory(20 * G, 8 * G, 1), "de", "gigaam-multi"),  # Mac на 8 ГБ
-        ("auto", ("gigaam",), engine.Memory(1 * G, 16 * G, 1), "en", None),  # русскоязычная не берёт английское
-        ("auto", ("parakeet", "gigaam"), engine.Memory(1 * G, 16 * G, 1), "en", "parakeet"),
+        ("auto", ALL, engine.Memory(20 * G, 8 * G, 1), "fr", "gigaam-multi"),  # Mac на 8 ГБ
+        ("auto", ("gigaam",), engine.Memory(1 * G, 16 * G, 1), "de", None),  # v4 немецкого не знает
+        ("auto", ("parakeet", "gigaam"), engine.Memory(1 * G, 16 * G, 1), "de", "parakeet"),
         ("auto", ("gigaam-multi",), engine.Memory(20 * G, 32 * G, 1), "ru", None),  # для русского — v4
     ],
 )
 def test_pick_model_by_language(
     setting: str, ready: tuple[str, ...], mem: engine.Memory, lang: str, want: str | None
 ) -> None:
-    """Задание не на русском русскоязычной модели (GigaAM v4) не достаётся никогда."""
+    """Модели задание на языке, которого она не знает (GigaAM v4 — только русский и английский), не достаётся."""
     got = engine.pick_model(setting, ready, mem, lang)
     assert got == want
-    assert not (lang != "ru" and got in engine.RU_ONLY)
+    assert got is None or L.speaks(got, lang)
 
 
 def test_candidates_and_model_meta() -> None:
-    assert engine.candidates("auto") == ("parakeet", "gigaam", "gigaam-multi")  # язык не известен — все
+    assert engine.candidates("auto") == ("parakeet", "gigaam")  # язык не известен — модели по умолчанию
     assert engine.candidates("auto", "ru") == ("parakeet", "gigaam")
-    assert engine.candidates("auto", "en") == ("parakeet", "gigaam-multi")
-    assert engine.candidates("gigaam") == ("gigaam", "gigaam-multi")
-    assert engine.candidates("gigaam", "ru") == ("gigaam",)
-    assert engine.candidates("parakeet", "en") == ("parakeet",)
+    assert engine.candidates("auto", "en") == ("parakeet", "gigaam")
+    assert engine.candidates("auto", "de") == ("parakeet", "gigaam-multi")
+    assert engine.candidates("gigaam") == ("gigaam",)
+    assert engine.candidates("gigaam", "es") == ("gigaam-multi",)
+    assert engine.candidates("parakeet", "de") == ("parakeet",)
+    assert engine.DEFAULT_MODELS == ("parakeet", "gigaam")
     assert engine.model_meta("auto") == {"model_setting": "auto"}
     assert engine.model_meta("gigaam") == {"model": "gigaam", "model_setting": "gigaam"}
-    assert engine.model_meta("gigaam", "en") == {"model": "gigaam-multi", "model_setting": "gigaam"}
-    assert engine.model_meta("parakeet", "en") == {"model": "parakeet", "model_setting": "parakeet"}
-    assert engine.model_for_lang("gigaam", "en") == "gigaam-multi"  # запись до 28.12: v3 не берёт английское
+    assert engine.model_meta("gigaam", "en") == {"model": "gigaam", "model_setting": "gigaam"}
+    assert engine.model_meta("gigaam", "de") == {"model": "gigaam-multi", "model_setting": "gigaam"}
+    assert engine.model_meta("parakeet", "de") == {"model": "parakeet", "model_setting": "parakeet"}
+    assert engine.model_for_lang("gigaam", "de") == "gigaam-multi"  # язык задания поменялся после выбора
+    assert engine.model_for_lang("gigaam", "en") == "gigaam"
     assert engine.model_for_lang("gigaam", "ru") == "gigaam"
-    assert engine.model_for_lang("parakeet", "en") == "parakeet"
+    assert engine.model_for_lang("parakeet", "de") == "parakeet"
     assert engine.model_for_lang("gigaam-multi", "ru") == "gigaam-multi"
     assert engine.MODEL_CHOICES == ("auto", "parakeet", "gigaam")  # у Multilingual своего значения настройки нет
     assert engine.DEFAULTS["local_model"] == "auto" and engine.Conf().model == "auto"
+    assert engine.memory_need("gigaam-multi") == 5 * G and engine.memory_need("gigaam") == 2 * G
+
+
+def test_speaks() -> None:
+    assert L.speaks("gigaam", "ru") and L.speaks("gigaam", "en")
+    assert not L.speaks("gigaam", "de") and not L.speaks("gigaam", "auto") and not L.speaks("gigaam", None)
+    assert L.speaks("gigaam-multi", "de") and L.speaks("parakeet", None)
 
 
 @pytest.mark.parametrize(
@@ -494,7 +507,7 @@ def test_worker_parakeet_hotwords_beam_with_booster(monkeypatch: pytest.MonkeyPa
 
 def test_worker_gigaam_names_and_language(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """GigaAM v4 и Multilingual грузятся по своим именам onnx-asr; Multilingual получает язык задания (кода нет в
-    `language_slots` — `auto`); русскоязычной v4 задание на другом языке процесс не возьмёт сам."""
+    `language_slots` — `auto`); v4 (русский и английский) задание на другом языке процесс не возьмёт сам."""
     loaded: list[str] = []
     calls: list[dict[str, object]] = []
 
@@ -515,13 +528,15 @@ def test_worker_gigaam_names_and_language(monkeypatch: pytest.MonkeyPatch, tmp_p
     worker = runpy.run_path(str(Path(engine.__file__).parent.parent / "adapters" / "asr_worker.py"))
     (tmp_path / "config.json").write_text('{"language_slots": {"ru": 1, "en": 2, "auto": 0}}', encoding="utf-8")
     worker["load"]("gigaam", tmp_path, None, "ru").tokens([0.0] * 16, 16)
+    worker["load"]("gigaam", tmp_path, None, "en").tokens([0.0] * 16, 16)
     worker["load"]("gigaam-multi", tmp_path, None, "en").tokens([0.0] * 16, 16)
     worker["load"]("gigaam-multi", tmp_path, None, "ja").tokens([0.0] * 16, 16)
-    assert loaded == ["gigaam-v4-e2e-rnnt", "gigaam-multilingual-v2-e2e-rnnt", "gigaam-multilingual-v2-e2e-rnnt"]
+    assert loaded == ["gigaam-v4-e2e-rnnt"] * 2 + ["gigaam-multilingual-v2-e2e-rnnt"] * 2
     assert calls == [
+        {"sample_rate": 16},
         {"sample_rate": 16},
         {"sample_rate": 16, "language": "en"},
         {"sample_rate": 16, "language": "auto"},
     ]
-    with pytest.raises(RuntimeError, match="только русский"):
-        worker["load"]("gigaam", tmp_path, None, "en")
+    with pytest.raises(RuntimeError, match="знает только en, ru"):
+        worker["load"]("gigaam", tmp_path, None, "de")

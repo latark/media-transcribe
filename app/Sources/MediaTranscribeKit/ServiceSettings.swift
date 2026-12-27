@@ -114,12 +114,12 @@ public nonisolated enum LocalModel {
   public static let auto = "auto"
   public static let parakeet = "parakeet"
   public static let gigaam = "gigaam"
-  /// GigaAM Multilingual v2 — модель задания не на русском; значения настройки у неё нет (`gigaam` выбирает её сам).
+  /// GigaAM Multilingual v2 — модель задания не на русском и не на английском; значения настройки у неё нет.
   public static let gigaamMulti = "gigaam-multi"
   public static let choices: [(value: String, title: String)] = [
     (auto, "Авто (по свободной памяти и языку)"),
     (parakeet, "Parakeet v3 — быстрее, нужно ~3 ГБ памяти"),
-    (gigaam, "GigaAM v4 (не русский — Multilingual) — медленнее"),
+    (gigaam, "GigaAM v4 — медленнее, ~2 ГБ памяти"),
   ]
 }
 

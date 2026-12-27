@@ -3,9 +3,8 @@
 Шаги (повтор безопасен: сделанное пропускается):
 1. Окружение `<MT_ASR>/asr-venv` на Python 3.12 через `uv` (`uv venv`, `uv pip install DEPS`): версии закреплены,
    отметка `.mt-deps` в окружении — набор уже стоит, не ставим заново.
-2. Веса каждой модели (по умолчанию всех из `engine.MODELS`, `--model` — выбранных) — в общем кэше Hugging Face
-   (`local_asr.hub_cache`),
-   ревизия закреплена (`core/local_asr.MODEL_REPOS`, `MODEL_FILES`):
+2. Веса каждой модели (по умолчанию `engine.DEFAULT_MODELS`, `--model` — выбранных, в том числе `gigaam-multi`) —
+   в общем кэше Hugging Face (`local_asr.hub_cache`), ревизия закреплена (`core/local_asr.MODEL_REPOS`, `MODEL_FILES`):
    - перенос своих весов до 25.12.2026 (`<MT_ASR>/models/hub`, `migrate`): снимок ревизии там целый, а в общем
      кэше его нет — файлы весов переезжают переименованием (тот же диск, без копии 2,3 ГБ); недостающее звено
      общего кэша (ссылка снимка, файл blob, битый blob от прерванной загрузки) создаётся или заменяется, чужие
@@ -214,8 +213,9 @@ def _drop_old(asr: MacAsr, say: Say) -> int | None:
 
 
 def setup(asr: MacAsr, models: Sequence[str], say: Say) -> dict[str, object]:
-    """Окружение и модели `models` (пусто — все); вернёт сводку для `--json`. Готовое не качает заново."""
-    wanted = list(models) or list(engine.MODELS)
+    """Окружение и модели `models` (пусто — `engine.DEFAULT_MODELS`); вернёт сводку для `--json`. Готовое не качает
+    заново."""
+    wanted = list(models) or list(engine.DEFAULT_MODELS)
     bad = [m for m in wanted if m not in engine.MODELS]
     if bad:
         raise MTError(E.BAD_REQUEST, f"модель — одна из: {', '.join(engine.MODELS)}")

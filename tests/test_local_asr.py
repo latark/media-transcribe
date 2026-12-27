@@ -340,7 +340,7 @@ def test_setup_installs_then_is_idempotent(tmp_path: Path, rec: Recorder) -> Non
     rec.cmds.clear()
     asr_setup.setup(a, [], said.append)
     assert steps(rec) == [
-        "prepare parakeet", "fetch gigaam", "prepare gigaam", "fetch gigaam-multi", "prepare gigaam-multi",
+        "prepare parakeet", "fetch gigaam", "prepare gigaam",
     ]  # fmt: skip
     assert said[-1].startswith("Готово")
 

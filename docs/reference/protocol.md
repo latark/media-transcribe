@@ -63,7 +63,7 @@ Job   = {"id": int, "key": "youtube:abc", "title": str, "url": str|null, "source
          "duration": float|null (секунды, у `done` — из `audio.json`/`meta.json`; иначе null),
          "pause_reason": "user"|"duplicate"|null (только у `paused`), "duplicate": Registry|null (у ждущего решения),
          "side": {"step": "frames", "progress": 0..1|null, "label": str}|null (фоновая часть задания, пока идёт),
-         "engine": "krisp"|"local"|null (шаг звука ещё не выбрал), "model": "parakeet"|"gigaam"|"gigaam-multi"|null (у `local`: какую модель взяло задание; `gigaam-multi` — GigaAM Multilingual для языка не ru),
+         "engine": "krisp"|"local"|null (шаг звука ещё не выбрал), "model": "parakeet"|"gigaam"|"gigaam-multi"|null (у `local`: какую модель взяло задание; `gigaam-multi` — GigaAM Multilingual для языка не ru и не en),
          "engine_fallback": Fallback|null, "model_fallback": ModelFallback|null,
          "hotwords": [str] (термины задания из `add`; общие из настроек сюда не входят)}
 ModelFallback = {"from": "parakeet", "to": "gigaam"|"gigaam-multi" (GigaAM языка задания; поле добавлено 28.12.2026, раньше всегда `gigaam` — без него читать `gigaam`), "reason": str (например «не хватило памяти»), "message": str, "at": ISO}

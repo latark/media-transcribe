@@ -166,14 +166,15 @@ class GigaAM:
 
     def __init__(self, folder: Path, model: str = "gigaam", lang: str = "ru") -> None:
         self.r = rules()
-        if model in self.r.RU_ONLY and lang != "ru":
-            raise RuntimeError(f"модель {model} знает только русский, а язык задания {lang}")
+        if not self.r.speaks(model, lang):
+            raise RuntimeError(f"модель {model} знает только {', '.join(sorted(self.r.MODEL_LANGS[model]))}, а язык "
+                               f"задания {lang}")  # fmt: skip
         onnx_asr = importlib.import_module("onnx_asr")
         # папка есть — onnx-asr работает без сети и берёт из неё файлы fp32 (без int8-копий)
         loaded = onnx_asr.load_model(self.r.ONNX_NAMES[model], str(folder), providers=["CPUExecutionProvider"])
         self.model = loaded.with_timestamps()
         self.opts: dict[str, str] = {}
-        if model not in self.r.RU_ONLY:
+        if model not in self.r.MODEL_LANGS:  # Multilingual: язык задания — подсказка модели
             config = json.loads((folder / "config.json").read_text(encoding="utf-8"))
             self.opts["language"] = lang if lang in config.get("language_slots", {}) else "auto"
         self.hotwords = 0  # терминов onnx-asr не знает

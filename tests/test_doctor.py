@@ -737,7 +737,7 @@ def test_engine_states(world: World, tmp_path: Path) -> None:
     assert with_asr(bare).status == doctor.OK  # только Krisp: модель не нужна
     queue["engine"]["mode"] = "local"
     c = with_asr(bare)
-    assert c.status == doctor.FAIL and c.fix == "media-transcribe setup --model gigaam --model gigaam-multi"
+    assert c.status == doctor.FAIL and c.fix == "media-transcribe setup --model gigaam"
     world.connect_error = OSError("нет сокета")
     assert with_asr(MacAsr(Path(str(bare.root)))).status == doctor.FAIL  # служба не запущена: умолчания, модели нет
 

@@ -12,11 +12,12 @@
   выбранный явно Krisp не подменяется молча.
 - Настройка `local_model`: `auto` (по умолчанию) — модель по свободной памяти в момент старта шага расшифровки
   (`pick_model`), `parakeet` (Parakeet TDT v3 на MLX) или `gigaam` (GigaAM, ONNX) — всегда эта. С 28.12.2026
-  `gigaam` — GigaAM для языка задания (`gigaam_for`): русский — GigaAM v4 (только русский), другой язык или `auto` —
-  GigaAM Multilingual v2 (`gigaam-multi`). Русскоязычной модели задание на другом языке не достаётся никогда; в
-  `meta.json` такого задания, записанном до замены, модель меняется на шаге расшифровки (`model_for_lang`).
+  `gigaam` — GigaAM для языка задания (`gigaam_for`): русский и английский — GigaAM v4, другой язык или `auto` —
+  GigaAM Multilingual v2 (`gigaam-multi`, ставится по желанию). Модели задание на языке, которого она не знает, не
+  достаётся никогда; в `meta.json`, записанном до замены, модель меняется на шаге расшифровки (`model_for_lang`).
   Замер 25.12.2026 на записях владельца: точность одна (WER 2,1–2,4 %); Parakeet ~4–5 мин на час звука и до
-  ~2,8 ГБ памяти (куски 60 с, кэш MLX выключен), GigaAM v3 ~18 мин и 1,1–1,3 ГБ; замер v4 и Multilingual — ADR 0009.
+  ~2,8 ГБ памяти (куски 60 с, кэш MLX выключен), GigaAM v3 ~18 мин и 1,1–1,3 ГБ. Замер 28.12.2026 (ADR 0009):
+  GigaAM v4 на русском и английском точнее v3 или наравне, быстрее на 20–60 %, пик 1,3–1,7 ГБ.
 - Правило `auto` (решение владельца 25.12.2026): Mac с памятью не больше `SMALL_MAC` — всегда GigaAM языка задания;
   Parakeet — если доступно не меньше `MEMORY_NEED[parakeet]` при давлении памяти macOS «норма», не меньше порога плюс
   `PRESSURE_WARN_MARGIN` при «предупреждении» (на Mac владельца уровень скачет между 1 и 2 и в обычной работе); при
@@ -37,6 +38,7 @@ from typing import Any, Final, cast
 
 from . import errors as e
 from . import retry, transcript
+from .local_asr import speaks
 
 ENGINE_SETTING: Final = "engine"
 FAILURE_SETTING: Final = "krisp_failure"
@@ -54,7 +56,10 @@ PARAKEET, GIGAAM, GIGAAM_MULTI = "parakeet", "gigaam", "gigaam-multi"
 # семейство: `gigaam` — GigaAM для языка задания (`gigaam_for`), отдельного значения у Multilingual нет.
 MODELS: Final[tuple[str, ...]] = (PARAKEET, GIGAAM, GIGAAM_MULTI)
 SETTING_MODELS: Final[tuple[str, ...]] = (PARAKEET, GIGAAM)
-RU_ONLY: Final[frozenset[str]] = frozenset({GIGAAM})  # GigaAM v4 знает только русский
+# `setup` без `--model`, `doctor` и подсказка `local_hint`: замер 28.12.2026 — GigaAM v4 точнее или в пределах 0,3 п. п.
+# от Multilingual на русском и английском при пике 1,7 ГБ против 4,1, поэтому Multilingual (3,1 ГБ весов) — по
+# желанию, для других языков.
+DEFAULT_MODELS: Final[tuple[str, ...]] = (PARAKEET, GIGAAM)
 RU: Final = "ru"
 MODEL_AUTO: Final = "auto"
 MODEL_CHOICES: Final[tuple[str, ...]] = (MODEL_AUTO, *SETTING_MODELS)
@@ -69,9 +74,8 @@ CHOICES: Final[dict[str, tuple[str, ...]]] = {
 # выключенным кэшем MLX, GigaAM 1,3 ГБ) с запасом. Меньше — задание ждёт, а не роняет Mac (M3 с 16 ГБ в замере
 # память исчерпал). Пороги выбора `auto` — здесь же, одно место.
 GB: Final = 1 << 30
-# GigaAM v4 — веса 0,94 ГБ против 0,89 у v3, порог тот же. Multilingual v2 — одни веса кодера fp32 3,07 ГБ: порог
-# 4 ГБ по размеру весов с запасом (замер пика — docs/adr/0009).
-MEMORY_NEED: Final[dict[str, int]] = {PARAKEET: 4 * GB, GIGAAM: 2 * GB, GIGAAM_MULTI: 4 * GB}
+# Замер 28.12.2026 (docs/adr/0009): пик GigaAM v4 1,3–1,7 ГБ — порог 2 ГБ как у v3; Multilingual v2 3,4–4,1 ГБ — 5 ГБ.
+MEMORY_NEED: Final[dict[str, int]] = {PARAKEET: 4 * GB, GIGAAM: 2 * GB, GIGAAM_MULTI: 5 * GB}
 SMALL_MAC: Final = 8 * GB  # памяти у Mac не больше — `auto` всегда берёт GigaAM: Parakeet загнал бы его в подкачку
 # Давление памяти macOS (`kern.memorystatus_vm_pressure_level`): 1 — норма, 2 — предупреждение, 4 — критично.
 PRESSURE_NORMAL, PRESSURE_WARN, PRESSURE_CRITICAL = 1, 2, 4
@@ -179,9 +183,9 @@ def model_meta(setting: str, lang: str = RU) -> dict[str, str]:
 
 
 def model_for_lang(model: str, lang: str) -> str:
-    """Модель из `meta.json` для языка задания: русскоязычная (запись до 28.12.2026 или язык поменялся) на задании
-    не на русском заменяется GigaAM этого языка; остальные — как есть."""
-    return gigaam_for(lang) if model in RU_ONLY and lang != RU else model
+    """Модель из `meta.json` для языка задания: модель, которая этого языка не знает (запись до 28.12.2026 или язык
+    поменялся), заменяется GigaAM этого языка; остальные — как есть."""
+    return model if speaks(model, lang) else gigaam_for(lang)
 
 
 def memory_need(model: str) -> int:
@@ -219,16 +223,16 @@ class Memory:
 
 
 def gigaam_for(lang: str | None) -> str:
-    """GigaAM для языка задания: русский — GigaAM v4, любой другой (и `auto`) — Multilingual v2. Русскоязычной
-    модели задание на другом языке не достаётся никогда."""
-    return GIGAAM if lang == RU else GIGAAM_MULTI
+    """GigaAM для языка задания: русский и английский — GigaAM v4, другой (и `auto`) — Multilingual v2. Модели
+    задание на языке, которого она не знает (`local_asr.MODEL_LANGS`), не достаётся никогда."""
+    return GIGAAM if speaks(GIGAAM, lang) else GIGAAM_MULTI
 
 
 def candidates(setting: str, lang: str | None = None) -> tuple[str, ...]:
     """Модели, которые может взять настройка `local_model` для задания на языке `lang`: у `auto` — Parakeet и GigaAM
-    этого языка, у ручного выбора — одна. `lang` None (язык ещё не известен: готов ли Mac вообще) — все модели,
-    которые настройка может взять на любом языке."""
-    gigaam = (GIGAAM, GIGAAM_MULTI) if lang is None else (gigaam_for(lang),)
+    этого языка, у ручного выбора — одна. `lang` None (язык ещё не известен: готов ли Mac вообще) — модели
+    настройки из `DEFAULT_MODELS` (русский и английский); Multilingual — по желанию, её отсутствие Mac не портит."""
+    gigaam = (GIGAAM,) if lang is None else (gigaam_for(lang),)
     if setting == PARAKEET:
         return (PARAKEET,)
     return gigaam if setting == GIGAAM else (PARAKEET, *gigaam)

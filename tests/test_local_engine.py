@@ -576,7 +576,8 @@ def assert_model(env: Env, job_id: int, model: str) -> None:
     ("lang", "pressure", "want"),
     [
         ("en", 1, "parakeet"),  # памяти хватает — Parakeet, он знает и английский
-        ("en", 4, "gigaam-multi"),  # давление критично — GigaAM для английского, не русскоязычная v4
+        ("en", 4, "gigaam"),  # давление критично — GigaAM v4, она знает и английский
+        ("de", 4, "gigaam-multi"),  # немецкого v4 не знает — Multilingual
         ("ru", 4, "gigaam"),
     ],
 )
@@ -590,28 +591,28 @@ def test_auto_picks_model_by_language(tmp_path: Path, lang: str, pressure: int, 
     assert result(env, job.id, "words.json")["language"] == lang
 
 
-def test_manual_gigaam_on_english_job_takes_multilingual(tmp_path: Path) -> None:
+def test_manual_gigaam_on_german_job_takes_multilingual(tmp_path: Path) -> None:
     env = local_env(tmp_path, krisp=False)
     setting(env, "local_model", "gigaam")
-    job = env.add(lang="en")
+    job = env.add(lang="de")
     env.drain()
     assert_model(env, job.id, "gigaam-multi")
-    assert env.fakes.local_langs == ["en"]
+    assert env.fakes.local_langs == ["de"]
 
 
-def test_english_job_never_goes_to_russian_only_model(tmp_path: Path) -> None:
-    """Готова только русскоязычная GigaAM v4, а Parakeet памяти не хватает: английское задание не идёт в v4 —
+def test_german_job_never_goes_to_gigaam_v4(tmp_path: Path) -> None:
+    """Готова только GigaAM v4 (русский и английский), Parakeet не поставлен: немецкое задание не идёт в v4 —
     `LOCAL_NOT_READY` с подсказкой поставить Multilingual."""
     env = local_env(tmp_path, krisp=False)
     env.fakes.not_ready = {"parakeet": NOT_READY, "gigaam-multi": "поставьте gigaam-multi"}
-    job = env.add(lang="en")
+    job = env.add(lang="de")
     env.drain()
     assert env.job(job.id).error_code == E.LOCAL_NOT_READY
     assert "gigaam" not in env.fakes.local_models
 
 
 def test_old_meta_with_russian_only_model_is_remapped(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """В `meta.json` английского задания записано `model: gigaam` (выбор до 28.12.2026, когда это была v3) — шаг
+    """В `meta.json` немецкого задания записано `model: gigaam` (например, язык поменяли после выбора) — шаг
     расшифровки берёт Multilingual и перезаписывает модель."""
     env = local_env(tmp_path, krisp=False)
     setting(env, "local_model", "gigaam")
@@ -620,16 +621,16 @@ def test_old_meta_with_russian_only_model_is_remapped(tmp_path: Path, monkeypatc
         return {"model": "gigaam", "model_setting": setting}
 
     monkeypatch.setattr(engine, "model_meta", old_meta)
-    job = env.add(lang="en")
+    job = env.add(lang="de")
     env.drain()
     assert_model(env, job.id, "gigaam-multi")
     assert env.fakes.local_models == ["gigaam-multi"]
 
 
-def test_parakeet_oom_on_english_job_falls_back_to_multilingual(tmp_path: Path) -> None:
+def test_parakeet_oom_on_german_job_falls_back_to_multilingual(tmp_path: Path) -> None:
     env = local_env(tmp_path, krisp=False)
     env.fakes.fail["local"] = [OutOfMemory("parakeet: MemoryError", "не хватило памяти")]
-    job = env.add(lang="en")
+    job = env.add(lang="de")
     env.drain()
     assert_model(env, job.id, "gigaam-multi")
     assert env.fakes.local_models == ["parakeet", "gigaam-multi"]

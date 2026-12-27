@@ -42,7 +42,17 @@ ONNX_NAMES: Final[dict[str, str]] = {
     "gigaam": "gigaam-v4-e2e-rnnt",
     "gigaam-multi": "gigaam-multilingual-v2-e2e-rnnt",
 }
-RU_ONLY: Final = frozenset({"gigaam"})  # модели, которым нельзя давать задание не на русском
+# Языки моделей с ограниченным списком: GigaAM v4 — русский и английский (словарь — кириллица и латиница; замер
+# 28.12.2026: WER на английском 3,6–6,7 %, как у Multilingual). Модели вне словаря берут любой язык задания.
+MODEL_LANGS: Final[dict[str, frozenset[str]]] = {"gigaam": frozenset({"ru", "en"})}
+
+
+def speaks(model: str, lang: str | None) -> bool:
+    """Можно ли дать модели задание на языке `lang` (None или `auto` — язык не известен: только модели без списка)."""
+    langs = MODEL_LANGS.get(model)
+    return langs is None or lang in langs
+
+
 UNKNOWN: Final = "<unk>"
 # Термины задания (`hotwords`, 28.12.2026): Parakeet с ними идёт лучевым поиском (`Beam` parakeet-mlx) с бустером
 # слов — прибавка `HOTWORD_BOOST` к log-вероятности, когда гипотеза дописала термин целиком (по границе слова, без

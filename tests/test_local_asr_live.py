@@ -2,7 +2,7 @@
 
 Идёт только с `MT_LIVE_ASR=1` и поставленным окружением (`media-transcribe setup`; корень — `MT_LIVE_ASR_ROOT`,
 по умолчанию `~/.local/share/media-transcribe`): модель грузится несколько секунд и занимает гигабайты памяти.
-Модель — `MT_LIVE_ASR_MODEL` (по умолчанию parakeet); русскоязычной (`engine.RU_ONLY`, GigaAM v4) — русская фраза
+Модель — `MT_LIVE_ASR_MODEL` (по умолчанию parakeet); GigaAM v4 — русская фраза
 голосом Milena, остальным — английская с языком задания `en`. Обычный прогон тестов её не трогает; процесс модели в
 покрытие не входит (pyproject.toml, `coverage.run.omit`).
 """
@@ -39,7 +39,7 @@ def test_live_transcribe(tmp_path: Path) -> None:
         pytest.skip(why)
     if shutil.which("say") is None:
         pytest.skip("нет say")
-    russian = model in engine.RU_ONLY
+    russian = model == engine.GIGAAM
     lang, expect = ("ru", ("привет", "мир")) if russian else ("en", ("hello", "world"))
     voice = ["-v", "Milena", SPEECH_RU] if russian else [SPEECH]
     audio = tmp_path / "speech.aiff"

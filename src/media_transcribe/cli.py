@@ -228,8 +228,8 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 — по стр�
         "engine (auto — Krisp, если подключён, иначе на Mac; local — всегда на Mac; krisp — только Krisp), "
         "krisp_failure (что делать, когда Krisp отказал, при engine auto: local — расшифровать на Mac с пометкой; "
         "pause — пауза очереди), local_model (auto — по свободной памяти и языку задания в начале расшифровки; "
-        "parakeet — быстрее, до ~3 ГБ памяти; gigaam — медленнее: GigaAM v4 для русского, до 2 ГБ, GigaAM "
-        "Multilingual для остальных языков, до ~4 ГБ), hotwords (общие термины через запятую, например "
+        "parakeet — быстрее, до ~3 ГБ памяти; gigaam — медленнее: GigaAM v4 для русского и английского, до 2 ГБ, "
+        "GigaAM Multilingual для остальных языков, до ~5 ГБ), hotwords (общие термины через запятую, например "
         "Kubernetes,Claude Code: имена, названия, английские слова; их применяет только Parakeet). "
         "Пусто — вернуть умолчание.",
     )
@@ -261,10 +261,10 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 — по стр�
         "пропускается. Служба не нужна.",
     )
     su.add_argument("--model", choices=list(engine.MODELS), action="append",
-                    help="только эта модель (можно несколько раз); без флага — все: parakeet (~6 мин на час "
-                         "звука, до ~3 ГБ памяти, 25 европейских языков), gigaam (GigaAM v4, только русский, до 2 ГБ) "
-                         "и gigaam-multi (GigaAM Multilingual v2, русский, английский и ещё 19 языков, до ~4 ГБ); "
-                         "модель задания выбирают настройка local_model и язык задания")  # fmt: skip
+                    help="только эта модель (можно несколько раз); без флага — parakeet (~6 мин на час звука, "
+                         "до ~3 ГБ памяти, 25 европейских языков) и gigaam (GigaAM v4, русский и английский, до 2 ГБ); "
+                         "по желанию gigaam-multi (GigaAM Multilingual v2, ещё 19 языков, до ~5 ГБ памяти, 3,1 ГБ "
+                         "весов); модель задания выбирают настройка local_model и язык задания")  # fmt: skip
     su.add_argument("--pot", action="store_true",
                     help="ещё генератор PO-токенов YouTube (bgutil на Deno): реже проверка «вы не бот»; "
                          "по желанию")  # fmt: skip
