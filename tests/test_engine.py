@@ -208,9 +208,29 @@ def test_speech_spans_skip_silence_and_pad() -> None:
     assert e2 == pytest.approx(8.0 + L.PAD, abs=0.05)
 
 
-def test_speech_spans_silence_only_and_short_blips() -> None:
+def test_speech_spans_silence_only() -> None:
     assert L.speech_spans(probs((10.0, 0.0)), 10 * L.RATE) == []
-    assert L.speech_spans(probs((1.0, 0.0), (0.1, 0.9), (1.0, 0.0)), round(2.1 * L.RATE)) == []  # короче MIN_SPEECH
+
+
+def test_speech_spans_keep_short_word_between_pauses() -> None:
+    """Слово 0,2 с между паузами («да», «I») — короче MIN_SPEECH, но не выбрасывается: участок расширен до
+    MIN_SPEECH вокруг середины и получил запас PAD."""
+    p = probs((2.0, 0.0), (0.2, 0.9), (2.0, 0.0))
+    [(s, e)] = L.speech_spans(p, len(p) * L.FRAME)
+    mid = 2.1
+    assert s == pytest.approx(mid - L.MIN_SPEECH / 2 - L.PAD, abs=0.04)
+    assert e == pytest.approx(mid + L.MIN_SPEECH / 2 + L.PAD, abs=0.04)
+    assert s <= 2.0 and e >= 2.2  # само слово целиком внутри
+    assert L.pieces([(s, e)], L.CHUNK_SECONDS["gigaam"]) == [(round(s, 3), round(e, 3))]  # дойдёт до модели
+
+
+def test_speech_spans_short_word_at_edge_and_next_to_speech() -> None:
+    p = probs((0.1, 0.9), (2.0, 0.0))  # в самом начале звука: расширение не уходит за 0
+    [(s, e)] = L.speech_spans(p, len(p) * L.FRAME)
+    assert s == 0.0 and e == pytest.approx(L.MIN_SPEECH + L.PAD, abs=0.04)
+    p = probs((1.0, 0.9), (0.3, 0.0), (0.15, 0.9), (2.0, 0.0))  # рядом с фразой — сливается с ней
+    [(s, e)] = L.speech_spans(p, len(p) * L.FRAME)
+    assert s == 0.0 and e == pytest.approx(1.45 + 0.05 + L.PAD, abs=0.06)
 
 
 def test_speech_spans_short_pause_joins_and_tail_runs_to_end() -> None:

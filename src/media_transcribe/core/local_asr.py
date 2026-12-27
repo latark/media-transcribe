@@ -5,9 +5,11 @@
 стандартная библиотека и синтаксис Python 3.12 — это проверяет `tests/test_engine.py`.
 
 - Детектор речи — Silero VAD (окно `FRAME` отсчётов при 16 кГц): вероятность речи на каждое окно. Речь начинается
-  с `THRESHOLD`, кончается, когда вероятность ниже `THRESHOLD − NEG_GAP` дольше `MIN_SILENCE`; участок короче
-  `MIN_SPEECH` — не речь. Параметры — как у голосового ввода finances (`scripts/voice.py`), запас по краям `PAD`
-  шире: слово на краю участка не теряется.
+  с `THRESHOLD`, кончается, когда вероятность ниже `THRESHOLD − NEG_GAP` дольше `MIN_SILENCE`. Параметры — как у
+  голосового ввода finances (`scripts/voice.py`), запас по краям `PAD` шире: слово на краю участка не теряется.
+  Участок короче `MIN_SPEECH` не выбрасывается (28.12.2026): одиночное «да» или «I» на уроке длится 0,2 с, а
+  выброшенное слово уже ничто не вернёт. Он расширяется до `MIN_SPEECH` вокруг своей середины и, как любой участок,
+  получает запас `PAD`; оказался рядом с соседом — сливается с ним.
 - Куски — участки речи подряд, пока кусок не длиннее `CHUNK_SECONDS` модели; рез — в паузе между участками
   (как WhisperX). Участок длиннее предела режется на равные части не длиннее его; модель с перекрытием
   (`OVERLAP_SECONDS`, Parakeet) получает его целиком и проходит окнами `windows` — резать речь без паузы встык
@@ -25,7 +27,7 @@ CONTEXT: Final = 64  # отсчётов прошлого окна, которы�
 THRESHOLD: Final = 0.4
 NEG_GAP: Final = 0.15
 MIN_SILENCE: Final = 0.1  # с
-MIN_SPEECH: Final = 0.25  # с
+MIN_SPEECH: Final = 0.25  # с: короче — участок расширяется до этой длины, а не выбрасывается
 PAD: Final = 0.2  # с запаса с каждой стороны участка речи
 # Предел куска, с, на модель — одно место (замер 25.12.2026 на 10-минутной лекции, кэш MLX выключен): Parakeet на
 # куске 60 с — пик памяти ~2,8 ГБ и та же точность, что на 120 с (5,4 ГБ с кэшем), 30 с уже режет фразы; GigaAM
@@ -76,7 +78,8 @@ type Span = tuple[float, float]
 
 def speech_spans(probs: Sequence[float], samples: int) -> list[Span]:
     """Вероятности речи по окнам `FRAME` → участки речи `(начало, конец)` в секундах, с запасом `PAD`, без
-    наложений. `samples` — длина звука в отсчётах (конец последнего участка не дальше конца звука)."""
+    наложений. `samples` — длина звука в отсчётах (конец последнего участка не дальше конца звука). Участок короче
+    `MIN_SPEECH` расширяется до неё вокруг середины (короткое слово не теряется)."""
     raw: list[tuple[int, int]] = []
     start: int | None = None
     quiet: int | None = None
@@ -96,9 +99,12 @@ def speech_spans(probs: Sequence[float], samples: int) -> list[Span]:
         raw.append((start, quiet if quiet is not None else samples))
     total = samples / RATE
     spans: list[Span] = []
-    for a, b in raw:
-        if b - a < MIN_SPEECH * RATE:
-            continue
+    least = round(MIN_SPEECH * RATE)
+    for first, last in raw:
+        a, b = first, last
+        if b - a < least:  # короткое слово: шире до `MIN_SPEECH` вокруг середины; у края звука — сдвиг внутрь
+            a = max(0, min(round((first + last - least) / 2), samples - least))
+            b = min(samples, a + least)
         s, e = max(0.0, a / RATE - PAD), min(total, min(b, samples) / RATE + PAD)
         if spans and s <= spans[-1][1]:
             spans[-1] = (spans[-1][0], max(spans[-1][1], e))
