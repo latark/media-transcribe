@@ -4,7 +4,10 @@
     "op": "add",
     "args": {
       "target": "https://www.youtube.com/watch?v=AbCdEfGhI_-",
-      "frames": "none"
+      "frames": "none",
+      "hotwords": [
+        "Kubernetes"
+      ]
     }
   },
   "response": {
@@ -29,6 +32,9 @@
         "now": false,
         "lang": null,
         "keep_media": false,
+        "hotwords": [
+          "Kubernetes"
+        ],
         "duration": null,
         "pause_reason": null,
         "duplicate": null,

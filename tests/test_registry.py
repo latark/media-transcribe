@@ -94,11 +94,12 @@ def test_migration_5_adds_registry_to_old_base(tmp_path: Path) -> None:
     db.execute("ALTER TABLE jobs DROP COLUMN duplicate")
     db.execute("ALTER TABLE jobs DROP COLUMN rev")  # столбец миграции 6
     db.execute("ALTER TABLE jobs DROP COLUMN engine")  # столбец миграции 7
+    db.execute("ALTER TABLE jobs DROP COLUMN hotwords")  # столбец миграции 8
     db.execute("PRAGMA user_version=4")
     db.commit()
     db.close()
     store = SQLiteStore(path)
-    assert store.schema_version() == SCHEMA_VERSION == 7
+    assert store.schema_version() == SCHEMA_VERSION == 8
     old = store.get(job.id)
     assert old is not None and old.check_registry is False and old.duplicate is None
     assert store.registry_put(_entry(None, key="k"), replace=False)

@@ -487,7 +487,7 @@ def test_settings_roundtrip_and_views(tmp_path: Path) -> None:
         setting(env, "local_model", "whisper")
     assert err.value.code == E.BAD_REQUEST
     assert Env(tmp_path / "bare").service.settings_get()["local_hint"] == "в этой службе нет расшифровки на Mac"
-    assert env.service.status()["contract"] == "1.2"
+    assert env.service.status()["contract"] == "1.3"
 
 
 def test_engine_survives_service_restart(tmp_path: Path) -> None:
@@ -498,3 +498,67 @@ def test_engine_survives_service_restart(tmp_path: Path) -> None:
     job = again.add(URL)
     again.drain()
     assert_local(again, job.id)
+
+
+def test_hotwords_job_and_setting_go_to_parakeet(tmp_path: Path) -> None:
+    """Термины задания, затем общие, без повторов — только Parakeet; что применилось — в meta.json и виде задания."""
+    env = local_env(tmp_path, krisp=False)
+    setting(env, "hotwords", ["Kubernetes", "  Claude   Code ", "kubernetes", ""])
+    assert env.service.settings_get()["hotwords"] == ["Kubernetes", "Claude Code"]
+    job = env.add(hotwords=("Синтетика", "KUBERNETES"))
+    assert env.service.job_view(env.job(job.id))["hotwords"] == ["Синтетика", "KUBERNETES"]
+    env.drain()
+    assert_local(env, job.id)
+    assert env.fakes.local_hotwords == [["Синтетика", "KUBERNETES", "Claude Code"]]
+    assert result(env, job.id, "meta.json")["hotwords"] == {
+        "terms": ["Синтетика", "KUBERNETES", "Claude Code"],
+        "applied": True,
+    }
+
+
+def test_hotwords_not_given_to_gigaam(tmp_path: Path) -> None:
+    env = local_env(tmp_path, krisp=False)
+    setting(env, "local_model", "gigaam")
+    job = env.add(hotwords=("Kubernetes",))
+    env.drain()
+    assert_local(env, job.id, "gigaam")
+    assert env.fakes.local_hotwords == [[]]
+    assert result(env, job.id, "meta.json")["hotwords"] == {"terms": ["Kubernetes"], "applied": False}
+
+
+def test_hotwords_dropped_on_gigaam_fallback_and_absent_without_terms(tmp_path: Path) -> None:
+    env = local_env(tmp_path, krisp=False)
+    env.fakes.fail["local"] = [OutOfMemory("parakeet: MemoryError", "не хватило памяти")]
+    job = env.add(hotwords=("Kubernetes",))
+    env.drain()
+    assert_local(env, job.id, "gigaam")
+    assert env.fakes.local_hotwords == [["Kubernetes"], []]
+    assert result(env, job.id, "meta.json")["hotwords"] == {"terms": ["Kubernetes"], "applied": False}
+    plain = env.add(OTHER)
+    env.drain()
+    assert "hotwords" not in result(env, plain.id, "meta.json")
+    assert env.fakes.local_hotwords[-1] == []
+
+
+def test_hotwords_bad_values_rejected(tmp_path: Path) -> None:
+    env = local_env(tmp_path, krisp=False)
+    for bad in ("Kubernetes", [1], ["x" * 65], [f"t{n}" for n in range(101)]):
+        with pytest.raises(MTError) as err:
+            setting(env, "hotwords", bad)
+        assert err.value.code == E.BAD_REQUEST
+    with pytest.raises(MTError) as err:
+        env.add(hotwords=("x" * 65,))
+    assert err.value.code == E.BAD_REQUEST
+    setting(env, "hotwords", ["A"])
+    setting(env, "hotwords", None)  # null — убрать общий список
+    assert env.service.settings_get()["hotwords"] == []
+
+
+def test_hotwords_survive_restart_and_bad_stored_value(tmp_path: Path) -> None:
+    env = local_env(tmp_path, krisp=False)
+    job = env.add(hotwords=("Kubernetes",))
+    assert env.store.get(job.id).hotwords == ("Kubernetes",)  # pyright: ignore[reportOptionalMemberAccess]
+    setting(env, "hotwords", ["Kubernetes"])
+    env.store.set_setting("hotwords", "не список")  # правили базу руками — служба не падает, терминов нет
+    setting(env, "engine", "local")  # снимок настроек перечитан из базы
+    assert env.service.settings_get()["hotwords"] == []

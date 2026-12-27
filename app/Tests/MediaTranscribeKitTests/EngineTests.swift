@@ -19,10 +19,24 @@ struct EngineTests {
     #expect(localHintText(s) == "Расшифровка на Mac не готова: выполните setup.")
   }
 
+  @Test func hotwordsDecodeAndParse() throws {
+    let s = try decodeSettings(
+      #"{"extra_hosts":[],"krisp_limit_bytes":1,"krisp_limit_default_bytes":1,"engine":"auto","#
+        + #""hotwords":["Kubernetes","Claude Code"]}"#)
+    #expect(s.hasHotwords && s.hotwords == ["Kubernetes", "Claude Code"])
+    #expect(hotwordsText(s.hotwords) == "Kubernetes, Claude Code")
+    #expect(
+      parseHotwords(" Kubernetes ,  Claude   Code;kubernetes\nMCP,, ") == [
+        "Kubernetes", "Claude Code", "MCP",
+      ])
+    #expect(parseHotwords("  ").isEmpty)
+  }
+
   @Test func oldServiceHasNoEngineSection() throws {
     let s = try decodeSettings(
       #"{"extra_hosts":[],"krisp_limit_bytes":1,"krisp_limit_default_bytes":1}"#)
     #expect(!s.hasEngine)
+    #expect(!s.hasHotwords && s.hotwords.isEmpty)
     #expect(s.engine == EngineMode.krisp && s.krispFailure == KrispFailure.pause)
     #expect(localHintText(s) == nil)
   }

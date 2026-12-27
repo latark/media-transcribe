@@ -319,7 +319,7 @@ def test_worker_parakeet_long_piece_goes_by_windows(monkeypatch: pytest.MonkeyPa
     def token(n: int) -> SimpleNamespace:
         return SimpleNamespace(text=f" w{n}", start=1.0, duration=0.5, end=1.5)
 
-    def generate(mel: list[int]) -> list[SimpleNamespace]:
+    def generate(mel: list[int], *, decoding_config: object) -> list[SimpleNamespace]:
         sizes.append(len(mel))
         return [SimpleNamespace(tokens=[token(len(sizes))])]
 
@@ -348,7 +348,7 @@ def test_worker_parakeet_long_piece_goes_by_windows(monkeypatch: pytest.MonkeyPa
     fakes: dict[str, object] = {
         "numpy": SimpleNamespace(),
         "mlx.core": SimpleNamespace(set_cache_limit=limits.append, clear_cache=done, array=same),
-        "parakeet_mlx": SimpleNamespace(from_pretrained=from_pretrained),
+        "parakeet_mlx": SimpleNamespace(from_pretrained=from_pretrained, DecodingConfig=SimpleNamespace),
         "parakeet_mlx.audio": SimpleNamespace(get_logmel=same),
         "parakeet_mlx.alignment": SimpleNamespace(
             merge_longest_contiguous=contiguous, merge_longest_common_subsequence=subsequence
@@ -361,3 +361,90 @@ def test_worker_parakeet_long_piece_goes_by_windows(monkeypatch: pytest.MonkeyPa
     got = worker["Parakeet"](Path("x")).tokens(range(150), 1)  # 150 отсчётов при 1 Гц = 150 с
     assert limits == [0] and sizes == [60, 60, 60] and merged == ["contiguous", "subsequence"]
     assert got == [(" w1", 1.0, 1.5), (" w2", 46.0, 46.5), (" w3", 91.0, 91.5)]
+
+
+def test_hotwords_value_cleans_and_limits() -> None:
+    assert engine.hotwords_value(None) == []
+    assert engine.hotwords_value([" Claude \t Code ", "claude code", "", "  ", "Ёж"]) == ["Claude Code", "Ёж"]
+    assert engine.hotwords_value(("a",)) == ["a"]
+    assert engine.hotwords_value(["x" * engine.HOTWORD_MAX_LEN]) == ["x" * engine.HOTWORD_MAX_LEN]
+    assert len(engine.hotwords_value([f"t{n}" for n in range(engine.HOTWORDS_MAX)])) == engine.HOTWORDS_MAX
+    for bad in ("Kubernetes", {"a": 1}, [1], ["x" * (engine.HOTWORD_MAX_LEN + 1)], [f"t{n}" for n in range(101)]):
+        with pytest.raises(MTError) as err:
+            engine.hotwords_value(bad)
+        assert err.value.code == E.BAD_REQUEST
+
+
+def test_job_hotwords_own_first_no_repeats_capped() -> None:
+    assert engine.job_hotwords(["B", "a"], ["A", "c"]) == ["B", "a", "c"]
+    assert engine.job_hotwords([], []) == []
+    many = [f"t{n}" for n in range(engine.HOTWORDS_MAX)]
+    assert engine.job_hotwords(["own"], many) == ["own", *many[:-1]]  # лишние общие отброшены
+
+
+def test_worker_parakeet_hotwords_beam_with_booster(monkeypatch: pytest.MonkeyPatch) -> None:
+    """С терминами Parakeet идёт лучом с бустером слов: нижний регистр, вес `HOTWORD_BOOST`, словарь модели; без
+    терминов — жадный поиск. Итог процесса называет, сколько терминов применено."""
+    configs: list[SimpleNamespace] = []
+    built: dict[str, object] = {}
+
+    def generate(mel: list[int], *, decoding_config: SimpleNamespace) -> list[SimpleNamespace]:
+        configs.append(decoding_config)
+        return [SimpleNamespace(tokens=[])]
+
+    model = SimpleNamespace(generate=generate, preprocessor_config=None, vocabulary=["▁a", "b"])
+
+    def from_pretrained(_folder: str) -> SimpleNamespace:
+        return model
+
+    def words(weights: dict[str, float], *, boundary: bool) -> str:
+        built.update(weights=weights, boundary=boundary)
+        return "words"
+
+    def prebind(f: object, machine: str) -> str:
+        built["prebind"] = f
+        return f"prebind({machine})"
+
+    def lift(machine: str, vocabulary: list[str]) -> str:
+        built["vocabulary"] = vocabulary
+        return f"lift({machine})"
+
+    def same(x: object, *_: object) -> object:
+        return x
+
+    def done() -> None:
+        pass
+
+    def config(decoding: object = "greedy") -> SimpleNamespace:
+        return SimpleNamespace(decoding=decoding)
+
+    def beam(*, beam_size: int, booster: object) -> SimpleNamespace:
+        return SimpleNamespace(beam_size=beam_size, booster=booster)
+
+    fakes: dict[str, object] = {
+        "numpy": SimpleNamespace(),
+        "mlx.core": SimpleNamespace(set_cache_limit=same, clear_cache=done, array=same),
+        "parakeet_mlx": SimpleNamespace(from_pretrained=from_pretrained, DecodingConfig=config, Beam=beam),
+        "parakeet_mlx.audio": SimpleNamespace(get_logmel=same),
+        "parakeet_mlx.alignment": SimpleNamespace(),
+        "parakeet_mlx.boost": SimpleNamespace(words=words, prebind=prebind, lift=lift),
+    }
+    for name, fake in fakes.items():
+        monkeypatch.setitem(sys.modules, name, fake)
+    path = Path(engine.__file__).parent.parent / "adapters" / "asr_worker.py"
+    worker = runpy.run_path(str(path))
+    hot = worker["Parakeet"](Path("x"), ["Claude Code", "MCP"])
+    hot.tokens(range(10), 1)
+    plain = worker["Parakeet"](Path("x"))
+    plain.tokens(range(10), 1)
+    assert (hot.hotwords, plain.hotwords) == (2, 0)
+    assert built == {
+        "weights": {"claude code": L.HOTWORD_BOOST, "mcp": L.HOTWORD_BOOST},
+        "boundary": True,
+        "prebind": str.lower,
+        "vocabulary": ["▁a", "b"],
+    }
+    beam_conf, greedy_conf = configs
+    assert beam_conf.decoding.beam_size == L.BEAM_SIZE
+    assert beam_conf.decoding.booster == "lift(prebind(words))"
+    assert greedy_conf.decoding == "greedy"

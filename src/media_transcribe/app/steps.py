@@ -371,7 +371,8 @@ class Steps:
         """Расшифровка на Mac: процесс модели в своём окружении (`ports.LocalAsr`). Модель выбирается здесь, один раз
         на задание (`engine.pick_model`, настройка `local_model`), и пишется в `meta.json`. Перед загрузкой модели шаг
         ждёт свободной памяти (`engine.memory_need`): на Mac с 16 ГБ модель рядом с браузером память исчерпала.
-        Parakeet, выбранному `auto`, не хватило памяти — один повтор на GigaAM (`model_fallback` в `meta.json`)."""
+        Parakeet, выбранному `auto`, не хватило памяти — один повтор на GigaAM (`model_fallback` в `meta.json`).
+        Термины задания (`engine.job_hotwords`) получает только Parakeet; что применилось — `hotwords` в `meta.json`."""
         if (d / "words.json").is_file():
             return
         local = self._ports.local
@@ -390,9 +391,11 @@ class Steps:
             if why:
                 raise MTError(E.LOCAL_NOT_READY, why)
             self._wait_memory(local, model, run)
+        terms = engine.job_hotwords(job.hotwords, self._host.engine_conf().hotwords)
+        meta = self._hotwords_meta(d, meta, terms, model)
         work = F.fresh_dir(d / "asr.part")
         try:
-            got = local.transcribe(d / "audio.mp3", work, model, run)
+            got = local.transcribe(d / "audio.mp3", work, model, run, self._model_terms(terms, model))
         except OutOfMemory as exc:
             if not (model == engine.PARAKEET and setting == engine.MODEL_AUTO and local.ready(engine.GIGAAM) is None):
                 raise
@@ -401,19 +404,34 @@ class Steps:
                               "at": self._host.iso()}  # fmt: skip
             meta = {**meta, "model": model, "model_fallback": fallback}
             F.write_json(d / "meta.json", meta)  # повтор шага после сбоя возьмёт GigaAM: модель записана
+            meta = self._hotwords_meta(d, meta, terms, model)
             self._host.alert(
                 "warning", E.INTERNAL, "Parakeet не хватило памяти — расшифровываю GigaAM",
                 f"{job.title}: {exc.message}", job.id,
             )  # fmt: skip
             self._wait_memory(local, model, run)
             work = F.fresh_dir(d / "asr.part")
-            got = local.transcribe(d / "audio.mp3", work, model, run)
+            got = local.transcribe(d / "audio.mp3", work, model, run, self._model_terms(terms, model))
         raw = got.get("words")
         items = cast(list[JSON], raw) if isinstance(raw, list) else []
         plan = F.read_json_or_empty(d / "audio.json")
         seconds = F.num(plan.get("duration")) or F.num(got.get("duration")) or 0.0
         F.write_json(d / "words.json", engine.local_words(items, model, F.job_lang(job, meta), seconds))
         shutil.rmtree(work, ignore_errors=True)
+
+    @staticmethod
+    def _model_terms(terms: list[str], model: str) -> list[str]:
+        """Термины, которые уходят модели: только Parakeet их знает (GigaAM — без них, замены после нет)."""
+        return terms if model == engine.PARAKEET else []
+
+    def _hotwords_meta(self, d: Path, meta: JSON, terms: list[str], model: str) -> JSON:
+        """`hotwords` в `meta.json`: термины задания и применены ли они (`applied` — модель их знает). Терминов нет —
+        поля нет."""
+        if not terms:
+            return meta
+        meta = {**meta, "hotwords": {"terms": terms, "applied": bool(self._model_terms(terms, model))}}
+        F.write_json(d / "meta.json", meta)
+        return meta
 
     def _pick_model(self, local: LocalAsr, setting: str, run: Run) -> str:
         """Модель `auto` по памяти на сейчас; даже GigaAM не помещается — ждёт и выбирает заново на каждом опросе

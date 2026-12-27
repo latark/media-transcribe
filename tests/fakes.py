@@ -4,7 +4,7 @@ import asyncio
 import threading
 import time
 from collections import Counter, defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from media_transcribe.app.ports import JSON, KrispOps, Ports, Probe, Silences, StepContext
@@ -94,6 +94,7 @@ class Fakes:
         self.pressure: int | None = 1  # давление памяти: 1 — норма, 2 — предупреждение, 4 — критично
         self.local_words: list[JSON] | None = None  # слова процесса модели; нет — три синтетических
         self.local_models: list[str] = []
+        self.local_hotwords: list[list[str]] = []  # термины, с которыми звали модель, по вызовам
         self.sleep = sleep
         self.hold: dict[str, threading.Event] = {}  # вызов метода ждёт события: тест решает, когда задание дойдёт
         self.calls: Counter[str] = Counter()
@@ -235,11 +236,12 @@ class FakeLocal:
     def memory(self) -> Memory:
         return Memory(self.f.free.pop(0) if self.f.free else self.f.available, self.f.total, self.f.pressure)
 
-    def transcribe(self, audio: Path, work: Path, model: str, ctx: StepContext) -> JSON:
+    def transcribe(self, audio: Path, work: Path, model: str, ctx: StepContext, hotwords: Sequence[str] = ()) -> JSON:
         assert audio.is_file()
         assert work.is_dir()
         ctx.progress(0.5, "Расшифровываю на Mac: кусок 1 из 1")
         self.f.local_models.append(model)
+        self.f.local_hotwords.append(list(hotwords))
         self.f.hit("local")
         words = self.f.local_words
         if words is None:

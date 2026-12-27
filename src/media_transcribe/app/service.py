@@ -113,7 +113,7 @@ PROGRESS_EVERY = 1.0  # с: доля шага с прежней подписью
 EXTRA_HOSTS_SETTING = "extra_hosts"
 # Какие настройки приложение и CLI читают и меняют операциями `settings_get` и `settings_set`.
 ENGINE_SETTINGS = frozenset({engine.ENGINE_SETTING, engine.FAILURE_SETTING, engine.MODEL_SETTING})
-CLIENT_SETTINGS = frozenset({EXTRA_HOSTS_SETTING, KRISP_LIMIT_SETTING, *ENGINE_SETTINGS})
+CLIENT_SETTINGS = frozenset({EXTRA_HOSTS_SETTING, KRISP_LIMIT_SETTING, engine.HOTWORDS_SETTING, *ENGINE_SETTINGS})
 _KRISP_DOWN_KEY = "krisp_down"  # queue_state: Krisp отказал — до какого времени `auto` его не выбирает
 # Исполнитель ресурса и проба не умирают от сбоя (база, файлы, ошибка в коде службы): запись в журнал и пауза
 # `CRASH_PAUSE`; `CRASH_LIMIT` сбоев подряд — служба выходит с кодом 1, launchd её перезапустит (ServiceBroken).
@@ -249,6 +249,7 @@ class Service:
             on_failure=engine.value(engine.FAILURE_SETTING, self.store.setting(engine.FAILURE_SETTING)),
             model=engine.value(engine.MODEL_SETTING, self.store.setting(engine.MODEL_SETTING)),
             krisp_down_until=until,
+            hotwords=tuple(self._hotwords()),
         )
 
     def _engine_load(self) -> engine.Conf:
@@ -388,6 +389,7 @@ class Service:
             "frames": job.frames,
             "lang": job.lang,
             "keep_media": job.keep_media,
+            "hotwords": list(job.hotwords),
             "attempt": job.attempt,
             "error": error,
             "now": job.now,
@@ -702,6 +704,7 @@ class Service:
             engine.ENGINE_SETTING: self._engine_load().mode,
             engine.FAILURE_SETTING: self._engine_load().on_failure,
             engine.MODEL_SETTING: self._engine_load().model,
+            engine.HOTWORDS_SETTING: list(self._engine_load().hotwords),
             "local_hint": self._local_hint(),
             "known_sites": [
                 {"site": site, "title": jobkey.SITE_TITLES[site], "domains": list(domains)}
@@ -720,12 +723,22 @@ class Service:
             self.store.set_setting(key, limit_value(value))
             self.queue_changed()
         else:
-            self.store.set_setting(key, engine.check(key, value))
+            if key == engine.HOTWORDS_SETTING:
+                self.store.set_setting(key, engine.hotwords_value(value) or None)
+            else:
+                self.store.set_setting(key, engine.check(key, value))
             # Новый снимок целиком и одним присваиванием: шаг в потоке видит старый или новый, но не «пусто».
             # Чтение не удалось — остаётся прежний; следующий `_pick` его не перечитывает, поэтому ошибка — клиенту.
             self._engine = self._engine_read()
             self.queue_changed()
         return {}
+
+    def _hotwords(self) -> list[str]:
+        """Общие термины из базы; запись не список строк (правили руками) — пусто, а не отказ службы."""
+        try:
+            return engine.hotwords_value(self.store.setting(engine.HOTWORDS_SETTING))
+        except MTError:
+            return []
 
     def _extra_hosts(self) -> list[str]:
         raw = self.store.setting(EXTRA_HOSTS_SETTING)

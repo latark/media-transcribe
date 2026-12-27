@@ -34,6 +34,10 @@ public nonisolated struct ServiceSettings: Codable, Sendable, Equatable {
   public var localHint: String
   /// Служба знает настройки движка (ADR 0009); у старой их нет, и выбор в окне не показывается.
   public var hasEngine = true
+  /// Общие термины (`hotwords`): имена, названия, английские слова — их применяет только Parakeet.
+  public var hotwords: [String]
+  /// Служба знает термины (контракт 1.3); у старой поля нет, и поле в окне не показывается.
+  public var hasHotwords = true
 
   enum CodingKeys: String, CodingKey {
     case extraHosts = "extra_hosts"
@@ -44,13 +48,14 @@ public nonisolated struct ServiceSettings: Codable, Sendable, Equatable {
     case krispFailure = "krisp_failure"
     case localModel = "local_model"
     case localHint = "local_hint"
+    case hotwords
   }
 
   public init(
     extraHosts: [String] = [], krispLimitBytes: Int, krispLimitDefaultBytes: Int,
     knownSites: [KnownSite] = [], engine: String = EngineMode.auto,
     krispFailure: String = KrispFailure.local, localModel: String = LocalModel.auto,
-    localHint: String = ""
+    localHint: String = "", hotwords: [String] = []
   ) {
     self.extraHosts = extraHosts
     self.krispLimitBytes = krispLimitBytes
@@ -60,6 +65,7 @@ public nonisolated struct ServiceSettings: Codable, Sendable, Equatable {
     self.krispFailure = krispFailure
     self.localModel = localModel
     self.localHint = localHint
+    self.hotwords = hotwords
   }
 
   public init(from decoder: Decoder) throws {
@@ -75,6 +81,8 @@ public nonisolated struct ServiceSettings: Codable, Sendable, Equatable {
     // служба контракта 1.1 поля auto не знает: без поля — прежнее умолчание
     localModel = try c.decodeIfPresent(String.self, forKey: .localModel) ?? LocalModel.parakeet
     localHint = try c.decodeIfPresent(String.self, forKey: .localHint) ?? ""
+    hasHotwords = c.contains(.hotwords)
+    hotwords = try c.decodeIfPresent([String].self, forKey: .hotwords) ?? []
   }
 }
 
@@ -143,6 +151,25 @@ public nonisolated func localHintText(_ settings: ServiceSettings) -> String? {
   guard !settings.localHint.isEmpty, settings.engine != EngineMode.krisp else { return nil }
   return "Расшифровка на Mac не готова: \(settings.localHint)."
 }
+
+/// Термины из поля ввода: через запятую, точку с запятой или с новой строки (пробел — внутри термина: «Claude
+/// Code»); пробелы подряд схлопываются, пустые и повторы без учёта регистра убираются. Проверку длины делает служба.
+public nonisolated func parseHotwords(_ text: String) -> [String] {
+  var seen = Set<String>()
+  var out: [String] = []
+  for raw in text.components(separatedBy: CharacterSet(charactersIn: ",;\n")) {
+    let term = raw.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    if term.isEmpty || !seen.insert(term.lowercased()).inserted { continue }
+    out.append(term)
+  }
+  return out
+}
+
+public nonisolated func hotwordsText(_ terms: [String]) -> String { terms.joined(separator: ", ") }
+
+/// Подпись под полем терминов.
+public nonisolated let hotwordsHintText =
+  "Имена, названия, английские слова через запятую. Parakeet узнаёт их точнее, но расшифровывает медленнее; GigaAM и Krisp их не используют."
 
 /// Сайты из поля ввода: через запятую, пробел или с новой строки; пустое — ничего. Из каждого адреса убираются
 /// схема (`https://`), путь, запрос, порт и точка в конце; регистр — нижний.

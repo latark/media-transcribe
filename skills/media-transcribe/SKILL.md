@@ -27,7 +27,8 @@ media-transcribe search "слово другое*" --json                   # г
 
 Полезные ключи `add`: `--lang ru|en|…|auto` (язык речи; без него — язык ролика по площадке, у файла `ru`),
 `--frames slides|screen|interval|describe|none`, `--title`, `--now` (первым в очереди), `--keep-media` (оставить
-исходный файл в папке результата). `--wait` ждёт по событиям службы, без опроса; `--json` — один объект в stdout
+исходный файл в папке результата), `--hotword ТЕРМИН` (можно несколько: имена, названия, английские слова, которые
+модель путает; их применяет только Parakeet, расшифровка с ними медленнее). `--wait` ждёт по событиям службы, без опроса; `--json` — один объект в stdout
 (`ok`, `schema`, `contract`, при сбое `error.code`, `error.message`, `error.hint`, `error.retryable`).
 Расшифровывает служба на Mac или в Krisp (настройка владельца `engine`); какой движок дал текст — `result.engine`
 в `show --json`, пометка «на Mac вместо Krisp» — `result.engine_fallback`, «GigaAM вместо Parakeet» (не хватило

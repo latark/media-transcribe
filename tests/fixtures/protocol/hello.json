@@ -20,7 +20,8 @@
         "lang",
         "space_cached",
         "show",
-        "engine"
+        "engine",
+        "hotwords"
       ],
       "server": "0.1.0"
     }

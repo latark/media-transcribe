@@ -524,3 +524,15 @@ def test_youtube_login_without_bridge_fails_only_this_job(tmp_path: Path) -> Non
         pass
     assert (err.value.code, err.value.message) == (E.UNAVAILABLE, NO_BRIDGE_LOGIN)
     assert err.value.code not in retry.SYSTEM_CODES
+
+
+def test_transcribe_passes_hotwords(asr: ScriptAsr, tmp_path: Path) -> None:
+    audio = tmp_path / "audio.mp3"
+    audio.write_bytes(b"\0")
+    work = tmp_path / "work"
+    work.mkdir()
+    asr.transcribe(audio, work, "parakeet", QuietCtx(), ["Kubernetes", "Claude Code"])
+    run(asr, tmp_path)  # без терминов — флагов нет
+    with_terms, plain = asr.commands
+    assert with_terms[with_terms.index("--vad-sha") + 2 :] == ["--hotword", "Kubernetes", "--hotword", "Claude Code"]
+    assert "--hotword" not in plain

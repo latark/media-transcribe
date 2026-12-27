@@ -24,6 +24,7 @@ from ..app.ports import JSON, Options
 from ..app.service import AlreadyDone, Service
 from ..core import errors as E
 from ..core import protocol
+from ..core.engine import hotwords_value
 from ..core.errors import MTError
 from . import proc
 from .common import log
@@ -296,6 +297,7 @@ async def _add(c: _Conn, a: JSON) -> JSON:
         again=_opt_bool(a, "again"),
         check=_opt_bool(a, "check"),
         engine=_opt_str(a, "engine"),
+        hotwords=tuple(hotwords_value(a.get("hotwords"))),
     )
     try:
         job, existing = await c.service.add(target, opts)

@@ -8,7 +8,7 @@
 Каждый шаг пишет результат во временный путь, который дала служба; переименование в итоговое имя делает служба.
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol, Unpack
@@ -125,9 +125,10 @@ class LocalAsr(Protocol):
         """Память Mac на сейчас (`engine.Memory`: доступная, объём, давление); что не прочиталось — None."""
         ...
 
-    def transcribe(self, audio: Path, work: Path, model: str, ctx: StepContext) -> JSON:
+    def transcribe(self, audio: Path, work: Path, model: str, ctx: StepContext, hotwords: Sequence[str] = ()) -> JSON:
         """Итог процесса модели для записи `audio`: `words` — [{"w", "s", "e"}] со временем от начала записи,
-        `duration`, `pieces`, `speech_seconds`, `peak_bytes`; в `words.json` его переводит шаг (`engine.local_words`).
+        `duration`, `pieces`, `speech_seconds`, `peak_bytes`, `hotwords` (сколько терминов модель применила); в
+        `words.json` его переводит шаг (`engine.local_words`). `hotwords` — термины задания (их знает только Parakeet).
         `work` — пустая папка для служебных файлов процесса. Отмена (`ctx.cancelled`) гасит процесс —
         `StepInterrupted`; процессу не хватило памяти — `OutOfMemory`."""
         ...

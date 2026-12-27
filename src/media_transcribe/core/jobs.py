@@ -30,6 +30,7 @@ class Options:
     # по названию и длительности после шага сведений. Ставят приложение и CLI; expert-corpus — нет.
     check: bool = False
     engine: str | None = None  # движок этого задания (`auto`, `local`, `krisp`); None — по настройке `engine`
+    hotwords: tuple[str, ...] = ()  # свои термины задания (`add --hotword`); общие — настройка `hotwords`
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,6 +65,7 @@ class Job:
     duplicate: JSON | None = None  # похожая запись реестра, из-за которой задание ждёт решения (pause_reason)
     rev: int = 0  # версия строки (схема базы 6)
     engine: str | None = None  # движок, заданный в `add --engine`; None — по настройке (схема базы 7)
+    hotwords: tuple[str, ...] = ()  # свои термины задания из `add --hotword` (схема базы 8)
 
 
 class JobChanges(TypedDict, total=False):

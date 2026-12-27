@@ -147,6 +147,10 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 — по стр�
     add.add_argument("--engine", choices=list(engine.ENGINES),
                      help="чем расшифровать это задание: auto — Krisp, если подключён, иначе на Mac; local — на Mac; "
                           "krisp — только Krisp; без флага — по настройке engine")  # fmt: skip
+    add.add_argument("--hotword", action="append", metavar="ТЕРМИН",
+                     help="термин этого задания (имя, название, англ. слово); флаг повторяется, к ним добавятся "
+                          "общие из настройки hotwords. Применяет только Parakeet (медленнее: лучевой поиск); GigaAM и "
+                          "Krisp идут без них")  # fmt: skip
     add.add_argument("--again", action="store_true", help="готовое задание с той же ссылкой — сделать заново")
     add.add_argument("--wait", action="store_true",
                      help="ждать конца задания (события службы): ход — в stderr, в конце путь к папке результата "
@@ -224,10 +228,13 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 — по стр�
         "engine (auto — Krisp, если подключён, иначе на Mac; local — всегда на Mac; krisp — только Krisp), "
         "krisp_failure (что делать, когда Krisp отказал, при engine auto: local — расшифровать на Mac с пометкой; "
         "pause — пауза очереди), local_model (auto — по свободной памяти в начале расшифровки; parakeet — быстрее, "
-        "до ~3 ГБ памяти; gigaam — медленнее, до 2 ГБ). "
+        "до ~3 ГБ памяти; gigaam — медленнее, до 2 ГБ), hotwords (общие термины через запятую, например "
+        "Kubernetes,Claude Code: имена, названия, английские слова; их применяет только Parakeet). "
         "Пусто — вернуть умолчание.",
     )
-    st_cmd.add_argument("key", nargs="?", help="extra_hosts | krisp_limit_bytes | engine | krisp_failure | local_model")
+    st_cmd.add_argument(
+        "key", nargs="?", help="extra_hosts | krisp_limit_bytes | engine | krisp_failure | local_model | hotwords"
+    )
     st_cmd.add_argument("value", nargs="?", help="новое значение; пустая строка — вернуть умолчание")
     _json_flag(st_cmd)
 
@@ -480,6 +487,8 @@ def _add(client: Client, args: argparse.Namespace) -> int:
         value = getattr(args, name)
         if value is not None:
             req[name] = str(Path(value).expanduser().resolve()) if name == "out" else value
+    if args.hotword:
+        req["hotwords"] = engine.hotwords_value(args.hotword)
     if args.wait:
         client.request("subscribe")  # до постановки: события задания не пропадут (снимок после — перекроет раннее)
     res = client.request("add", req)
@@ -621,6 +630,8 @@ def settings_value(key: str, raw: str) -> object:
     text = raw.strip()
     if key == "extra_hosts":
         return [h.strip() for h in text.split(",") if h.strip()]
+    if key == engine.HOTWORDS_SETTING:
+        return engine.hotwords_value(text.split(",")) or None
     if key in engine.CHOICES:
         return engine.check(key, text)
     if key == "krisp_limit_bytes":
@@ -644,6 +655,7 @@ def format_settings(res: JSON) -> str:
         f"krisp_limit_bytes\t{limit}{' (по умолчанию)' if default else ''}",
         *(f"{key}\t{res[key]}{' (по умолчанию)' if res[key] == engine.DEFAULTS[key] else ''}"
           for key in engine.CHOICES if isinstance(res.get(key), str)),
+        *([f"hotwords\t{', '.join(cast(list[str], res['hotwords'])) or '—'}"] if "hotwords" in res else []),
         *([f"расшифровка на Mac\t{res['local_hint']}"] if res.get("local_hint") else []),
     ])  # fmt: skip
 

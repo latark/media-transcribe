@@ -59,8 +59,8 @@ media-transcribe doctor
 ```
 usage: media-transcribe add [-h] [--frames {slides,screen,interval,describe,none}] [--every EVERY]
                             [--subs {manual,auto,off}] [--title TITLE] [--out OUT] [--now]
-                            [--lang LANG] [--keep-media] [--engine {auto,local,krisp}] [--again]
-                            [--wait] [--timeout СЕК] [--json]
+                            [--lang LANG] [--keep-media] [--engine {auto,local,krisp}]
+                            [--hotword ТЕРМИН] [--again] [--wait] [--timeout СЕК] [--json]
                             target
 
 positional arguments:
@@ -80,6 +80,9 @@ options:
   --engine {auto,local,krisp}
                         чем расшифровать это задание: auto — Krisp, если подключён, иначе на Mac;
                         local — на Mac; krisp — только Krisp; без флага — по настройке engine
+  --hotword ТЕРМИН      термин этого задания (имя, название, англ. слово); флаг повторяется, к ним
+                        добавятся общие из настройки hotwords. Применяет только Parakeet
+                        (медленнее: лучевой поиск); GigaAM и Krisp идут без них
   --again               готовое задание с той же ссылкой — сделать заново
   --wait                ждать конца задания (события службы): ход — в stderr, в конце путь к папке
                         результата в stdout; код 0 готово, 4 уже было, 5 не вышло, 6 срок ожидания
@@ -272,10 +275,11 @@ krisp_limit_bytes (байт; 0 или пусто — вернуть умолча
 иначе на Mac; local — всегда на Mac; krisp — только Krisp), krisp_failure (что делать, когда Krisp
 отказал, при engine auto: local — расшифровать на Mac с пометкой; pause — пауза очереди),
 local_model (auto — по свободной памяти в начале расшифровки; parakeet — быстрее, до ~3 ГБ памяти;
-gigaam — медленнее, до 2 ГБ). Пусто — вернуть умолчание.
+gigaam — медленнее, до 2 ГБ), hotwords (общие термины через запятую, например Kubernetes,Claude
+Code: имена, названия, английские слова; их применяет только Parakeet). Пусто — вернуть умолчание.
 
 positional arguments:
-  key         extra_hosts | krisp_limit_bytes | engine | krisp_failure | local_model
+  key         extra_hosts | krisp_limit_bytes | engine | krisp_failure | local_model | hotwords
   value       новое значение; пустая строка — вернуть умолчание
 
 options:

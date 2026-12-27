@@ -9,8 +9,10 @@ onnx-asr не входят в зависимости программы. Пак�
   Hugging Face (`HF_HUB_CACHE`): сначала `snapshot_download(local_files_only=True)` — есть, ничего не качает; нет —
   скачивает (ход — в stderr). `--force` — скачать заново (sha256 файла в кэше не совпал); для `setup`.
 - `prepare --model M --model-dir D` — проверить, что модель из папки снимка `D` грузится и проходит кусок тишины.
-- `transcribe --model M --model-dir D --audio A --out O --progress P --vad V --vad-sha H` — звук задания → слова в
-  `O` (JSON). Модель грузится из папки снимка `D`, без обращения к Hugging Face.
+- `transcribe --model M --model-dir D --audio A --out O --progress P --vad V --vad-sha H [--hotword T …]` — звук
+  задания → слова в `O` (JSON). Модель грузится из папки снимка `D`, без обращения к Hugging Face. `--hotword` —
+  термины задания: Parakeet идёт лучевым поиском с бустером этих слов (`core/local_asr.HOTWORD_BOOST`,
+  `BEAM_SIZE`), GigaAM их не знает и идёт как без них.
 
 `transcribe`:
 1. Звук декодируется один раз: ffmpeg → 16 кГц моно float32 (видео сюда не попадает: шаг звука уже взял только
@@ -21,7 +23,8 @@ onnx-asr не входят в зависимости программы. Пак�
 3. Каждый кусок — в модель, слова со сдвигом начала куска. Ход — строками JSON `{"progress", "label"}` в файл `P`:
    его читает служба, пока процесс идёт.
 4. Итог — `{"model", "words", "pieces", "speech_seconds", "duration", "load_seconds", "wall_seconds",
-   "peak_bytes"}` в `O` атомарно (через `O.part`).
+   "peak_bytes", "hotwords"}` в `O` атомарно (через `O.part`); `hotwords` — сколько терминов модель применила
+   (у GigaAM — 0).
 
 Ошибка — текст последней строкой stderr и код 1; `MemoryError` — код 3 (служба повторит на GigaAM,
 `engine.OOM_EXIT`). ffmpeg идёт внутри группы процессов вызова (`proc.run`): отмена
@@ -110,7 +113,7 @@ def vad_probs(samples: Any, model: Path, sha: str, r: ModuleType) -> list[float]
 class Parakeet:
     """Parakeet TDT v3 на MLX: время каждого токена (начало и конец)."""
 
-    def __init__(self, folder: Path) -> None:
+    def __init__(self, folder: Path, hotwords: list[str] | None = None) -> None:
         self.mx = importlib.import_module("mlx.core")
         # кэш буферов MLX выключен: с ним пик на куске 120 с — 5,4 ГБ вместо 3 (замер 25.12.2026), на 60 с — 3,1
         self.mx.set_cache_limit(0)
@@ -120,6 +123,14 @@ class Parakeet:
         self.r = rules()
         # папка снимка: config.json и model.safetensors; веса from_pretrained сам приводит к bf16
         self.model = parakeet.from_pretrained(str(folder))
+        self.hotwords = len(hotwords or [])
+        self.config: Any = parakeet.DecodingConfig()  # жадный поиск
+        if hotwords:
+            boost = importlib.import_module("parakeet_mlx.boost")
+            weights = {w.lower(): float(self.r.HOTWORD_BOOST) for w in hotwords}
+            # бустер видит символы токенов в нижнем регистре (`prebind`) и токены словаря модели (`lift`)
+            booster = boost.lift(boost.prebind(str.lower, boost.words(weights, boundary=True)), self.model.vocabulary)
+            self.config = parakeet.DecodingConfig(decoding=parakeet.Beam(beam_size=self.r.BEAM_SIZE, booster=booster))
 
     def tokens(self, samples: Any, rate: int) -> list[tuple[str, float, float]]:
         """Кусок не длиннее предела — один проход; длиннее — окнами с перекрытием, склейка как в
@@ -129,7 +140,7 @@ class Parakeet:
         got: list[Any] = []
         for a, b in self.r.windows(len(samples), size, int(seconds * rate)):
             mel = self.audio.get_logmel(self.mx.array(samples[a:b]), self.model.preprocessor_config)
-            new: list[Any] = list(self.model.generate(mel)[0].tokens)
+            new: list[Any] = list(self.model.generate(mel, decoding_config=self.config)[0].tokens)
             for t in new:
                 t.start += a / rate
                 t.end = t.start + t.duration
@@ -157,6 +168,7 @@ class GigaAM:
         model = onnx_asr.load_model(GIGAAM_NAME, str(folder), providers=["CPUExecutionProvider"])
         self.model = model.with_timestamps()
         self.r = rules()
+        self.hotwords = 0  # терминов onnx-asr не знает
 
     def tokens(self, samples: Any, rate: int) -> list[tuple[str, float, float]]:
         res: Any = self.model.recognize(samples, sample_rate=rate)
@@ -171,11 +183,11 @@ class GigaAM:
         return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss  # байт на macOS
 
 
-def load(model: str, folder: Path) -> Parakeet | GigaAM:
+def load(model: str, folder: Path, hotwords: list[str] | None = None) -> Parakeet | GigaAM:
     if not folder.is_dir():
         raise RuntimeError(f"нет папки модели {folder}: запустите media-transcribe setup")
     if model == "parakeet":
-        return Parakeet(folder)
+        return Parakeet(folder, hotwords)
     if model == "gigaam":
         return GigaAM(folder)
     raise RuntimeError(f"неизвестная модель {model}")
@@ -196,7 +208,7 @@ def transcribe(args: argparse.Namespace) -> None:
     speech = sum(e - s for s, e in plan) or 1.0
     say.say(0.0, "Загружаю модель")
     t1 = time.monotonic()
-    engine = load(args.model, Path(args.model_dir))
+    engine = load(args.model, Path(args.model_dir), args.hotword)
     loaded = time.monotonic() - t1
     words: list[dict[str, Any]] = []
     done = 0.0
@@ -219,6 +231,7 @@ def transcribe(args: argparse.Namespace) -> None:
                 "load_seconds": round(loaded, 3),
                 "wall_seconds": round(time.monotonic() - t0, 3),
                 "peak_bytes": engine.peak(),
+                "hotwords": engine.hotwords,
             },
             ensure_ascii=False,
         ),
@@ -271,6 +284,7 @@ def main(argv: list[str] | None = None) -> int:
     tr.add_argument("--progress")
     tr.add_argument("--vad", required=True)
     tr.add_argument("--vad-sha", required=True)
+    tr.add_argument("--hotword", action="append", default=[])
     args = p.parse_args(argv)
     try:
         {"fetch": fetch, "prepare": prepare, "transcribe": transcribe}[args.cmd](args)

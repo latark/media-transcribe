@@ -52,7 +52,7 @@ struct ProtocolFixturesTests {
     // Приложение знает ровно те возможности, что называет служба: новая возможность — новая константа.
     let known: Set = [
       ServiceCap.check, ServiceCap.decide, ServiceCap.again, ServiceCap.keepMedia, ServiceCap.lang,
-      ServiceCap.spaceCached, ServiceCap.show, ServiceCap.engine,
+      ServiceCap.spaceCached, ServiceCap.show, ServiceCap.engine, ServiceCap.hotwords,
     ]
     #expect(Set(hello.caps) == known)
   }
@@ -100,6 +100,7 @@ struct ProtocolFixturesTests {
     #expect(
       settings.krispFailure == KrispFailure.local && settings.localModel == LocalModel.auto)
     #expect(settings.localHint.isEmpty)
+    #expect(settings.hasHotwords && settings.hotwords == ["Kubernetes", "Claude Code"])
     for name in [
       "pause", "resume", "cancel", "retry", "decide", "forget", "settings_set", "subscribe",
     ] {

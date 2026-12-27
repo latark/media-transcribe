@@ -20,12 +20,17 @@
   «критично» или неизвестном давлении — не Parakeet. Иначе сразу GigaAM, без ожидания.
   Готова только одна модель — она. Выбранная модель пишется в `meta.json` и до конца задания не меняется; не
   хватило памяти Parakeet при загрузке или работе — один повтор на GigaAM (`model_fallback`, `out_of_memory`).
+- Термины (`hotwords`, 28.12.2026): настройка службы — общий список, `add --hotword` — свои термины задания; задание
+  берёт свои, затем общие (`job_hotwords`), без повторов и не больше `HOTWORDS_MAX`. С терминами Parakeet идёт
+  лучевым поиском с бустером слов (`core/local_asr.HOTWORD_BOOST`) — медленнее (замер — ADR 0009); GigaAM терминов не
+  знает: задание идёт без них, замены после расшифровки нет. Что применилось — `hotwords` в `meta.json`.
+  Krisp термины тоже не получает.
 """
 
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Final
+from typing import Any, Final, cast
 
 from . import errors as e
 from . import retry, transcript
@@ -33,6 +38,9 @@ from . import retry, transcript
 ENGINE_SETTING: Final = "engine"
 FAILURE_SETTING: Final = "krisp_failure"
 MODEL_SETTING: Final = "local_model"
+HOTWORDS_SETTING: Final = "hotwords"
+HOTWORDS_MAX: Final = 100  # терминов на задание: бустер растёт с каждым, а луч и так медленнее жадного поиска
+HOTWORD_MAX_LEN: Final = 64  # знаков в термине: это слово или короткое сочетание, а не фраза
 
 AUTO, LOCAL, KRISP = "auto", "local", "krisp"
 ENGINES: Final[tuple[str, ...]] = (AUTO, LOCAL, KRISP)
@@ -77,6 +85,7 @@ class Conf:
     on_failure: str = ON_FAILURE_LOCAL
     model: str = MODEL_AUTO
     krisp_down_until: float | None = None
+    hotwords: tuple[str, ...] = ()  # общие термины (настройка `hotwords`)
 
     def krisp_down(self, now: float) -> bool:
         return self.krisp_down_until is not None and now < self.krisp_down_until
@@ -94,6 +103,42 @@ def check(key: str, raw: object) -> str | None:
     if not isinstance(raw, str) or raw not in CHOICES[key]:
         raise e.MTError(e.BAD_REQUEST, f"{key} — одно из: {', '.join(CHOICES[key])}")
     return raw
+
+
+def hotwords_value(raw: object) -> list[str]:
+    """Термины из `add` или `settings_set`: список строк; пробелы по краям и подряд схлопываются, пустые и повторы
+    (без учёта регистра) убираются. `None` — пусто. Иначе `MTError(BAD_REQUEST)`."""
+    if raw is None:
+        return []
+    if not isinstance(raw, list | tuple):
+        raise e.MTError(e.BAD_REQUEST, 'hotwords — список терминов, например ["Kubernetes", "Claude Code"]')
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in cast(Sequence[object], raw):
+        if not isinstance(item, str):
+            raise e.MTError(e.BAD_REQUEST, "hotwords — список строк")
+        term = " ".join(item.split())
+        if not term or term.casefold() in seen:
+            continue
+        if len(term) > HOTWORD_MAX_LEN:
+            raise e.MTError(e.BAD_REQUEST, f"термин «{term[:20]}…» длиннее {HOTWORD_MAX_LEN} знаков")
+        seen.add(term.casefold())
+        out.append(term)
+    if len(out) > HOTWORDS_MAX:
+        raise e.MTError(e.BAD_REQUEST, f"терминов {len(out)}, можно не больше {HOTWORDS_MAX}")
+    return out
+
+
+def job_hotwords(own: Sequence[str], common: Sequence[str]) -> list[str]:
+    """Термины задания: свои (`add --hotword`), затем общие (настройка `hotwords`); без повторов (регистр не важен),
+    не больше `HOTWORDS_MAX` — лишние общие отбрасываются."""
+    out: list[str] = []
+    seen: set[str] = set()
+    for term in (*own, *common):
+        if term.casefold() not in seen:
+            seen.add(term.casefold())
+            out.append(term)
+    return out[:HOTWORDS_MAX]
 
 
 def resolve(mode: str, *, krisp_ready: bool, local_ready: bool) -> str:
