@@ -10,6 +10,7 @@
 
 import contextlib
 import json
+import os
 import sqlite3
 from pathlib import Path
 from typing import Any, Final
@@ -63,7 +64,11 @@ class SearchIndex:
     """Индекс FTS5 по папкам `out_root`."""
 
     def __init__(self, path: Path) -> None:
-        path.parent.mkdir(parents=True, exist_ok=True)
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        # в индексе тексты расшифровок: файл только для владельца (0600) ещё до того, как SQLite его откроет;
+        # `-wal` и `-shm` SQLite создаёт с правами самой базы
+        os.close(os.open(path, os.O_CREAT | os.O_RDWR, 0o600))
+        path.chmod(0o600)
         self._db = sqlite3.connect(path, timeout=TIMEOUT, isolation_level=None)
         try:
             self._schema()

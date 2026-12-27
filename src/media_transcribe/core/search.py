@@ -13,6 +13,7 @@
 """
 
 import re
+import unicodedata
 from dataclasses import dataclass
 from typing import Final
 
@@ -58,6 +59,12 @@ def passages(markdown: str) -> list[Passage]:
         lines = []
     close()
     return out
+
+
+def printable(text: object) -> str:
+    """Текст для терминала: без управляющих знаков (категория Unicode `Cc` — C0, DEL, C1), кроме перевода строки.
+    Название и расшифровка — чужой текст: escape-последовательность в них не должна дойти до терминала."""
+    return "".join(ch for ch in str(text) if ch == "\n" or unicodedata.category(ch) != "Cc")
 
 
 def fold(text: str) -> str:

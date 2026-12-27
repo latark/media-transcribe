@@ -146,3 +146,40 @@ def test_cli_search_limit_and_index_error(
         f.unlink()
     assert cli.main(["search", "память", "--json"]) == cli.EXIT_ERROR
     assert json.loads(capsys.readouterr().out)["error"]["code"] == "INTERNAL"
+
+
+def test_index_file_private(tmp_path: Path) -> None:
+    db = tmp_path / "home" / "s.sqlite3"
+    out = tmp_path / "out"
+    folder(out, "a")
+    with SearchIndex(db) as ix:
+        ix.refresh(out)
+    assert db.stat().st_mode & 0o777 == 0o600
+    db.chmod(0o644)  # файл от старой версии с широкими правами — сужается при открытии
+    with SearchIndex(db):
+        pass
+    assert db.stat().st_mode & 0o777 == 0o600
+
+
+def test_cli_search_home_private(home: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    folder(home / "out", "a")
+    (home / "home").mkdir(mode=0o755)  # служебная папка с широкими правами — поиск сужает её до 0700
+    (home / "home").chmod(0o755)
+    assert cli.main(["search", "память"]) == 0
+    capsys.readouterr()
+    assert (home / "home").stat().st_mode & 0o777 == 0o700
+    assert (home / "home" / "search.sqlite3").stat().st_mode & 0o777 == 0o600
+
+
+def test_printable_strips_control_chars() -> None:
+    assert search.printable("a\x1b]0;x\x07b\x7fc\x9bd\ne\tf") == "a]0;xbcd\nef"
+    assert search.printable(None) == "None"
+
+
+def test_cli_search_no_terminal_escapes(home: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    d = folder(home / "out", "esc", md="**Спикер 1 | 00:00:05**\nслово \x1b[31mкрасное\x1b[0m и \x9b2J\n")
+    (d / "meta.json").write_text(json.dumps({"title": "Плохое\x1b]0;title\x07 имя"}))
+    assert cli.main(["search", "слово"]) == 0
+    text = capsys.readouterr().out
+    assert "слово" in text and "Плохое]0;title имя — 00:00:05" in text
+    assert not any(ch in text for ch in "\x1b\x07\x9b\x7f")

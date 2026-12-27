@@ -368,10 +368,11 @@ def run_search(args: argparse.Namespace, paths: Paths) -> int:
     if args.limit < 1:
         return _fail(args, H.USAGE, "--limit — число от 1", EXIT_USAGE)
     try:
+        paths.ensure_home()  # служебная папка 0700, как у службы: индекс хранит тексты расшифровок
         with SearchIndex(paths.home / "search.sqlite3") as index:
             stats = index.refresh(paths.out_root)
             found = index.search(query, paths.out_root, args.limit)
-    except sqlite3.Error as exc:
+    except (sqlite3.Error, OSError) as exc:
         return _fail(args, E.INTERNAL, f"индекс поиска: {exc}", EXIT_ERROR)
     _emit(args, {"query": query, "results": found, "index": stats}, format_search(found, stats))
     return 0
@@ -382,7 +383,8 @@ def format_search(found: list[dict[str, object]], stats: dict[str, int]) -> str:
         return f"ничего не нашлось (расшифровок в индексе: {stats['folders']})"
     lines: list[str] = []
     for r in found:
-        lines += [f"{r['job']} — {r['time']}", f"  {r['file']}", f"  {r['snippet']}", ""]
+        job, file, snippet = (search.printable(r[k]) for k in ("job", "file", "snippet"))
+        lines += [f"{job} — {r['time']}", f"  {file}", f"  {snippet}", ""]
     return "\n".join(lines).rstrip()
 
 
