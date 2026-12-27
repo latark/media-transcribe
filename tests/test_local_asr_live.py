@@ -2,7 +2,8 @@
 
 Идёт только с `MT_LIVE_ASR=1` и поставленным окружением (`media-transcribe setup`; корень — `MT_LIVE_ASR_ROOT`,
 по умолчанию `~/.local/share/media-transcribe`): модель грузится несколько секунд и занимает гигабайты памяти.
-Модель — `MT_LIVE_ASR_MODEL` (по умолчанию parakeet). Обычный прогон тестов её не трогает; процесс модели в
+Модель — `MT_LIVE_ASR_MODEL` (по умолчанию parakeet); русскоязычной (`engine.RU_ONLY`, GigaAM v4) — русская фраза
+голосом Milena, остальным — английская с языком задания `en`. Обычный прогон тестов её не трогает; процесс модели в
 покрытие не входит (pyproject.toml, `coverage.run.omit`).
 """
 
@@ -26,6 +27,7 @@ pytestmark = [
 
 # Три секунды тишины, фраза, ещё тишина: тишину модель получать не должна, слова — со временем от начала записи.
 SPEECH = "[[slnc 3000]] Hello world. This is a short test of local speech recognition. [[slnc 2000]]"
+SPEECH_RU = "[[slnc 3000]] Привет, мир. Это короткая проверка распознавания речи на компьютере. [[slnc 2000]]"
 
 
 def test_live_transcribe(tmp_path: Path) -> None:
@@ -37,21 +39,24 @@ def test_live_transcribe(tmp_path: Path) -> None:
         pytest.skip(why)
     if shutil.which("say") is None:
         pytest.skip("нет say")
+    russian = model in engine.RU_ONLY
+    lang, expect = ("ru", ("привет", "мир")) if russian else ("en", ("hello", "world"))
+    voice = ["-v", "Milena", SPEECH_RU] if russian else [SPEECH]
     audio = tmp_path / "speech.aiff"
-    done = proc.call(["say", "-o", str(audio), SPEECH], timeout=60)
+    done = proc.call(["say", "-o", str(audio), *voice], timeout=60)
     assert done.returncode == 0, done.stderr
     work = tmp_path / "work"
     work.mkdir()
     ctx = QuietCtx()
     try:
-        got = asr.transcribe(audio, work, model, ctx)
+        got = asr.transcribe(audio, work, model, ctx, lang=lang)
     except subprocess.TimeoutExpired:  # pragma: no cover — предел самого адаптера
         pytest.fail("процесс модели не кончился")
     raw = got["words"]
     assert isinstance(raw, list) and raw, got
     words = cast(list[dict[str, object]], raw)
     text = " ".join(str(w["w"]).lower() for w in words)
-    assert "hello" in text and "world" in text, text
+    assert all(w in text for w in expect), text
     starts = [float(str(w["s"])) for w in words]
     assert starts == sorted(starts)
     assert starts[0] >= 2.0, starts  # первые три секунды — тишина
