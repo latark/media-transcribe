@@ -290,14 +290,17 @@ options:
 ## media-transcribe doctor
 
 ```
-usage: media-transcribe doctor [-h] [--json]
+usage: media-transcribe doctor [-h] [--updates] [--json]
 
 Независимые проверки с итогом ok, warn, fail или off (не подключено: Krisp, мост — не сбой);
 служба не нужна. Код выхода 0 — fail нет, 7 — есть. Ничего не меняет; ключ Krisp — только наличие
-записи в Связке.
+записи в Связке. С --updates — только сверка закреплённых версий расшифровки на Mac с PyPI и
+Hugging Face (нужна сеть, код выхода 0 при любом итоге).
 
 options:
   -h, --help  show this help message and exit
+  --updates   есть ли новее пакеты окружения расшифровки (parakeet-mlx, onnx-asr, onnxruntime) и
+              ревизии моделей; только отчёт, ничего не ставит
   --json      машиночитаемый ответ: один JSON-объект в stdout
 ```
 

@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "Видео и звук по ссылке → расшифровка со временем слов (Krisp) и кадры; служба, CLI, строка меню"
 requires-python = ">=3.12"
 dependencies = [
-  "yt-dlp[default,curl-cffi]>=2026.12.6",  # curl-cffi: TikTok и Instagram без неё отдают заглушку для ботов
+  "yt-dlp[default,curl-cffi]>=2026.12.12",  # curl-cffi: TikTok и Instagram без неё отдают заглушку для ботов
   "pillow>=13.0.0",  # кадры слайдов (core/frames.py, adapters/frames.py)
   "numpy>=2.5.4",
   "ocrmac>=1.0.0; sys_platform == 'darwin'",  # режим кадров describe: OCR через Apple Vision

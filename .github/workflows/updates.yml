@@ -1,0 +1,25 @@
+# Раз в неделю: есть ли новее закреплённых версий расшифровки на Mac (пакеты asr-venv и ревизии моделей).
+# Только отчёт в сводке прогона и предупреждение на каждую новую версию; прогон не падает и ничего не меняет.
+# Пакеты самого проекта (uv.lock) обновляет dependabot.
+name: updates
+on:
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  updates:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+      - run: uv sync --frozen
+      - name: doctor --updates
+        run: |
+          uv run media-transcribe doctor --updates --json > updates.json
+          uv run media-transcribe doctor --updates | tee -a "$GITHUB_STEP_SUMMARY"
+          jq -r '.updates[] | select(.status == "newer") | "::warning::\(.name): \(.pinned) → \(.latest)"' updates.json

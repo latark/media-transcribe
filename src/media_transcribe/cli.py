@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import Any, NoReturn, cast
 
 from . import __version__
-from .adapters import asr_setup, doctor, fetchers, krisp_probe, krisp_steps, launchagent, purge
+from .adapters import asr_setup, doctor, fetchers, krisp_probe, krisp_steps, launchagent, purge, updates
 from .adapters.audio import FfmpegAudio
 from .adapters.bridge import Bridge
 from .adapters.chrome_profile import ChromeProfileLauncher
@@ -243,8 +243,12 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 — по стр�
         help="проверить установку: программы, службу, Krisp, мост, приложение; у каждой проверки — как исправить",
         description="Независимые проверки с итогом ok, warn, fail или off (не подключено: Krisp, мост — не сбой); "
         f"служба не нужна. Код выхода 0 — fail нет, {EXIT_DOCTOR_FAIL} — есть. "
-        "Ничего не меняет; ключ Krisp — только наличие записи в Связке.",
+        "Ничего не меняет; ключ Krisp — только наличие записи в Связке. С --updates — только сверка закреплённых "
+        "версий расшифровки на Mac с PyPI и Hugging Face (нужна сеть, код выхода 0 при любом итоге).",
     )
+    doc.add_argument("--updates", action="store_true",
+                     help="есть ли новее пакеты окружения расшифровки (parakeet-mlx, onnx-asr, onnxruntime) и "
+                          "ревизии моделей; только отчёт, ничего не ставит")  # fmt: skip
     _json_flag(doc)
 
     su = sub.add_parser(
@@ -316,6 +320,8 @@ def main(argv: list[str] | None = None) -> int:  # noqa: PLR0911, PLR0912 — п
         return purge.run_purge(paths, dry_run=args.dry_run, yes=args.yes)
     if cmd in ("install", "uninstall"):
         return _launch(cmd, paths)
+    if cmd == "doctor" and args.updates:
+        return run_updates(args)
     if cmd == "doctor":
         return run_doctor(args, doctor.Env(paths))
     if cmd == "setup":
@@ -365,6 +371,14 @@ def run_doctor(args: argparse.Namespace, env: doctor.Env) -> int:
         data["error"] = H.error_object(H.DOCTOR_FAIL, f"проверки с итогом fail: {', '.join(failed)}")
     _emit(args, data, doctor.format_checks(checks), ok=not failed)
     return EXIT_DOCTOR_FAIL if failed else 0
+
+
+def run_updates(args: argparse.Namespace, fetch: updates.Fetch = updates.fetch_json) -> int:
+    """`doctor --updates`: только отчёт о новых версиях — код 0 при любом итоге (сеть не ответила — `unknown`)."""
+    found = updates.check(fetch)
+    data: JSON = {"updates": [u.view() for u in found], "summary": updates.summary(found)}
+    _emit(args, data, updates.format_updates(found))
+    return 0
 
 
 def run_search(args: argparse.Namespace, paths: Paths) -> int:
