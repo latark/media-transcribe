@@ -2,7 +2,7 @@
 
 Идёт в своём окружении (`<MT_ASR>/asr-venv`, Python 3.12, его ставит `media-transcribe setup`): parakeet-mlx и
 onnx-asr не входят в зависимости программы. Пакет media_transcribe здесь не импортируется: правила речи и слов
-(`core/local_asr.py`) грузятся по пути файла.
+(`core/local_asr.py`) и терминов (`core/terms.py`) грузятся по пути файла.
 
 Команды:
 - `fetch --model M [--force]` — веса закреплённой ревизии (`core/local_asr.MODEL_REPOS`, `MODEL_FILES`) в общий кэш
@@ -10,12 +10,14 @@ onnx-asr не входят в зависимости программы. Пак�
   скачивает (ход — в stderr). `--force` — скачать заново (sha256 файла в кэше не совпал); для `setup`.
 - `prepare --model M --model-dir D` — проверить, что модель из папки снимка `D` грузится и проходит кусок тишины.
 - `transcribe --model M --model-dir D --audio A --out O --progress P --vad V --vad-sha H [--lang L]
-  [--hotword T …]` — звук задания → слова в `O` (JSON). Модель грузится из папки снимка `D`, без обращения к
-  Hugging Face. `--lang` — язык задания (по умолчанию `ru`): GigaAM Multilingual получает его как `language`
-  (кода нет в `language_slots` её `config.json` — `auto`), GigaAM v4 — только русский: другой язык — отказ, такое
-  задание служба ему не даёт (`core/engine.pick_model`). `--hotword` — термины задания: Parakeet идёт лучевым
-  поиском с бустером этих слов (`core/local_asr.HOTWORD_BOOST`, `BEAM_SIZE`), GigaAM их не знает и идёт как без
-  них.
+  [--hotword T …] [--hotword-everywhere]` — звук задания → слова в `O` (JSON). Модель грузится из папки снимка `D`,
+  без обращения к Hugging Face. `--lang` — язык задания (по умолчанию `ru`): GigaAM Multilingual получает его как
+  `language` (кода нет в `language_slots` её `config.json` — `auto`), GigaAM v4 — только русский: другой язык —
+  отказ, такое
+  задание служба ему не даёт (`core/engine.pick_model`). `--hotword` — термины задания: Parakeet расшифровывает
+  кусок как обычно, а лучевым поиском с бустером этих слов (`core/local_asr.HOTWORD_BOOST`, `BEAM_SIZE`) — только
+  отрезки, где по звучанию мог прозвучать термин (`core/terms.redo_windows`); `--hotword-everywhere` — всю запись
+  лучом (для замеров). GigaAM терминов не знает и идёт как без них.
 
 `transcribe`:
 1. Звук декодируется один раз: ffmpeg → 16 кГц моно float32 (видео сюда не попадает: шаг звука уже взял только
@@ -26,8 +28,8 @@ onnx-asr не входят в зависимости программы. Пак�
 3. Каждый кусок — в модель, слова со сдвигом начала куска. Ход — строками JSON `{"progress", "label"}` в файл `P`:
    его читает служба, пока процесс идёт.
 4. Итог — `{"model", "words", "pieces", "speech_seconds", "duration", "load_seconds", "wall_seconds",
-   "peak_bytes", "hotwords"}` в `O` атомарно (через `O.part`); `hotwords` — сколько терминов модель применила
-   (у GigaAM — 0).
+   "peak_bytes", "hotwords", "redone_seconds"}` в `O` атомарно (через `O.part`); `hotwords` — сколько терминов
+   модель применила (у GigaAM — 0).
 
 Ошибка — текст последней строкой stderr и код 1; `MemoryError` — код 3 (служба повторит на GigaAM,
 `engine.OOM_EXIT`). ffmpeg идёт внутри группы процессов вызова (`proc.run`): отмена
@@ -39,6 +41,7 @@ import hashlib
 import importlib
 import importlib.util
 import json
+import math
 import resource
 import subprocess
 import sys
@@ -50,17 +53,19 @@ from typing import Any
 # numpy, onnxruntime, MLX и модели есть только в окружении расшифровки: импорт по имени, типы — Any.
 np: Any = importlib.import_module("numpy")
 
-RULES = Path(__file__).resolve().parent.parent / "core" / "local_asr.py"
+CORE = Path(__file__).resolve().parent.parent / "core"
 MODELS = ("gigaam", "gigaam-multi", "parakeet")
 DECODE_TIMEOUT = 3 * 3600.0
 
 
-def rules() -> ModuleType:
-    """`core/local_asr.py` по пути (в этом окружении пакета нет)."""
-    spec = importlib.util.spec_from_file_location("mt_local_asr", RULES)
+def rules(name: str = "local_asr") -> ModuleType:
+    """`core/<name>.py` по пути (в этом окружении пакета нет)."""
+    path = CORE / f"{name}.py"
+    spec = importlib.util.spec_from_file_location(f"mt_{name}", path)
     if spec is None or spec.loader is None:
-        raise RuntimeError(f"нет файла правил {RULES}")
+        raise RuntimeError(f"нет файла правил {path}")
     mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod  # dataclass ищет модуль по имени
     spec.loader.exec_module(mod)
     return mod
 
@@ -126,7 +131,8 @@ class Parakeet:
         # папка снимка: config.json и model.safetensors; веса from_pretrained сам приводит к bf16
         self.model = parakeet.from_pretrained(str(folder))
         self.hotwords = len(hotwords or [])
-        self.config: Any = parakeet.DecodingConfig()  # жадный поиск
+        self.greedy: Any = parakeet.DecodingConfig()  # жадный поиск
+        self.config: Any = self.greedy  # со словарём — лучевой поиск с бустером
         if hotwords:
             boost = importlib.import_module("parakeet_mlx.boost")
             weights = {w.lower(): float(self.r.HOTWORD_BOOST) for w in hotwords}
@@ -134,21 +140,24 @@ class Parakeet:
             booster = boost.lift(boost.prebind(str.lower, boost.words(weights, boundary=True)), self.model.vocabulary)
             self.config = parakeet.DecodingConfig(decoding=parakeet.Beam(beam_size=self.r.BEAM_SIZE, booster=booster))
 
-    def tokens(self, samples: Any, rate: int) -> list[tuple[str, float, float]]:
-        """Кусок не длиннее предела — один проход; длиннее — окнами с перекрытием, склейка как в
+    def tokens(self, samples: Any, rate: int, *, boost: bool = True) -> list[tuple[str, float, float, float]]:
+        """`boost=False` — жадный поиск без словаря. Кусок не длиннее предела — один проход; длиннее — окнами с
+        перекрытием, склейка как в
         `parakeet_mlx` `transcribe(chunk_duration=…)` (сам он берёт только файл)."""
         size = int(self.r.CHUNK_SECONDS["parakeet"] * rate)
         seconds = float(self.r.OVERLAP_SECONDS["parakeet"])
         got: list[Any] = []
         for a, b in self.r.windows(len(samples), size, int(seconds * rate)):
             mel = self.audio.get_logmel(self.mx.array(samples[a:b]), self.model.preprocessor_config)
-            new: list[Any] = list(self.model.generate(mel, decoding_config=self.config)[0].tokens)
+            new: list[Any] = list(
+                self.model.generate(mel, decoding_config=self.config if boost else self.greedy)[0].tokens
+            )
             for t in new:
                 t.start += a / rate
                 t.end = t.start + t.duration
             got = self.merge(got, new, seconds) if got else new
             self.mx.clear_cache()
-        return [(str(t.text), float(t.start), float(t.end)) for t in got]
+        return [(str(t.text), float(t.start), float(t.end), float(getattr(t, "confidence", 1.0))) for t in got]
 
     def merge(self, left: list[Any], right: list[Any], overlap: float) -> list[Any]:
         try:
@@ -179,14 +188,16 @@ class GigaAM:
             self.opts["language"] = lang if lang in config.get("language_slots", {}) else "auto"
         self.hotwords = 0  # терминов onnx-asr не знает
 
-    def tokens(self, samples: Any, rate: int) -> list[tuple[str, float, float]]:
+    def tokens(self, samples: Any, rate: int) -> list[tuple[str, float, float, float]]:
         res: Any = self.model.recognize(samples, sample_rate=rate, **self.opts)
         raw_tokens: list[Any] = list(res.tokens or [])
         raw_starts: list[Any] = list(res.timestamps or [])
         texts = [str(t) for t in raw_tokens]
         starts = [float(t) for t in raw_starts]
         ends = self.r.ends_from_starts(starts, len(samples) / rate)
-        return list(zip(texts, starts, ends, strict=False))
+        logs: list[Any] = list(getattr(res, "logprobs", None) or [])
+        conf = [math.exp(min(0.0, float(x))) for x in logs] if len(logs) == len(texts) else [1.0] * len(texts)
+        return list(zip(texts, starts, ends, conf, strict=False))
 
     def peak(self) -> int:
         return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss  # байт на macOS
@@ -200,6 +211,24 @@ def load(model: str, folder: Path, hotwords: list[str] | None = None, lang: str 
     if model in ("gigaam", "gigaam-multi"):
         return GigaAM(folder, model, lang)
     raise RuntimeError(f"неизвестная модель {model}")
+
+
+def selective(engine: Parakeet, piece: Any, rate: int, hotwords: list[str], r: ModuleType) -> tuple[list[Any], float]:
+    """Кусок без словаря, затем со словарём — только отрезки, где по звучанию мог прозвучать термин
+    (`core/terms.py`): слова (время от начала куска) и сколько секунд расшифровано повторно."""
+    t = rules("terms")
+    words = r.words(engine.tokens(piece, rate, boost=False))
+    redone = 0.0
+    for start, end, a, b in t.redo_windows(words, hotwords):
+        clip = piece[int(start * rate) : int(end * rate)]
+        if len(clip):
+            words = t.splice(words, r.words(engine.tokens(clip, rate), start), a, b)
+            redone += len(clip) / rate
+    return words, redone
+
+
+def shift(words: list[dict[str, Any]], offset: float) -> list[dict[str, Any]]:
+    return [{**w, "s": round(w["s"] + offset, 3), "e": round(w["e"] + offset, 3)} for w in words]
 
 
 def transcribe(args: argparse.Namespace) -> None:
@@ -221,11 +250,17 @@ def transcribe(args: argparse.Namespace) -> None:
     loaded = time.monotonic() - t1
     words: list[dict[str, Any]] = []
     done = 0.0
+    redone = 0.0
     for n, (s, e) in enumerate(plan, start=1):
         say.say(done / speech, f"Расшифровываю на Mac: кусок {n} из {len(plan)}")
         piece = samples[int(s * rate) : int(e * rate)]
         if len(piece):
-            words += r.words(engine.tokens(piece, rate), s)
+            if isinstance(engine, Parakeet) and engine.hotwords and not args.hotword_everywhere:
+                got, again = selective(engine, piece, rate, args.hotword, r)
+                words += shift(got, s)
+                redone += again
+            else:
+                words += r.words(engine.tokens(piece, rate), s)
         done += e - s
     out = Path(args.out)
     part = out.with_name(out.name + ".part")
@@ -241,6 +276,7 @@ def transcribe(args: argparse.Namespace) -> None:
                 "wall_seconds": round(time.monotonic() - t0, 3),
                 "peak_bytes": engine.peak(),
                 "hotwords": engine.hotwords,
+                "redone_seconds": round(redone, 3),
             },
             ensure_ascii=False,
         ),
@@ -295,6 +331,7 @@ def main(argv: list[str] | None = None) -> int:
     tr.add_argument("--vad-sha", required=True)
     tr.add_argument("--lang", default="ru")
     tr.add_argument("--hotword", action="append", default=[])
+    tr.add_argument("--hotword-everywhere", action="store_true")  # словарь на всей записи: для замеров
     args = p.parse_args(argv)
     try:
         {"fetch": fetch, "prepare": prepare, "transcribe": transcribe}[args.cmd](args)
