@@ -92,6 +92,10 @@ class Frames(Protocol):
         """Кадры в пустую папку `dest_dir` (`slide_<ЧЧММСС>.jpg`) по режиму из «Кадры»."""
         ...
 
+    def text(self, slides: Path) -> str:
+        """Текст на кадрах папки `slides` — источник терминов задания. Распознать нечем — пустая строка."""
+        ...
+
 
 class Transcriber(Protocol):
     """Krisp: загрузка, ожидание, слова."""
@@ -111,6 +115,14 @@ class Transcriber(Protocol):
 
     def words(self, meeting_id: str, ctx: StepContext) -> JSON:
         """Слова со временем в формате `words.json` (engine="krisp")."""
+        ...
+
+
+class Vocabulary(Protocol):
+    """Словарь терминов Krisp: в него уходят слова терминов заданий (настройка `krisp_vocabulary`)."""
+
+    def push(self, terms: Sequence[str], language: str | None) -> JSON:
+        """Добавить недостающие слова; чужие слова словаря не трогать. Итог — `{"added", "removed"}`."""
         ...
 
 
@@ -190,6 +202,7 @@ class Ports:
     krisp: KrispOps | None = None  # нет — `krisp_space` отвечает UNSUPPORTED, проба не идёт
     youtube: YoutubeOps | None = None  # нет — `youtube_login` отвечает UNSUPPORTED, вход не проверяется
     local: LocalAsr | None = None  # нет — расшифровка только в Krisp (как до ADR 0009)
+    vocabulary: Vocabulary | None = None  # нет — в словарь Krisp ничего не уходит
 
 
 class Store(Protocol):

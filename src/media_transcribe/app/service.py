@@ -112,7 +112,9 @@ _SOURCE_STEPS = frozenset({S.PROBING, S.SUBTITLES, S.FETCHING})  # шаги, к�
 PROGRESS_EVERY = 1.0  # с: доля шага с прежней подписью рассылается подписчикам не чаще, чем раз в секунду на задание
 EXTRA_HOSTS_SETTING = "extra_hosts"
 # Какие настройки приложение и CLI читают и меняют операциями `settings_get` и `settings_set`.
-ENGINE_SETTINGS = frozenset({engine.ENGINE_SETTING, engine.FAILURE_SETTING, engine.MODEL_SETTING})
+ENGINE_SETTINGS = frozenset(
+    {engine.ENGINE_SETTING, engine.FAILURE_SETTING, engine.MODEL_SETTING, engine.VOCABULARY_SETTING}
+)
 CLIENT_SETTINGS = frozenset({EXTRA_HOSTS_SETTING, KRISP_LIMIT_SETTING, engine.HOTWORDS_SETTING, *ENGINE_SETTINGS})
 _KRISP_DOWN_KEY = "krisp_down"  # queue_state: Krisp отказал — до какого времени `auto` его не выбирает
 # Исполнитель ресурса и проба не умирают от сбоя (база, файлы, ошибка в коде службы): запись в журнал и пауза
@@ -250,6 +252,7 @@ class Service:
             model=engine.value(engine.MODEL_SETTING, self.store.setting(engine.MODEL_SETTING)),
             krisp_down_until=until,
             hotwords=tuple(self._hotwords()),
+            vocabulary=engine.value(engine.VOCABULARY_SETTING, self.store.setting(engine.VOCABULARY_SETTING)),
         )
 
     def _engine_load(self) -> engine.Conf:
@@ -705,6 +708,7 @@ class Service:
             engine.FAILURE_SETTING: self._engine_load().on_failure,
             engine.MODEL_SETTING: self._engine_load().model,
             engine.HOTWORDS_SETTING: list(self._engine_load().hotwords),
+            engine.VOCABULARY_SETTING: self._engine_load().vocabulary,
             "local_hint": self._local_hint(),
             "known_sites": [
                 {"site": site, "title": jobkey.SITE_TITLES[site], "domains": list(domains)}

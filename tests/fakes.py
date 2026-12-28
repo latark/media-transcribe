@@ -18,6 +18,7 @@ RESOURCE = {
     "silences": "ffmpeg",
     "cut": "ffmpeg",
     "frames": "ffmpeg",
+    "vocabulary": "krisp",
     "upload": "krisp",
     "wait": "krisp",
     "words": "krisp",
@@ -86,6 +87,8 @@ class Fakes:
         self.title = title
         self.local = local  # есть ли у службы расшифровка на Mac (порт `LocalAsr`)
         self.krisp_configured = krisp_configured  # ответ Transcriber.configured
+        self.slide_text = ""  # ответ Frames.text
+        self.vocabulary: list[tuple[list[str], str | None]] = []  # вызовы Vocabulary.push
         self.local_ready: str | None = None  # ответ LocalAsr.ready всех моделей: None — готова
         self.not_ready: dict[str, str] = {}  # ответ LocalAsr.ready одной модели (поверх local_ready)
         self.free: list[int | None] = []  # доступная память в ответах LocalAsr.memory по очереди; кончились — available
@@ -139,6 +142,7 @@ class Fakes:
             cleaner=FakeCleaner(self),
             krisp=self.krisp,
             local=FakeLocal(self) if self.local else None,
+            vocabulary=FakeVocabulary(self),
         )
 
 
@@ -196,6 +200,9 @@ class FakeFrames:
         assert media.is_file()
         (dest_dir / "slide_000010.jpg").write_bytes(b"synthetic frame")
         self.f.hit("frames")
+
+    def text(self, slides: Path) -> str:
+        return self.f.slide_text
 
 
 class FakeTranscriber:
@@ -255,6 +262,16 @@ class FakeLocal:
                 {"w": "три", "s": 2.1, "e": 2.4},
             ]
         return {"model": model, "words": words, "duration": self.f.audio_seconds, "pieces": 1}
+
+
+class FakeVocabulary:
+    def __init__(self, f: Fakes) -> None:
+        self.f = f
+
+    def push(self, terms: Sequence[str], language: str | None) -> JSON:
+        self.f.hit("vocabulary")
+        self.f.vocabulary.append((list(terms), language))
+        return {"added": list(terms), "removed": []}
 
 
 class FakeCleaner:

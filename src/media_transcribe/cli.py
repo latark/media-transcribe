@@ -34,6 +34,8 @@ from .adapters.audio import FfmpegAudio
 from .adapters.bridge import Bridge
 from .adapters.chrome_profile import ChromeProfileLauncher
 from .adapters.frames import FfmpegFrames
+from .adapters.krisp_vocabulary import JOURNAL as VOCABULARY_JOURNAL
+from .adapters.krisp_vocabulary import KrispVocabulary
 from .adapters.local_asr import MacAsr, asr_root
 from .adapters.pot import Pot, setup_pot
 from .adapters.search_index import SearchIndex
@@ -149,8 +151,9 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 — по стр�
                           "krisp — только Krisp; без флага — по настройке engine")  # fmt: skip
     add.add_argument("--hotword", action="append", metavar="ТЕРМИН",
                      help="термин этого задания (имя, название, англ. слово); флаг повторяется, к ним добавятся "
-                          "общие из настройки hotwords. Применяет только Parakeet (медленнее: лучевой поиск); GigaAM и "
-                          "Krisp идут без них")  # fmt: skip
+                          "общие из настройки hotwords. Parakeet ищет их при расшифровке; после любого движка "
+                          "похожие по "
+                          "звучанию слова исправляются (любым движком)")  # fmt: skip
     add.add_argument("--again", action="store_true", help="готовое задание с той же ссылкой — сделать заново")
     add.add_argument("--wait", action="store_true",
                      help="ждать конца задания (события службы): ход — в stderr, в конце путь к папке результата "
@@ -230,11 +233,15 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 — по стр�
         "pause — пауза очереди), local_model (auto — по свободной памяти и языку задания в начале расшифровки; "
         "parakeet — быстрее, до ~3 ГБ памяти; gigaam — медленнее: GigaAM v4 для русского и английского, до 2 ГБ, "
         "GigaAM Multilingual для остальных языков, до ~5 ГБ), hotwords (общие термины через запятую, например "
-        "Kubernetes,Claude Code: имена, названия, английские слова; их применяет только Parakeet). "
+        "Kubernetes,Claude Code: имена, названия, английские слова; Parakeet ищет их при расшифровке, "
+        "после любого движка похожие по звучанию слова исправляются), krisp_vocabulary (on — слова терминов "
+        "уходят в словарь Krisp; off — по умолчанию: действие словаря на загруженные файлы не подтверждено). "
         "Пусто — вернуть умолчание.",
     )
     st_cmd.add_argument(
-        "key", nargs="?", help="extra_hosts | krisp_limit_bytes | engine | krisp_failure | local_model | hotwords"
+        "key",
+        nargs="?",
+        help="extra_hosts | krisp_limit_bytes | engine | krisp_failure | local_model | hotwords | krisp_vocabulary",
     )
     st_cmd.add_argument("value", nargs="?", help="новое значение; пустая строка — вернуть умолчание")
     _json_flag(st_cmd)
@@ -889,6 +896,7 @@ def real_ports(paths: Paths) -> Ports:
         fetcher=fetchers.MediaFetcher.default(youtube.file, Pot(asr_root()).args),
         audio=FfmpegAudio(),
         frames=FfmpegFrames(),
+        vocabulary=KrispVocabulary(paths.home / VOCABULARY_JOURNAL, bridge),
         transcriber=transcriber,
         cleaner=cleaner,
         krisp=ops,

@@ -11,7 +11,8 @@ Swift сверяется с тем же контрактом по ответу `
   `--json` CLI и в `status` службы. Старшая цифра растёт при несовместимой правке (поле убрали или сменили смысл),
   младшая — когда поля и коды добавились. 1.1 — движок расшифровки (`engine`, `engine_fallback`, ADR 0009);
   1.2 — модель по памяти (`local_model` = `auto`, `model_fallback` задания); 1.3 — термины (`hotwords`: настройка,
-  аргумент `add`, поле задания и `meta.json`).
+  аргумент `add`, поле задания и `meta.json`); 1.4 — исправление терминов (`terms`, `replacements` в `meta.json`)
+  и настройка `krisp_vocabulary`.
 """
 
 from typing import Final
@@ -21,7 +22,7 @@ MIN_VERSION: Final = 1
 CAPS: Final[tuple[str, ...]] = (
     "check", "decide", "again", "keep_media", "lang", "space_cached", "show", "engine", "hotwords",
 )  # fmt: skip
-CONTRACT: Final = "1.3"
+CONTRACT: Final = "1.4"
 
 
 def accepts(v: object) -> bool:
