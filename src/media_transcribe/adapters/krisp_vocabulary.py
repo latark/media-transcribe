@@ -6,7 +6,8 @@
   Чужие (набранные на сайте, из расшифровки, системные) не меняются и не убираются.
 - Предел словаря (`limit` из ответа Krisp) соблюдается: место освобождают только свои слова, не встречавшиеся в
   заданиях `KEEP_DAYS` дней, начиная с самых давних. Нет таких — новые слова не добавляются.
-- Слово, от которого Krisp отказался (обычное слово: `WORDS_ARE_NOT_ALLOWED`), второй раз не предлагается.
+- Слово, от которого отказались Krisp (обычное слово: `WORDS_ARE_NOT_ALLOWED`) или проверка моста, второй раз не
+  предлагается; остальные слова добавляются дальше.
 """
 
 import json
@@ -111,7 +112,9 @@ class KrispVocabulary:
         try:
             res = self.bridge.call("krisp.vocabularyAdd", args)
         except MTError as exc:
-            if exc.code != E.NOT_ALLOWED:
+            # проверка аргументов моста приходит без кода ошибки (INTERNAL) и называет поле `value`
+            invalid = exc.code == E.INTERNAL and "value —" in exc.message
+            if exc.code != E.NOT_ALLOWED and not invalid:
                 raise
             self._note(event="refused", value=word)
             return False

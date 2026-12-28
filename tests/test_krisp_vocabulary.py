@@ -27,6 +27,8 @@ class FakeKrisp:
         self.sent.append(args)
         if args["value"] == "Обычное":
             raise MTError(E.NOT_ALLOWED, "слово не принято")
+        if args["value"] == "Кривое":
+            raise MTError(E.INTERNAL, "мост krisp.vocabularyAdd: krisp.vocabularyAdd: value — одно слово из букв")
         self.next += 1
         self.rows.append({"id": self.next, "value": args["value"]})
         return {"added": True, "id": self.next}
@@ -68,3 +70,13 @@ def test_broken_answers_and_journal_lines(tmp_path: Path) -> None:
         KrispVocabulary(tmp_path / "v.jsonl", Bridge(_empty)).push(["Альфа"], "ru")
     assert err.value.code == E.SHAPE
     assert KrispVocabulary(tmp_path / "v.jsonl", Bridge(_empty)).push([], "ru")["added"] == []
+
+
+def test_apostrophe_is_plain_and_invalid_word_does_not_stop_the_rest(tmp_path: Path) -> None:
+    krisp = FakeKrisp()
+    store = _store(tmp_path, krisp, [0.0])
+    got = store.push(["O’Reilly", "Кривое", "Альфа"], "ru")
+    assert got["added"] == ["O'Reilly", "Альфа"]
+    krisp.sent.clear()
+    assert store.push(["O’Reilly", "Кривое"], "ru")["added"] == []
+    assert krisp.sent == []
