@@ -349,6 +349,7 @@ def test_waits_for_memory_then_runs(tmp_path: Path) -> None:
     """`auto`: мало даже для GigaAM — ждёт; освободилось 2 ГБ — GigaAM, а не дальше ждать Parakeet."""
     env = local_env(tmp_path, krisp=False)
     env.service._steps.memory_poll = 0.001  # pyright: ignore[reportPrivateUsage]
+    env.fakes.not_ready = {"tinyasr": "модель tinyasr не готова"}  # с ней ждать было бы нечего: ей хватает 0,5 ГБ
     env.fakes.free = [1 * G, 2 * G, 10 * G]
     job = env.add()
     env.drain()
@@ -602,16 +603,18 @@ def test_manual_tinyasr_failure_is_not_replaced(tmp_path: Path) -> None:
 
 
 def test_recorded_tinyasr_that_is_gone_takes_gigaam(tmp_path: Path) -> None:
-    """Модель записана, шаг повторяется, а TinyASR уже не готова (обновился бинарь) — `auto` берёт GigaAM."""
+    """Модель записана в задании, а TinyASR к повтору шага уже не готова (обновился бинарь) — `auto` берёт GigaAM."""
     env = local_env(tmp_path, krisp=False)
-    env.fakes.available = 1 * G
-    env.fakes.fail["local"] = [StepInterrupted("перезапуск")]
     job = env.add()
-    env.drain()
+    while env.job(job.id).state is not S.TRANSCRIBING_LOCAL:
+        assert env.drain(1) == 1
+    meta_path = env.paths.job_dir(job.id) / "meta.json"
+    recorded = {**json.loads(meta_path.read_text(encoding="utf-8")), "model": "tinyasr", "model_setting": "auto"}
+    meta_path.write_text(json.dumps(recorded), encoding="utf-8")
     env.fakes.not_ready = {"tinyasr": "модель tinyasr не готова"}
     env.drain()
     assert_local(env, job.id, "gigaam")
-    assert env.fakes.local_models == ["tinyasr", "gigaam"]
+    assert env.fakes.local_models == ["gigaam"]
 
 
 def assert_model(env: Env, job_id: int, model: str) -> None:

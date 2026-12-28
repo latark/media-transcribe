@@ -140,7 +140,9 @@ public nonisolated func jobEngineText(_ job: Job) -> String? {
     case nil: ""
     }
   let swap =
-    job.modelFallback.map { ": \($0.from == LocalModel.tinyasr ? "TinyASR" : "Parakeet") \($0.reason)" } ?? ""
+    job.modelFallback.map {
+      ": \($0.from == LocalModel.tinyasr ? "TinyASR" : "Parakeet") \($0.reason)"
+    } ?? ""
   let base = name.isEmpty ? "на Mac" : "на Mac (\(name)\(swap))"
   guard let fallback = job.engineFallback else { return base }
   return "\(base) вместо Krisp: \(humanError(code: fallback.reason, message: fallback.message))"

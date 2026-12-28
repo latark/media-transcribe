@@ -12,7 +12,8 @@ Swift сверяется с тем же контрактом по ответу `
   младшая — когда поля и коды добавились. 1.1 — движок расшифровки (`engine`, `engine_fallback`, ADR 0009);
   1.2 — модель по памяти (`local_model` = `auto`, `model_fallback` задания); 1.3 — термины (`hotwords`: настройка,
   аргумент `add`, поле задания и `meta.json`); 1.4 — исправление терминов (`terms`, `replacements` в `meta.json`)
-  и настройка `krisp_vocabulary`; 1.5 — участки без слов (`gaps`); 1.6 — значения `tinyasr` у `local_model`, `model`, `engine`,
+  и настройка `krisp_vocabulary`; 1.5 — участки без слов (`gaps`);
+  1.6 — значения `tinyasr` у `local_model`, `model`, `engine`,
   `model_fallback` (ADR 0010).
 """
 

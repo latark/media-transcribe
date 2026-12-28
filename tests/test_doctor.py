@@ -719,7 +719,7 @@ def test_command_only_in_project_venv_is_warn(world: World) -> None:
 def test_engine_states(world: World, tmp_path: Path) -> None:
     c = world.checks()["engine"]
     assert (c.status, c.detail.split(":")[0]) == (doctor.OK, "engine auto, local_model auto")
-    assert "parakeet готова; gigaam готова" in c.detail
+    assert "parakeet готова; tinyasr готова; gigaam готова" in c.detail
     bare = MacAsr(tmp_path / "no-asr")
 
     def with_asr(asr: MacAsr) -> doctor.Check:
@@ -747,6 +747,9 @@ def test_engine_auto_with_one_model_and_broken_weights(world: World) -> None:
     не сошёлся, модель не готова."""
     asr = MacAsr(asr_root())
     asr.marker("parakeet").unlink()
+    c = world.checks()["engine"]
+    assert c.status == doctor.WARN and "работают только tinyasr, gigaam" in c.detail
+    asr.marker("tinyasr").unlink()
     c = world.checks()["engine"]
     assert c.status == doctor.WARN and "работает только gigaam" in c.detail and c.fix == "media-transcribe setup"
     weights = asr.snapshot("gigaam") / "v4_rnnt_encoder.onnx"

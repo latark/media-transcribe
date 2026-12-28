@@ -214,7 +214,7 @@ def test_cli_engine_settings(home: Path, capsys: pytest.CaptureFixture[str]) -> 
         assert main(["settings", "engine", ""]) == 0
         assert "engine\tauto (по умолчанию)" in capsys.readouterr().out
         assert main(["settings", "local_model", "whisper"]) == EXIT_ERROR
-        assert "local_model — одно из: auto, parakeet, gigaam" in capsys.readouterr().err
+        assert "local_model — одно из: auto, parakeet, tinyasr, gigaam" in capsys.readouterr().err
         assert main(["settings", "--json"]) == 0
         got = json.loads(capsys.readouterr().out)
         assert (got["contract"], got["settings"]["engine"]) == ("1.6", "auto")

@@ -61,7 +61,9 @@ struct EngineTests {
       + #""engine_fallback":{"from":"krisp","reason":"NOT_LOGGED_IN","message":"нет входа","step":"uploading"}}"#
     let job = try JSONDecoder().decode(Job.self, from: Data(json.utf8))
     #expect(job.engine == "local" && job.model == "parakeet" && job.isWorking)
-    #expect(job.engineFallback == EngineFallback(reason: "NOT_LOGGED_IN", message: "нет входа", from: "krisp"))
+    #expect(
+      job.engineFallback
+        == EngineFallback(reason: "NOT_LOGGED_IN", message: "нет входа", from: "krisp"))
     #expect(job.modelFallback == nil)
     #expect(stateLabel(job.state) == "Расшифровываю на Mac")
     #expect(jobEngineText(job)?.hasPrefix("на Mac (Parakeet) вместо Krisp: Нужен вход") == true)
