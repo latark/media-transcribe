@@ -1,41 +1,32 @@
-"""Проверка расшифровки перед уборкой (docs/architecture.md, «Krisp»: шаг `verifying`).
+"""Проверка расшифровки перед уборкой (docs/architecture.md, «Проверка качества»: шаг `verifying`).
 
-Уборка убирает встречу из Krisp и удаляет звук, поэтому плохую расшифровку надо поймать до неё. Не прошла —
-`MTError(QUALITY)`: задание сразу `dead`, встреча и файлы остаются для разбора.
+Уборка убирает встречу из Krisp и удаляет звук, поэтому плохую расшифровку надо поймать до неё. Но отдать ничего —
+хуже, чем отдать неполное (ADR 0011): **явный брак** — `MTError(QUALITY)` и `dead`, а **подозрение на потерю речи** —
+предупреждение (`missing` в отчёте), задание доходит до `done`.
 
-Пороги:
-- **Слов в минуту** — по длине речи, от `WPM_MIN` до `WPM_MAX`. Длина речи — до **конца речи** (ниже), но не
-  меньше конца последнего слова и не больше длины звука; конец речи неизвестен — вся длина звука. По всей длине
-  звука считать нельзя: 15 минут речи и 3 часа тишины после неё дали бы около 8 слов в минуту и `dead` (до
-  05.12.2026). Обычная русская речь — 100–160 слов в минуту, лекция с паузами и показом слайдов — 60–120, быстрый
-  рассказчик — до 220–250. Меньше 15 в минуту
-  (час записи — меньше 900 слов) — расшифрована малая часть или распознавание сорвалось; больше 300 — так не
-  говорят, это петля сбоя распознавания (как «Продолжение следует…» ~1700 раз на встрече 04.10.2026) или
-  задвоенные слова.
-- **Покрытие** (расшифровка Krisp или на Mac — `COVERED`): конец последнего слова против **конца речи** —
-  начала тишины, которой кончается запись (`ffmpeg silencedetect` в адаптере, сюда приходит числом). Слова
-  кончаются раньше конца речи больше чем на допуск — движок расшифровал не всё (обрыв загрузки, кусок файла,
-  пропуск детектора речи). Слова идут дальше **конца звука** больше чем на допуск — слова не от этой записи.
-  Допуск — 3 % длины, но не меньше `COVER_FLOOR_SECONDS` (15 с): у короткой записи 3 % — доли секунды. Тишина
-  в конце допуск не расходует: часовая лекция с 10 минутами тишины в конце проходит. Конец речи неизвестен
-  (старое задание) — конец звука.
-- **Покрытие каждого куска** (запись резалась для Krisp, `core/chunks.py`): то же правило внутри куска — слова,
-  начавшиеся в куске, кончаются не раньше конца речи куска минус допуск и не позже его конца плюс допуск.
-  Пропавший средний кусок общая проверка не видит — видит эта.
-  У готовых субтитров площадки (`engine: subtitles`) покрытие не проверяется: субтитры кончаются раньше
-  заставки и титров, а встречи Krisp, которую надо убирать, у них нет.
-- **Участки без слов** (`COVERED`) — потеря речи в начале и середине, которую сверка конца не видит (28.12.2026:
-  Krisp вернул слова только за последние 5 с из 25 с сплошной речи). Две ступени:
-  1. **Подозрение** (`suspects`): промежуток без слов (от начала записи, между словами, после последнего), в котором
-     не-тишины по `silencedetect` больше `GAP_SECONDS` (15 с).
-  2. **Подтверждение** (`heard`): `silencedetect` слышит звук, а не речь — музыка и шум тоже «не тишина». Поэтому
-     только в подозрительных промежутках служба зовёт детектор речи Silero VAD. Участки речи с паузами короче
-     `GAP_JOIN` — один блок; блок с речью больше `GAP_SECONDS` — пропуск, `QUALITY`. Отдельные выкрики и пение
-     урывками посреди долгой музыки в блок такой длины не складываются.
-  Детектора нет (`setup` не делали) или он не ответил — подозрение не проваливает задание: ложная тревога на музыке
-  хуже. Оно остаётся в `quality.json` (`gaps`, `speech_seconds: null`) и видно в `show`; проверенное и отвергнутое —
-  там же, с секундами речи.
-- Каждое слово — непустая строка `w`, время `0 ≤ s ≤ e`, слова по порядку начала.
+Брак:
+- слов нет вовсе (после дорасшифровки, `core/refill.py`);
+- слово без текста, время не `0 ≤ s ≤ e`, слова не по порядку, неизвестна длительность записи;
+- **слов в минуту** вне `WPM_MIN`–`WPM_MAX` — по длине речи: до конца речи (`silencedetect`), но не меньше конца
+  последнего слова и не больше длины звука; конец речи неизвестен — вся длина звука. По всей длине звука считать
+  нельзя: 15 минут речи и 3 часа тишины после неё дали бы около 8 слов в минуту и `dead` (до 05.12.2026). Обычная
+  русская речь — 100–160 слов в минуту, лекция с паузами — 60–120, быстрый рассказчик — до 220–250. Меньше 15 —
+  расшифрована малая часть или распознавание сорвалось; больше 300 — петля сбоя («Продолжение следует…» ~1700 раз
+  на встрече 04.10.2026) или задвоенные слова;
+- слова идут дальше конца звука (всей записи или куска, `core/chunks.py`) больше чем на допуск (`allowed`: 3 %
+  длины, не меньше 15 с) — это слова не от этой записи.
+
+Потеря речи (`COVERED`: Krisp и локальные модели; у субтитров площадки не проверяется — они кончаются раньше
+заставки и титров):
+1. **Подозрение** (`suspects`): промежуток без слов (от начала записи, между словами, после последнего), в котором
+   не-тишины по `silencedetect` больше `GAP_SECONDS` (15 с).
+2. **Подтверждение** (`heard`): `silencedetect` слышит звук, а не речь — музыка и шум тоже «не тишина». Поэтому
+   в подозрительных промежутках служба зовёт детектор речи Silero VAD. Участки речи с паузами короче `GAP_JOIN` —
+   один блок; блок с речью больше `GAP_SECONDS` — пропуск. Хвост судится так же, как середина: по речи после
+   последнего слова, а не по концу звука (уроки «повторите за мной» с паузами и короткими звуками не тревожат).
+3. Детектора нет или он не ответил — пропуском считается только конец: речи (по `silencedetect`) всей записи или
+   куска, оставшейся без слов, больше допуска. Долгий промежуток посреди записи без проверки — не пропуск (музыка);
+   он остаётся в `gaps` с `speech_seconds: null`.
 
 Чистые функции: длительность записи, конец речи, тишину и куски передаёт служба (из `audio.json` и `meta.json`), речь
 в подозрительных промежутках — тоже она (порт `Speech`).
@@ -57,6 +48,7 @@ COVER_FLOOR_SECONDS: Final = 15.0
 GAP_SECONDS: Final = 15.0
 GAP_JOIN: Final = 5.0
 # Движки, у которых проверяется покрытие: Krisp и локальные модели (`core/engine.py`). У субтитров — нет (шапка).
+MISSING_SPEECH: Final = "missing_speech"  # код предупреждения (docs/reference/protocol.md)
 COVERED: Final = frozenset({"krisp", "parakeet", "tinyasr", "gigaam", "gigaam-multi"})
 
 
@@ -97,8 +89,8 @@ def suspects(
             s, e = _time(w.get("s")), _time(w.get("e"))
             if s is not None and e is not None:
                 spans.append((s, e))
-    if not spans:
-        return []
+    if not spans and raw:
+        return []  # одни битые слова: их отвергнет `check`
     out: list[tuple[float, float]] = []
     at = 0.0
     for s, e in [*sorted(spans), (audio_seconds, audio_seconds)]:
@@ -116,7 +108,7 @@ def heard(gap: tuple[float, float], speech: Sequence[tuple[float, float]]) -> fl
     best = block = 0.0
     last: float | None = None
     for s, e in speech:
-        a, b = max(s, gap[0]), min(e, gap[1])
+        a, b = max(s, gap[0], last if last is not None else s), min(e, gap[1])
         if b <= a:
             continue
         if last is None or a - last >= GAP_JOIN:
@@ -141,22 +133,37 @@ def allowed(seconds: float) -> float:
     return max(seconds * COVER_TOLERANCE, COVER_FLOOR_SECONDS)
 
 
-def _cover(last_e: float, start: float, end: float, speech: float, where: str) -> dict[str, float]:
-    """Слова участка `[start, end]` кончаются в `last_e`: не раньше конца речи и не дальше конца звука."""
+def _past_end(last_e: float, start: float, end: float, where: str) -> None:
+    """Слова участка `[start, end]` не идут дальше конца звука."""
     tol = allowed(end - start)
-    early = speech - last_e
     late = last_e - end
-    if early > tol:
-        raise _fail(
-            f"{where}: слова кончаются раньше конца речи на {early:.0f} с (слова до {last_e:.0f} с, речь до "
-            f"{speech:.0f} с, допуск {tol:.0f} с)"
-        )
     if late > tol:
         raise _fail(
             f"{where}: слова идут дольше записи на {late:.0f} с (слова до {last_e:.0f} с, звук до {end:.0f} с, "
             f"допуск {tol:.0f} с)"
         )
-    return {"cover_gap_seconds": round(last_e - speech, 3), "cover_allowed_seconds": round(tol, 3)}
+
+
+def lost(
+    gaps: Sequence[Gap], audio_seconds: float, speech_end: float | None = None, pieces: Sequence[Piece] = ()
+) -> list[Gap]:
+    """Промежутки, где речь потеряна: подтверждённые детектором, а без него — оставившие без слов конец речи записи
+    или куска больше чем на допуск (см. шапку, п. 3)."""
+    units = [Piece(0.0, audio_seconds, _speech_end(audio_seconds, speech_end)), *pieces]
+
+    def unheard(g: Gap) -> bool:
+        return any(
+            g.start < u.speech_end <= g.end + 0.001 and u.speech_end - max(g.start, u.start) > allowed(u.end - u.start)
+            for u in units
+        )
+
+    return [g for g in gaps if (g.speech > GAP_SECONDS if g.speech is not None else unheard(g))]
+
+
+def _speech_end(audio_seconds: float, speech_end: float | None) -> float:
+    if speech_end is None or not math.isfinite(speech_end):
+        return audio_seconds
+    return min(speech_end, audio_seconds)
 
 
 def check(
@@ -166,7 +173,7 @@ def check(
     pieces: Sequence[Piece] = (),
     gaps: Sequence[Gap] = (),
 ) -> dict[str, Any]:
-    """Отчёт для `quality.json` или `MTError(QUALITY)`."""
+    """Отчёт для `quality.json` или `MTError(QUALITY)` (явный брак). Потерянная речь — в `missing`."""
     raw = words_json.get("words")
     if not isinstance(raw, list) or not raw:
         raise _fail("в words.json нет слов")
@@ -206,22 +213,38 @@ def check(
         raise _fail(f"{wpm:.1f} слов в минуту — вне {WPM_MIN:g}–{WPM_MAX:g}")
     if words_json.get("engine") not in COVERED:
         return report
-    speech = audio_seconds if speech_end is None or not math.isfinite(speech_end) else min(speech_end, audio_seconds)
-    report["speech_end_seconds"] = round(speech, 3)
-    report.update(_cover(last_e, 0.0, audio_seconds, speech, "запись"))
+    report["speech_end_seconds"] = round(_speech_end(audio_seconds, speech_end), 3)
+    _past_end(last_e, 0.0, audio_seconds, "запись")
     if len(pieces) > 1:
         report["pieces"] = [_piece(n, p, spans) for n, p in enumerate(pieces, start=1)]
-    report["gaps"] = _gaps(gaps)
+    report["gaps"] = [_gap(g) for g in gaps]
+    report["missing"] = [_gap(g) for g in lost(gaps, audio_seconds, speech_end, pieces)]
     return report
 
 
-def _gaps(gaps: Sequence[Gap]) -> list[dict[str, Any]]:
-    """Отчёт о промежутках без слов; подтверждённый пропуск речи — `MTError(QUALITY)` со всеми такими."""
-    lost = [g for g in gaps if g.speech is not None and g.speech > GAP_SECONDS]
-    if lost:
-        where = ", ".join(f"{clock(g.start)}–{clock(g.end)} (речи {g.speech:.0f} с)" for g in lost)
-        raise _fail(f"речь без слов: {where}")
-    return [{"start": g.start, "end": g.end, "speech_seconds": g.speech} for g in gaps]
+def _gap(g: Gap) -> dict[str, Any]:
+    return {"start": g.start, "end": g.end, "speech_seconds": g.speech}
+
+
+def warnings_of(report: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """`missing` отчёта `quality.json` → предупреждения для клиентов (`warnings` задания и `show`)."""
+    raw = report.get("missing")
+    out: list[dict[str, Any]] = []
+    for item in cast(list[object], raw) if isinstance(raw, list) else []:
+        if not isinstance(item, Mapping):
+            continue
+        g = cast(Mapping[str, Any], item)
+        start, end = _time(g.get("start")), _time(g.get("end"))
+        if start is None or end is None:
+            continue
+        out.append({
+            "code": MISSING_SPEECH,
+            "start": start,
+            "end": end,
+            "speech_seconds": _time(g.get("speech_seconds")),
+            "message": f"пропуск {clock(start)}–{clock(end)}",
+        })  # fmt: skip
+    return out
 
 
 def speaking(audio_seconds: float, speech_end: float | None, last_word_end: float) -> float:
@@ -233,8 +256,6 @@ def speaking(audio_seconds: float, speech_end: float | None, last_word_end: floa
 
 def _piece(n: int, p: Piece, spans: Sequence[tuple[float, float]]) -> dict[str, Any]:
     ends = [e for s, e in spans if p.start <= s < p.end]
-    if not ends:
-        if p.speech_end - p.start > allowed(p.end - p.start):
-            raise _fail(f"кусок {n}: слов нет, а речь до {p.speech_end:.0f} с")
-        return {"n": n, "words": 0}
-    return {"n": n, "words": len(ends), **_cover(max(ends), p.start, p.end, p.speech_end, f"кусок {n}")}
+    if ends:
+        _past_end(max(ends), p.start, p.end, f"кусок {n}")
+    return {"n": n, "words": len(ends)}

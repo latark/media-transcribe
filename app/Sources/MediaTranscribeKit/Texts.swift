@@ -185,6 +185,13 @@ public nonisolated func durationText(_ seconds: Double) -> String {
   return m == 0 ? "\(h) ч" : "\(h) ч " + (m < 10 ? "0\(m)" : "\(m)") + " мин"
 }
 
+/// Пометка готового задания с пропусками речи: «Готово, но проверьте: пропуск 0:20–0:45»; иначе `nil`.
+public nonisolated func jobCheckNote(_ job: Job) -> String? {
+  let gaps = job.warnings.map(\.message).filter { !$0.isEmpty }
+  guard job.state == JobState.done, !gaps.isEmpty else { return nil }
+  return "Готово, но проверьте: " + gaps.joined(separator: ", ")
+}
+
 /// Строка под названием задания. У готового: «Готово · 8 дек · 27 мин» (дата создания, длительность записи).
 public nonisolated func jobSubtitle(_ job: Job, now: Date = .now, calendar: Calendar = .current)
   -> String
@@ -216,6 +223,8 @@ public nonisolated func jobSubtitle(_ job: Job, now: Date = .now, calendar: Cale
     let main = stateLabel(job.state, frames: job.frames) + pieceSuffix(job.stepLabel)
     return main + " · " + frames.prefix(1).lowercased() + frames.dropFirst()
   }
+  // Дорасшифровка пропуска идёт внутри проверки качества: подпись службы говорит, что происходит.
+  if job.state == "verifying", job.stepLabel.hasPrefix("Дорасшифровываю") { return job.stepLabel }
   return stateLabel(job.state, frames: job.frames) + pieceSuffix(job.stepLabel)
 }
 

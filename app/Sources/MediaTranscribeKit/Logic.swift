@@ -265,8 +265,18 @@ public nonisolated func doneSummary(_ jobs: [Job]) -> NotificationContent? {
     let names = jobs.prefix(3).map(\.title).joined(separator: ", ")
     body = jobs.count > 3 ? names + " и ещё \(jobs.count - 3)" : names
   }
+  // Пропуски речи — в том же уведомлении: отдельное о готовом задании было бы вторым.
+  let checked = jobs.filter { jobCheckNote($0) != nil }
+  var heading = title
+  var text = body
+  if jobs.count == 1, let note = jobCheckNote(first) {
+    heading = "Расшифровка готова, но проверьте"
+    text = first.title + "\n" + note
+  } else if !checked.isEmpty {
+    text += "\nПроверьте пропуски: " + checked.map(\.title).joined(separator: ", ")
+  }
   return NotificationContent(
-    identifier: "done.batch", title: title, body: body, level: .passive,
+    identifier: "done.batch", title: heading, body: text, level: .passive,
     openPath: doneOpenPath(jobs))
 }
 

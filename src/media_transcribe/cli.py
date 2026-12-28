@@ -157,7 +157,8 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 — по стр�
     add.add_argument("--again", action="store_true", help="готовое задание с той же ссылкой — сделать заново")
     add.add_argument("--wait", action="store_true",
                      help="ждать конца задания (события службы): ход — в stderr, в конце путь к папке результата "
-                          "в stdout; код 0 готово, 4 уже было, 5 не вышло, 6 срок ожидания")  # fmt: skip
+                          "в stdout; код 0 готово (и с предупреждением о пропуске речи: поле warnings), 4 уже было, "
+                          "5 не вышло, 6 срок ожидания")  # fmt: skip
     add.add_argument("--timeout", type=float, metavar="СЕК",
                      help="с --wait: сколько секунд ждать; по сроку код 6, задание НЕ отменяется")  # fmt: skip
     _json_flag(add)
@@ -167,8 +168,10 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 — по стр�
 
     show = sub.add_parser(
         "show",
-        help="задание или готовая запись: состояние, папка результата, файлы, язык, спикеры, участки без слов",
-        description="Цель — номер задания, ссылка или путь к файлу записи. Ничего не ставит и не меняет.",
+        help="задание или готовая запись: состояние, папка результата, файлы, язык, спикеры, пропуски речи",
+        description="Цель — номер задания, ссылка или путь к файлу записи. Ничего не ставит и не меняет. Строка "
+        "«проверьте: пропуск …» (в --json — result.warnings) — там слышна речь без слов; «дорасшифровано на Mac» — "
+        "такой участок заполнен локальной моделью.",
         epilog="примеры:\n"
         "  media-transcribe show 42\n"
         "  # job и result.dir — папка с transcript.md\n"
@@ -616,6 +619,8 @@ def _wait(client: Client, args: argparse.Namespace, job: JSON) -> int:
         if isinstance(fallback, dict) and not args.json:
             f = cast(JSON, fallback)
             print(f"Krisp не ответил ({f.get('reason')}): расшифровано на Mac", file=sys.stderr)
+        if not args.json and (check := _check_text(current)):
+            print(f"Готово, но {check}", file=sys.stderr)
         _emit(args, {"status": "done", "job": current, "out_dir": current.get("out_dir")}, str(current.get("out_dir")))
         return 0
     return _wait_failed(args, current, outcome)
@@ -779,6 +784,8 @@ def format_status(res: JSON) -> str:
         err = job.get("error")
         e = cast(JSON, err) if isinstance(err, dict) else None
         tail = f" — {e['code']}: {e['message']}" if e else ""
+        if not e and (check := _check_text(job)):
+            tail = f" — {check}"
         dup = job.get("duplicate")
         if isinstance(dup, dict):
             d = cast(JSON, dup)
@@ -786,6 +793,12 @@ def format_status(res: JSON) -> str:
                     f"; решить: media-transcribe decide {job['id']} continue|cancel")  # fmt: skip
         lines.append(f"{job['id']}\t{job['state']}\t{job['step_label']}{pct}\t{job['title']}{tail}")
     return "\n".join(lines)
+
+
+def _check_text(item: JSON) -> str | None:
+    """Предупреждения `warnings` задания или результата одной фразой: «проверьте: пропуск 0:20–0:45»."""
+    found = [str(w.get("message")) for w in cast(list[JSON], item.get("warnings") or [])]
+    return "проверьте: " + ", ".join(found) if found else None
 
 
 def format_show(res: JSON) -> str:
@@ -825,7 +838,18 @@ def format_show(res: JSON) -> str:
     if isinstance(swap, dict):
         f = cast(JSON, swap)
         lines.append(f"модель {f.get('from')} заменена на {f.get('to') or engine.GIGAAM}: {f.get('reason')}")
+    warnings = cast(list[JSON], out.get("warnings") or [])
+    for w in warnings:
+        heard = w.get("speech_seconds")
+        what = "речь не проверена" if heard is None else f"речи {heard:.0f} с без слов"
+        lines.append(f"проверьте: {w.get('message')} ({what})")
+    for part in cast(list[JSON], out.get("refilled") or []):
+        span = f"{_hms(part['start'])}–{_hms(part['end'])}"
+        lines.append(f"дорасшифровано на Mac: {span} ({part.get('model')}, слов: {part.get('words')})")
+    missing = {(w.get("start"), w.get("end")) for w in warnings}
     for gap in cast(list[JSON], out.get("gaps") or []):
+        if (gap.get("start"), gap.get("end")) in missing:
+            continue
         heard = gap.get("speech_seconds")
         what = "речь не проверена" if heard is None else f"речи {heard:.0f} с — не пропуск"
         lines.append(f"без слов: {_hms(gap['start'])}–{_hms(gap['end'])} ({what})")

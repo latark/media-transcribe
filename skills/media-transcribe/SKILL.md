@@ -59,8 +59,10 @@ media-transcribe search "слово другое*" --json                   # г
   `description` — подпись автора (в ней часто суть ролика, читай вместе с расшифровкой).
 
 `show --json` отдаёт `result.transcript`, `result.words`, `result.slides`, `result.speakers`, `result.duration`,
-`result.language`, `registry.done_at` — ничего не угадывай по именам файлов. `result.gaps` не пуст и у участка
-`speech_seconds: null` — там звук без слов, речь не проверена: скажи об этом, цитируя запись рядом с ним.
+`result.language`, `registry.done_at` — ничего не угадывай по именам файлов. `result.warnings` не пуст (и
+`job.warnings` у `add --wait --json`) — расшифровка готова, но в этих местах речь потеряна: обязательно назови
+пользователю участки (`message`) и не выдавай пересказ за полный. `result.refilled` — участки, заполненные локальной
+моделью. `result.gaps` с `speech_seconds: null` — звук без слов, речь не проверена.
 
 ## Коды выхода
 
@@ -89,7 +91,7 @@ docs/install.md. Сам команды `fix` не выполняй и не по�
 **Код 5 (задание не дошло).** Выполни `media-transcribe show <номер> --json` (номер — в stdout/stderr `add`, иначе
 `status`) и смотри `job.state` и `job.error`:
 - `failed` — временная ошибка, служба повторит сама: подожди и спроси `show` ещё раз, `retry` не нужен;
-- `dead` — причина постоянная (`job.error.code`): `UNAVAILABLE` (запись недоступна), `QUALITY` (не прошла проверку),
+- `dead` — причина постоянная (`job.error.code`): `UNAVAILABLE` (запись недоступна), `QUALITY` (явный брак: слов нет или их нелепое число),
   `NOT_ALLOWED` (площадка не из списка), `KRISP_NOT_CONFIGURED` (выбран Krisp, а он не подключён),
   `LOCAL_NOT_READY` (расшифровка на Mac не поставлена: владелец выполняет `media-transcribe setup`). Скажи пользователю код и текст; `retry` — только если причина устранена;
 - `cancelled` — отменил пользователь или он сам; не ставь заново без его слова;

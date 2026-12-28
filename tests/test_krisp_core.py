@@ -10,6 +10,7 @@ from collections.abc import Callable
 from typing import Any
 
 import pytest
+from test_quality_gaps import checked
 
 from media_transcribe.core import errors as E
 from media_transcribe.core import krisp_space, krisp_tree, quality, retry, transcript
@@ -181,22 +182,20 @@ def test_quality_wpm_threshold(count: int, minutes: int, ok: bool) -> None:
 
 
 def test_quality_cover_three_percent() -> None:
-    """Слова кончаются раньше звука больше чем на 3 % (и больше 15 с) — QUALITY; в пределах — ок."""
+    """Слова кончаются раньше звука больше чем на 3 % (и больше 15 с) — предупреждение; в пределах — ничего."""
     w = words(1200, 0.5)  # слова до ~600 с
     last_e = w["words"][-1]["e"]
-    assert quality.check(w, last_e * 1.029)["ok"] is True
+    assert checked(w, last_e * 1.029)["missing"] == []
+    assert len(checked(w, last_e * 1.04)["missing"]) == 1
     with pytest.raises(MTError) as e:
-        quality.check(w, last_e * 1.04)
-    assert e.value.code == E.QUALITY
-    with pytest.raises(MTError):
         quality.check(w, last_e * 0.96)  # слова дольше записи — не от этой записи
+    assert e.value.code == E.QUALITY
 
 
 def test_quality_cover_floor_for_short_records() -> None:
     w = words(30, 1.0)  # слова до 29.5 с
-    assert quality.check(w, 44.0)["ok"] is True  # 3 % от 44 с — 1.3 с, но допуск не меньше 15 с
-    with pytest.raises(MTError):
-        quality.check(w, 46.0)
+    assert checked(w, 44.0)["missing"] == []  # 3 % от 44 с — 1.3 с, но допуск не меньше 15 с
+    assert len(checked(w, 46.0)["missing"]) == 1
 
 
 def test_quality_cover_not_for_subtitles() -> None:

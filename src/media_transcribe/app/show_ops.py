@@ -7,7 +7,7 @@
 from pathlib import Path
 from typing import cast
 
-from ..core import transcript
+from ..core import quality, transcript
 from ..core.errors import MTError
 from ..core.jobs import JSON
 from . import jobfiles as F
@@ -19,7 +19,10 @@ def result_view(d: Path, lang: str | None = None) -> JSON | None:
     `engine` — чем получен текст (`krisp`, `parakeet`, `gigaam`, `subtitles`; из `words.json`), `engine_fallback` —
     почему расшифровано на Mac, а не в Krisp (`{"from", "reason", "message", ...}`; не было подмены — `null`),
     `model_fallback` — какая модель заменена посреди задания и почему (`{"from", "reason", ...}`; иначе `null`),
-    `gaps` — промежутки без слов из `quality.json` (`[{"start", "end", "speech_seconds"}]`; нет — пустой список)."""
+    `gaps` — промежутки без слов из `quality.json` (`[{"start", "end", "speech_seconds"}]`; нет — пустой список),
+    `warnings` — потерянная речь, которую стоит проверить (`quality.warnings_of`), `refilled` — что дорасшифровано на
+    Mac (`[{"start", "end", "words", "model"}]`)."""
+
     if not d.is_dir():
         return None
     meta = _read(d / "meta.json")
@@ -30,7 +33,8 @@ def result_view(d: Path, lang: str | None = None) -> JSON | None:
     if (d / "words.json").is_file():
         words = _read(d / "words.json")
         speakers = dict(transcript.speaker_labels(words, lang or meta.get("lang") or meta.get("language")))
-    gaps = _read(d / "quality.json").get("gaps")
+    report = _read(d / "quality.json")
+    gaps, refilled = report.get("gaps"), report.get("refilled")
     source = meta.get("source")
     link = cast(JSON, source).get("url") if isinstance(source, dict) else None
     return {
@@ -50,8 +54,14 @@ def result_view(d: Path, lang: str | None = None) -> JSON | None:
         "engine": _text(words.get("engine")),
         "engine_fallback": fallback if isinstance(fallback := meta.get("engine_fallback"), dict) else None,
         "model_fallback": swap if isinstance(swap := meta.get("model_fallback"), dict) else None,
-        "gaps": [g for g in cast(list[object], gaps) if isinstance(g, dict)] if isinstance(gaps, list) else [],
+        "gaps": _objects(gaps),
+        "warnings": quality.warnings_of(report),
+        "refilled": _objects(refilled),
     }
+
+
+def _objects(v: object) -> list[object]:
+    return [g for g in cast(list[object], v) if isinstance(g, dict)] if isinstance(v, list) else []
 
 
 def _file(p: Path) -> str | None:

@@ -60,6 +60,24 @@ public nonisolated struct JobError: Codable, Sendable, Equatable {
   }
 }
 
+/// Предупреждение готового задания (`warnings`): в этом месте слышна речь, а слов нет.
+public nonisolated struct JobWarning: Codable, Sendable, Equatable {
+  public var code: String
+  /// «пропуск 0:20–0:45» — текст службы.
+  public var message: String
+
+  public init(code: String = "missing_speech", message: String) {
+    self.code = code
+    self.message = message
+  }
+
+  public init(from decoder: any Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    code = c.lenient(String.self, .code) ?? ""
+    message = c.lenient(String.self, .message) ?? ""
+  }
+}
+
 /// Запись, которую уже расшифровывали (реестр службы): ответ `add` с `check` и поле `duplicate` задания.
 public nonisolated struct RegistryMatch: Codable, Sendable, Equatable {
   public var key: String
@@ -138,6 +156,8 @@ public nonisolated struct Job: Codable, Sendable, Equatable, Identifiable {
   public var engineFallback: EngineFallback?
   /// Модель заменена посреди задания (`from` — какая, `reason` — почему); иначе `nil`.
   public var modelFallback: EngineFallback?
+  /// Что проверить в готовой расшифровке; у старой службы — пусто.
+  public var warnings: [JobWarning] = []
 
   /// Обязателен только `id`; остальное — с умолчаниями, чтобы лишнее или пропавшее поле не роняло список.
   public init(from decoder: any Decoder) throws {
@@ -164,11 +184,12 @@ public nonisolated struct Job: Codable, Sendable, Equatable, Identifiable {
     model = c.lenient(String.self, .model)
     engineFallback = c.lenient(EngineFallback.self, .engineFallback)
     modelFallback = c.lenient(EngineFallback.self, .modelFallback)
+    warnings = c.lenient([JobWarning].self, .warnings) ?? []
   }
 
   enum CodingKeys: String, CodingKey {
     case id, key, title, url, source, state, frames, attempt, error, created, updated, duration
-    case duplicate, side, engine, model
+    case duplicate, side, engine, model, warnings
     case engineFallback = "engine_fallback"
     case modelFallback = "model_fallback"
     case pauseReason = "pause_reason"
@@ -184,7 +205,7 @@ public nonisolated struct Job: Codable, Sendable, Equatable, Identifiable {
     created: String = "", updated: String = "", outDir: String? = nil, duration: Double? = nil,
     pauseReason: String? = nil, duplicate: RegistryMatch? = nil, side: JobSide? = nil,
     engine: String? = nil, model: String? = nil, engineFallback: EngineFallback? = nil,
-    modelFallback: EngineFallback? = nil
+    modelFallback: EngineFallback? = nil, warnings: [JobWarning] = []
   ) {
     self.id = id
     self.key = key
@@ -202,6 +223,7 @@ public nonisolated struct Job: Codable, Sendable, Equatable, Identifiable {
     self.outDir = outDir
     self.duration = duration
     self.pauseReason = pauseReason
+    self.warnings = warnings
     self.duplicate = duplicate
     self.side = side
     self.engine = engine

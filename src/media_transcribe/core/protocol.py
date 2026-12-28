@@ -14,7 +14,8 @@ Swift сверяется с тем же контрактом по ответу `
   аргумент `add`, поле задания и `meta.json`); 1.4 — исправление терминов (`terms`, `replacements` в `meta.json`)
   и настройка `krisp_vocabulary`; 1.5 — участки без слов (`gaps`);
   1.6 — значения `tinyasr` у `local_model`, `model`, `engine`,
-  `model_fallback` (ADR 0010).
+  `model_fallback` (ADR 0010); 1.7 — предупреждения о
+  потерянной речи (`warnings` задания и `show`, `refilled`, ADR 0011).
 """
 
 from typing import Final
@@ -24,7 +25,7 @@ MIN_VERSION: Final = 1
 CAPS: Final[tuple[str, ...]] = (
     "check", "decide", "again", "keep_media", "lang", "space_cached", "show", "engine", "hotwords",
 )  # fmt: skip
-CONTRACT: Final = "1.6"
+CONTRACT: Final = "1.7"
 
 
 def accepts(v: object) -> bool:
