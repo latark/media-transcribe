@@ -18,7 +18,7 @@ def result_view(d: Path, lang: str | None = None) -> JSON | None:
     и подписи спикеров из `words.json`. Папки нет — `None`. `lang` — язык подписей, иначе из `meta.json`.
     `engine` — чем получен текст (`krisp`, `parakeet`, `gigaam`, `subtitles`; из `words.json`), `engine_fallback` —
     почему расшифровано на Mac, а не в Krisp (`{"from", "reason", "message", ...}`; не было подмены — `null`),
-    `model_fallback` — почему Parakeet заменён на GigaAM посреди задания (`{"from", "reason", ...}`; иначе `null`),
+    `model_fallback` — какая модель заменена посреди задания и почему (`{"from", "reason", ...}`; иначе `null`),
     `gaps` — промежутки без слов из `quality.json` (`[{"start", "end", "speech_seconds"}]`; нет — пустой список)."""
     if not d.is_dir():
         return None

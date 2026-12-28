@@ -2,16 +2,16 @@
 
 Ссылка на видео или звук, либо файл на Mac → расшифровка со временем каждого слова и кадры (слайды, экран).
 Работает в фоне: служба с очередью под launchd, команда `media-transcribe`, приложение в строке меню.
-Готовые субтитры площадки берутся сразу; речь без них расшифровывается на Mac локальной моделью (Parakeet v3 или
-GigaAM v4), Krisp — необязательная разгрузка ([ADR 0009](docs/adr/0009-local-engine-default.md)). Имена, названия и
-английские слова из названия, описания, слайдов и своего списка исправляются после расшифровки любым движком
-([docs/usage.md](docs/usage.md)).
+Готовые субтитры площадки берутся сразу; речь без них расшифровывается на Mac локальной моделью (Parakeet v3;
+при нехватке памяти — TinyASR, резерв — GigaAM v4), Krisp — необязательная разгрузка
+([ADR 0009](docs/adr/0009-local-engine-default.md)). Имена, названия и английские слова из названия, описания,
+слайдов и своего списка исправляются после расшифровки любым движком ([docs/usage.md](docs/usage.md)).
 
 ## Требования
 
 - Mac с macOS 15 или новее, Apple Silicon (на Intel не проверялось);
 - Homebrew: `ffmpeg`, `deno`; [uv](https://docs.astral.sh/uv/) (он сам ставит Python 3.14);
-- для расшифровки на Mac: ~3,2 ГБ на диске (две модели в общем кэше Hugging Face; Multilingual для других языков — ещё 3,1 ГБ, по желанию) и один раз сеть
+- для расшифровки на Mac: ~3,4 ГБ на диске (Parakeet, GigaAM v4 и TinyASR, веса — в общем кэше Hugging Face; Multilingual для других языков — ещё 3,1 ГБ, по желанию) и один раз сеть
   (`media-transcribe setup`);
 - по желанию: ключ Krisp Meeting API в Связке ключей;
 - по желанию: Chrome с расширением «Мост» (проект browser-bridge, отдельный репозиторий) — для слов со временем и
@@ -64,9 +64,12 @@ media-transcribe add <ссылка> --engine local --json  # движок тол
 ```
 
 `contract` — версия формы ответов (сейчас `1.2`): поля только добавляются, вторая цифра растёт. `result.engine` —
-чем получен текст (`subtitles`, `parakeet`, `gigaam`, `krisp`), `result.engine_fallback` — почему на Mac, а не в
-Krisp, `result.model_fallback` — почему GigaAM, а не Parakeet (Parakeet не хватило памяти). Модель на Mac по
+чем получен текст (`subtitles`, `parakeet`, `tinyasr`, `gigaam`, `krisp`), `result.engine_fallback` — почему на Mac, а не в
+Krisp, `result.model_fallback` — какая модель заменена посреди задания и почему. Модель на Mac по
 умолчанию выбирается по свободной памяти (`local_model auto`). Через сокет службы — [протокол](docs/reference/protocol.md). Krisp программе не нужен.
+
+Расшифровка TinyASR идёт через отдельную программу [`tinyasr-cli/`](tinyasr-cli/README.md) под GPL-3.0: служба
+запускает её как процесс и не линкует.
 
 ## Дальше
 

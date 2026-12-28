@@ -167,15 +167,66 @@ def test_pick_model_by_language(
     assert got is None or L.speaks(got, lang)
 
 
+TINY = ("parakeet", "tinyasr", "gigaam")
+
+
+@pytest.mark.parametrize(
+    ("setting", "ready", "mem", "lang", "want"),
+    [
+        ("auto", TINY, engine.Memory(20 * G, 32 * G, 1), "ru", "parakeet"),
+        ("auto", TINY, engine.Memory(1 * G, 16 * G, 1), "ru", "tinyasr"),  # памяти мало — TinyASR, а не GigaAM
+        ("auto", TINY, engine.Memory(20 * G, 8 * G, 1), "en", "tinyasr"),
+        ("auto", TINY, engine.Memory(20 * G, 16 * G, 4), "de", "tinyasr"),
+        ("auto", ("parakeet", "gigaam"), engine.Memory(1 * G, 16 * G, 1), "ru", "gigaam"),  # не готова — запас
+        ("auto", ("tinyasr", "gigaam-multi"), engine.Memory(1 * G, 16 * G, 1), "auto", "gigaam-multi"),  # язык один
+        ("tinyasr", (), engine.Memory(None), "ru", "tinyasr"),  # ручной выбор — как есть
+        ("tinyasr", TINY, engine.Memory(20 * G, 32 * G, 1), "auto", "gigaam-multi"),
+    ],
+)
+def test_pick_tinyasr(setting: str, ready: tuple[str, ...], mem: engine.Memory, lang: str, want: str) -> None:
+    assert engine.pick_model(setting, ready, mem, lang) == want
+
+
+@pytest.mark.parametrize(
+    ("setting", "model", "lang", "ready", "oom", "want"),
+    [
+        ("auto", "parakeet", "ru", TINY, True, "tinyasr"),
+        ("auto", "parakeet", "ru", ("parakeet", "gigaam"), True, "gigaam"),
+        ("auto", "parakeet", "ru", TINY, False, None),  # не память — не подменяется
+        ("auto", "tinyasr", "ru", TINY, False, "gigaam"),  # TinyASR упала по любой причине
+        ("auto", "tinyasr", "de", ("tinyasr", "gigaam-multi"), True, "gigaam-multi"),
+        ("auto", "tinyasr", "de", TINY, False, None),
+        ("auto", "gigaam", "ru", TINY, True, None),
+        ("tinyasr", "tinyasr", "ru", TINY, False, None),  # выбранная явно не подменяется
+    ],
+)
+def test_fallback_model(  # noqa: PLR0913, PLR0917 — столбцы таблицы случаев
+    setting: str, model: str, lang: str, ready: tuple[str, ...], oom: bool, want: str | None
+) -> None:
+    assert engine.fallback_model(setting, model, lang, ready, oom=oom) == want
+
+
+def test_tinyasr_packs() -> None:
+    assert L.TINYASR_PACK_OF["ru"] == "en-ru-uk" and L.TINYASR_PACK_OF["en"] == "en-es-it-pt"
+    assert L.TINYASR_PACK_OF["bn"] == "bn" and L.TINYASR_PACK_OF["fa"] == "fa"
+    assert set(L.TINYASR_PACK_OF.values()) <= set(L.TINYASR_PACKS)
+    assert not L.speaks("tinyasr", "auto") and not L.speaks("tinyasr", None) and L.speaks("tinyasr", "de")
+
+
 def test_candidates_and_model_meta() -> None:
-    assert engine.candidates("auto") == ("parakeet", "gigaam")  # язык не известен — модели по умолчанию
-    assert engine.candidates("auto", "ru") == ("parakeet", "gigaam")
-    assert engine.candidates("auto", "en") == ("parakeet", "gigaam")
-    assert engine.candidates("auto", "de") == ("parakeet", "gigaam-multi")
+    assert engine.candidates("auto") == TINY  # язык не известен — модели по умолчанию
+    assert engine.candidates("auto", "ru") == TINY
+    assert engine.candidates("auto", "en") == TINY
+    assert engine.candidates("auto", "de") == ("parakeet", "tinyasr", "gigaam-multi")
+    assert engine.candidates("auto", "auto") == ("parakeet", "gigaam-multi")
+    assert engine.candidates("tinyasr") == engine.candidates("tinyasr", "ru") == ("tinyasr",)
+    assert engine.candidates("tinyasr", "auto") == ("gigaam-multi",)
+    assert engine.model_meta("tinyasr") == {"model": "tinyasr", "model_setting": "tinyasr"}
+    assert engine.model_meta("tinyasr", "auto") == {"model": "gigaam-multi", "model_setting": "tinyasr"}
     assert engine.candidates("gigaam") == ("gigaam",)
     assert engine.candidates("gigaam", "es") == ("gigaam-multi",)
     assert engine.candidates("parakeet", "de") == ("parakeet",)
-    assert engine.DEFAULT_MODELS == ("parakeet", "gigaam")
+    assert engine.DEFAULT_MODELS == TINY
     assert engine.model_meta("auto") == {"model_setting": "auto"}
     assert engine.model_meta("gigaam") == {"model": "gigaam", "model_setting": "gigaam"}
     assert engine.model_meta("gigaam", "en") == {"model": "gigaam", "model_setting": "gigaam"}
@@ -186,8 +237,9 @@ def test_candidates_and_model_meta() -> None:
     assert engine.model_for_lang("gigaam", "ru") == "gigaam"
     assert engine.model_for_lang("parakeet", "de") == "parakeet"
     assert engine.model_for_lang("gigaam-multi", "ru") == "gigaam-multi"
-    assert engine.MODEL_CHOICES == ("auto", "parakeet", "gigaam")  # у Multilingual своего значения настройки нет
+    assert ("auto", *TINY) == engine.MODEL_CHOICES  # у Multilingual своего значения настройки нет
     assert engine.DEFAULTS["local_model"] == "auto" and engine.Conf().model == "auto"
+    assert engine.memory_need("tinyasr") == G // 2
     assert engine.memory_need("gigaam-multi") == 5 * G and engine.memory_need("gigaam") == 2 * G
 
 
@@ -328,7 +380,7 @@ def test_ends_from_starts_and_ordered() -> None:
 
 
 def test_chunk_seconds_one_place() -> None:
-    assert set(L.CHUNK_SECONDS) == set(engine.MODELS)
+    assert set(L.CHUNK_SECONDS) == set(engine.MODELS) - {"tinyasr"}  # TinyASR режет сама
 
 
 def test_rules_parse_on_python_312() -> None:

@@ -81,8 +81,8 @@ options:
                         чем расшифровать это задание: auto — Krisp, если подключён, иначе на Mac;
                         local — на Mac; krisp — только Krisp; без флага — по настройке engine
   --hotword ТЕРМИН      термин этого задания (имя, название, англ. слово); флаг повторяется, к ним
-                        добавятся общие из настройки hotwords. Parakeet ищет их при расшифровке;
-                        после любого движка похожие по звучанию слова исправляются (любым движком)
+                        добавятся общие из настройки hotwords. Parakeet и TinyASR учитывают их при
+                        расшифровке; после любого движка похожие по звучанию слова исправляются
   --again               готовое задание с той же ссылкой — сделать заново
   --wait                ждать конца задания (события службы): ход — в stderr, в конце путь к папке
                         результата в stdout; код 0 готово, 4 уже было, 5 не вышло, 6 срок ожидания
@@ -274,13 +274,14 @@ usage: media-transcribe settings [-h] [--json] [key] [value]
 krisp_limit_bytes (байт; 0 или пусто — вернуть умолчание), engine (auto — Krisp, если подключён,
 иначе на Mac; local — всегда на Mac; krisp — только Krisp), krisp_failure (что делать, когда Krisp
 отказал, при engine auto: local — расшифровать на Mac с пометкой; pause — пауза очереди),
-local_model (auto — по свободной памяти и языку задания в начале расшифровки; parakeet — быстрее,
-до ~3 ГБ памяти; gigaam — медленнее: GigaAM v4 для русского и английского, до 2 ГБ, GigaAM
-Multilingual для остальных языков, до ~5 ГБ), hotwords (общие термины через запятую, например
-Kubernetes,Claude Code: имена, названия, английские слова; Parakeet ищет их при расшифровке, после
-любого движка похожие по звучанию слова исправляются), krisp_vocabulary (on — слова терминов
-уходят в словарь Krisp; off — по умолчанию: действие словаря на загруженные файлы не
-подтверждено). Пусто — вернуть умолчание.
+local_model (auto — по свободной памяти и языку задания в начале расшифровки; parakeet — точнее на
+английском, до ~3 ГБ памяти; tinyasr — TinyASR, до 0,3 ГБ памяти; gigaam — GigaAM v4 для русского
+и английского, до 2 ГБ, GigaAM Multilingual для остальных языков, до ~5 ГБ; auto берёт parakeet,
+при нехватке памяти — tinyasr, а если она не готова или упала — gigaam), hotwords (общие термины
+через запятую, например Kubernetes,Claude Code: имена, названия, английские слова; Parakeet и
+TinyASR учитывают их при расшифровке, после любого движка похожие по звучанию слова исправляются),
+krisp_vocabulary (on — слова терминов уходят в словарь Krisp; off — по умолчанию: действие словаря
+на загруженные файлы не подтверждено). Пусто — вернуть умолчание.
 
 positional arguments:
   key         extra_hosts | krisp_limit_bytes | engine | krisp_failure | local_model | hotwords |
@@ -299,20 +300,21 @@ usage: media-transcribe doctor [-h] [--updates] [--json]
 
 Независимые проверки с итогом ok, warn, fail или off (не подключено: Krisp, мост — не сбой);
 служба не нужна. Код выхода 0 — fail нет, 7 — есть. Ничего не меняет; ключ Krisp — только наличие
-записи в Связке. С --updates — только сверка закреплённых версий расшифровки на Mac с PyPI и
-Hugging Face (нужна сеть, код выхода 0 при любом итоге).
+записи в Связке. С --updates — только сверка закреплённых версий расшифровки на Mac с PyPI,
+Hugging Face и GitHub (нужна сеть, код выхода 0 при любом итоге).
 
 options:
   -h, --help  show this help message and exit
-  --updates   есть ли новее пакеты окружения расшифровки (parakeet-mlx, onnx-asr, onnxruntime) и
-              ревизии моделей; только отчёт, ничего не ставит
+  --updates   есть ли новее пакеты окружения расшифровки (parakeet-mlx, onnx-asr, onnxruntime),
+              ревизии моделей и библиотека TinyASR; только отчёт, ничего не ставит
   --json      машиночитаемый ответ: один JSON-объект в stdout
 ```
 
 ## media-transcribe setup
 
 ```
-usage: media-transcribe setup [-h] [--model {parakeet,gigaam,gigaam-multi}] [--pot] [--json]
+usage: media-transcribe setup [-h] [--model {parakeet,tinyasr,gigaam,gigaam-multi}]
+                              [--build-tinyasr] [--pot] [--json]
 
 Ставит окружение в ~/.local/share/media-transcribe (MT_ASR меняет папку), веса моделей — в общий
 кэш Hugging Face (HF_HUB_CACHE, HF_HOME/hub, иначе ~/.cache/huggingface/hub): модель, которая там
@@ -321,12 +323,16 @@ usage: media-transcribe setup [-h] [--model {parakeet,gigaam,gigaam-multi}] [--p
 
 options:
   -h, --help            show this help message and exit
-  --model {parakeet,gigaam,gigaam-multi}
+  --model {parakeet,tinyasr,gigaam,gigaam-multi}
                         только эта модель (можно несколько раз); без флага — parakeet (~6 мин на
-                        час звука, до ~3 ГБ памяти, 25 европейских языков) и gigaam (GigaAM v4,
-                        русский и английский, до 2 ГБ); по желанию gigaam-multi (GigaAM
-                        Multilingual v2, ещё 19 языков, до ~5 ГБ памяти, 3,1 ГБ весов); модель
-                        задания выбирают настройка local_model и язык задания
+                        час звука, до ~3 ГБ памяти, 25 европейских языков), tinyasr (до 0,3 ГБ,
+                        пакеты русского и английского по ~33 МБ, остальные языки докачиваются по
+                        заданию) и gigaam (запас TinyASR: GigaAM v4, русский и английский, до 2
+                        ГБ); по желанию gigaam-multi (GigaAM Multilingual v2, ещё 19 языков, до ~5
+                        ГБ памяти, 3,1 ГБ весов); модель задания выбирают настройка local_model и
+                        язык задания
+  --build-tinyasr       собрать бинарь tinyasr-cli из исходников (нужен Rust), а не скачивать из
+                        релиза
   --pot                 ещё генератор PO-токенов YouTube (bgutil на Deno): реже проверка «вы не
                         бот»; по желанию
   --json                машиночитаемый ответ: один JSON-объект в stdout

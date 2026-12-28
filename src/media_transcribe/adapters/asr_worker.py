@@ -5,9 +5,11 @@ onnx-asr не входят в зависимости программы. Пак�
 (`core/local_asr.py`) и терминов (`core/terms.py`) грузятся по пути файла.
 
 Команды:
-- `fetch --model M [--force]` — веса закреплённой ревизии (`core/local_asr.MODEL_REPOS`, `MODEL_FILES`) в общий кэш
-  Hugging Face (`HF_HUB_CACHE`): сначала `snapshot_download(local_files_only=True)` — есть, ничего не качает; нет —
-  скачивает (ход — в stderr). `--force` — скачать заново (sha256 файла в кэше не совпал); для `setup`.
+- `fetch --model M [--file F …] [--force]` — веса закреплённой ревизии (`core/local_asr.MODEL_REPOS`,
+  `MODEL_FILES`; `--file` — эти файлы репозитория вместо них: пакет языка TinyASR) в общий кэш Hugging Face
+  (`HF_HUB_CACHE`): сначала `snapshot_download(local_files_only=True)` — есть, ничего не качает; нет — скачивает
+  (ход — в stderr). `--force` — скачать заново (sha256 файла в кэше не совпал). TinyASR этот процесс только качает:
+  считает её бинарь `tinyasr-cli` (`adapters/tinyasr.py`).
 - `prepare --model M --model-dir D` — проверить, что модель из папки снимка `D` грузится и проходит кусок тишины.
 - `transcribe --model M --model-dir D --audio A --out O --progress P --vad V --vad-sha H [--lang L]
   [--hotword T …] [--hotword-everywhere]` — звук задания → слова в `O` (JSON). Модель грузится из папки снимка `D`,
@@ -55,6 +57,7 @@ np: Any = importlib.import_module("numpy")
 
 CORE = Path(__file__).resolve().parent.parent / "core"
 MODELS = ("gigaam", "gigaam-multi", "parakeet")
+FETCHED = (*MODELS, "tinyasr")  # веса, которые качает `fetch`
 DECODE_TIMEOUT = 3 * 3600.0
 
 
@@ -299,7 +302,7 @@ def fetch(args: argparse.Namespace) -> None:
     errors = importlib.import_module("huggingface_hub.errors")
     r = rules()
     repo, revision = r.MODEL_REPOS[args.model]
-    files = sorted(r.MODEL_FILES[args.model])
+    files = sorted(args.file or r.MODEL_FILES[args.model])
     if not args.force:
         try:
             path = hub.snapshot_download(repo, revision=revision, allow_patterns=files, local_files_only=True)
@@ -316,7 +319,8 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="asr_worker")
     sub = p.add_subparsers(dest="cmd", required=True)
     get = sub.add_parser("fetch")
-    get.add_argument("--model", choices=MODELS, required=True)
+    get.add_argument("--model", choices=FETCHED, required=True)
+    get.add_argument("--file", action="append", default=[])
     get.add_argument("--force", action="store_true")
     prep = sub.add_parser("prepare")
     prep.add_argument("--model", choices=MODELS, required=True)

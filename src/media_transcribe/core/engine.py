@@ -11,24 +11,27 @@
   результат, уведомление); `pause` — пауза очереди, как до ADR 0009. Действует только при `engine` = `auto`:
   выбранный явно Krisp не подменяется молча.
 - Настройка `local_model`: `auto` (по умолчанию) — модель по свободной памяти в момент старта шага расшифровки
-  (`pick_model`), `parakeet` (Parakeet TDT v3 на MLX) или `gigaam` (GigaAM, ONNX) — всегда эта. С 28.12.2026
+  (`pick_model`), `parakeet` (Parakeet TDT v3 на MLX), `tinyasr` (TinyASR, отдельный бинарь; язык вне её пакетов
+  или `auto` — GigaAM) или `gigaam` (GigaAM, ONNX) — всегда эта. С 28.12.2026
   `gigaam` — GigaAM для языка задания (`gigaam_for`): русский и английский — GigaAM v4, другой язык или `auto` —
   GigaAM Multilingual v2 (`gigaam-multi`, ставится по желанию). Модели задание на языке, которого она не знает, не
   достаётся никогда; в `meta.json`, записанном до замены, модель меняется на шаге расшифровки (`model_for_lang`).
   Замер 25.12.2026 на записях владельца: точность одна (WER 2,1–2,4 %); Parakeet ~4–5 мин на час звука и до
   ~2,8 ГБ памяти (куски 60 с, кэш MLX выключен), GigaAM v3 ~18 мин и 1,1–1,3 ГБ. Замер 28.12.2026 (ADR 0009):
   GigaAM v4 на русском и английском точнее v3 или наравне, быстрее на 20–60 %, пик 1,3–1,7 ГБ.
-- Правило `auto` (решение владельца 25.12.2026): Mac с памятью не больше `SMALL_MAC` — всегда GigaAM языка задания;
-  Parakeet — если доступно не меньше `MEMORY_NEED[parakeet]` при давлении памяти macOS «норма», не меньше порога плюс
-  `PRESSURE_WARN_MARGIN` при «предупреждении» (на Mac владельца уровень скачет между 1 и 2 и в обычной работе); при
-  «критично» или неизвестном давлении — не Parakeet. Иначе сразу GigaAM, без ожидания.
-  Готова только одна модель — она. Выбранная модель пишется в `meta.json` и до конца задания не меняется; не
-  хватило памяти Parakeet при загрузке или работе — один повтор на GigaAM (`model_fallback`, `out_of_memory`).
+- Правило `auto` (решения владельца 25.12 и 28.12.2026): Parakeet — если доступно не меньше `MEMORY_NEED[parakeet]`
+  при давлении памяти macOS «норма», не меньше порога плюс `PRESSURE_WARN_MARGIN` при «предупреждении» (на Mac
+  владельца уровень скачет между 1 и 2 и в обычной работе) и памяти у Mac больше `SMALL_MAC`. Иначе лёгкая модель,
+  без ожидания: TinyASR, а если она не готова или не знает языка задания (`auto`) — GigaAM этого языка (`light_for`).
+  Готова только одна модель — она. Выбранная модель пишется в `meta.json`; меняется она только при сбое
+  (`fallback_model`, `model_fallback`): Parakeet не хватило памяти — повтор на лёгкой; TinyASR упала — на GigaAM.
 - Термины (`core/terms.py`): настройка `hotwords` — общий список, `add --hotword` — свои термины задания, к ним —
   добытые из названия, описания, слайдов и файла `glossary.yaml`. Parakeet расшифровывает отрезки, где термин мог
-  прозвучать, ещё раз лучевым поиском с бустером слов (`core/local_asr.HOTWORD_BOOST`, замер — ADR 0009); GigaAM и
-  Krisp терминов при расшифровке не знают. После расшифровки любым движком похожие по звучанию слова исправляются
-  (`core/terms.correct`). Что применилось — `hotwords`, `terms` и `replacements` в `meta.json`.
+  прозвучать, ещё раз лучевым поиском с бустером слов (`core/local_asr.HOTWORD_BOOST`, замер — ADR 0009); TinyASR
+  получает названные людьми как подсказку своему лучевому поиску (ADR 0010); GigaAM и Krisp терминов при расшифровке
+  не знают. После расшифровки любым движком похожие по звучанию слова исправляются (`core/terms.correct`); уверенности
+  слов у TinyASR нет — её слова исправляются по более строгим порогам «уверенного» слова. Что применилось —
+  `hotwords`, `terms` и `replacements` в `meta.json`.
 """
 
 import re
@@ -51,15 +54,19 @@ AUTO, LOCAL, KRISP = "auto", "local", "krisp"
 ENGINES: Final[tuple[str, ...]] = (AUTO, LOCAL, KRISP)
 ON_FAILURE_LOCAL, ON_FAILURE_PAUSE = "local", "pause"
 FAILURES: Final[tuple[str, ...]] = (ON_FAILURE_LOCAL, ON_FAILURE_PAUSE)
-PARAKEET, GIGAAM, GIGAAM_MULTI = "parakeet", "gigaam", "gigaam-multi"
+PARAKEET, TINYASR, GIGAAM, GIGAAM_MULTI = "parakeet", "tinyasr", "gigaam", "gigaam-multi"
 # Модели на Mac (`setup --model`, `meta.json` `model`, `words.json` `engine`). Настройка `local_model` называет
 # семейство: `gigaam` — GigaAM для языка задания (`gigaam_for`), отдельного значения у Multilingual нет.
-MODELS: Final[tuple[str, ...]] = (PARAKEET, GIGAAM, GIGAAM_MULTI)
-SETTING_MODELS: Final[tuple[str, ...]] = (PARAKEET, GIGAAM)
-# `setup` без `--model`, `doctor` и подсказка `local_hint`: замер 28.12.2026 — GigaAM v4 точнее или в пределах 0,3 п. п.
+MODELS: Final[tuple[str, ...]] = (PARAKEET, TINYASR, GIGAAM, GIGAAM_MULTI)
+SETTING_MODELS: Final[tuple[str, ...]] = (PARAKEET, TINYASR, GIGAAM)
+# `setup` без `--model`, `doctor` и подсказка `local_hint`: TinyASR — лёгкая модель, GigaAM v4 — её запас.
+# Замер 28.12.2026 — GigaAM v4 точнее или в пределах 0,3 п. п.
 # от Multilingual на русском и английском при пике 1,7 ГБ против 4,1, поэтому Multilingual (3,1 ГБ весов) — по
 # желанию, для других языков.
-DEFAULT_MODELS: Final[tuple[str, ...]] = (PARAKEET, GIGAAM)
+DEFAULT_MODELS: Final[tuple[str, ...]] = (PARAKEET, TINYASR, GIGAAM)
+MODEL_NAMES: Final[dict[str, str]] = {
+    PARAKEET: "Parakeet", TINYASR: "TinyASR", GIGAAM: "GigaAM", GIGAAM_MULTI: "GigaAM Multilingual",
+}  # fmt: skip
 RU: Final = "ru"
 MODEL_AUTO: Final = "auto"
 MODEL_CHOICES: Final[tuple[str, ...]] = (MODEL_AUTO, *SETTING_MODELS)
@@ -79,8 +86,11 @@ CHOICES: Final[dict[str, tuple[str, ...]]] = {
 # память исчерпал). Пороги выбора `auto` — здесь же, одно место.
 GB: Final = 1 << 30
 # Замер 28.12.2026 (docs/adr/0009): пик GigaAM v4 1,3–1,7 ГБ — порог 2 ГБ как у v3; Multilingual v2 3,4–4,1 ГБ — 5 ГБ.
-MEMORY_NEED: Final[dict[str, int]] = {PARAKEET: 4 * GB, GIGAAM: 2 * GB, GIGAAM_MULTI: 5 * GB}
-SMALL_MAC: Final = 8 * GB  # памяти у Mac не больше — `auto` всегда берёт GigaAM: Parakeet загнал бы его в подкачку
+# TinyASR — 0,22–0,30 ГБ (docs/adr/0010) — порог 0,5 ГБ.
+MEMORY_NEED: Final[dict[str, int]] = {PARAKEET: 4 * GB, TINYASR: GB // 2, GIGAAM: 2 * GB, GIGAAM_MULTI: 5 * GB}
+SMALL_MAC: Final = (
+    8 * GB
+)  # памяти у Mac не больше — `auto` берёт лёгкую модель (`light_for`): Parakeet загнал бы его в подкачку
 # Давление памяти macOS (`kern.memorystatus_vm_pressure_level`): 1 — норма, 2 — предупреждение, 4 — критично.
 PRESSURE_NORMAL, PRESSURE_WARN, PRESSURE_CRITICAL = 1, 2, 4
 PRESSURE_WARN_MARGIN: Final = 1 * GB  # при «предупреждении» Parakeet нужно больше на этот запас
@@ -170,6 +180,8 @@ def model_meta(setting: str, lang: str = RU) -> dict[str, str]:
     языка задания), у `auto` — только `model_setting`: модель выберет шаг расшифровки по памяти (`pick_model`)."""
     if setting == PARAKEET:
         return {"model": PARAKEET, "model_setting": setting}
+    if setting == TINYASR:
+        return {"model": light_for(lang, (TINYASR,)), "model_setting": setting}
     if setting == GIGAAM:
         return {"model": gigaam_for(lang), "model_setting": setting}
     return {"model_setting": MODEL_AUTO}
@@ -224,24 +236,36 @@ def gigaam_for(lang: str | None) -> str:
     return GIGAAM if speaks(GIGAAM, lang) else GIGAAM_MULTI
 
 
+def light_for(lang: str | None, ready: Sequence[str]) -> str:
+    """Лёгкая модель задания: TinyASR, если она готова (`ready`) и знает язык, иначе GigaAM этого языка. Язык у
+    TinyASR ровно один — задание с `auto` достаётся GigaAM Multilingual, как и раньше."""
+    return TINYASR if TINYASR in ready and speaks(TINYASR, lang) else gigaam_for(lang)
+
+
 def candidates(setting: str, lang: str | None = None) -> tuple[str, ...]:
-    """Модели, которые может взять настройка `local_model` для задания на языке `lang`: у `auto` — Parakeet и GigaAM
-    этого языка, у ручного выбора — одна. `lang` None (язык ещё не известен: готов ли Mac вообще) — модели
-    настройки из `DEFAULT_MODELS` (русский и английский); Multilingual — по желанию, её отсутствие Mac не портит."""
-    gigaam = (GIGAAM,) if lang is None else (gigaam_for(lang),)
+    """Модели, которые может взять настройка `local_model` для задания на языке `lang`: у `auto` — Parakeet, TinyASR
+    и её запас GigaAM этого языка; у ручного выбора — одна (`tinyasr` на языке, которого она не знает, — GigaAM).
+    `lang` None (язык ещё не известен: готов ли Mac вообще) — модели настройки из `DEFAULT_MODELS`; Multilingual —
+    по желанию, её отсутствие Mac не портит."""
+    gigaam = GIGAAM if lang is None else gigaam_for(lang)
+    tiny = (TINYASR,) if lang is None or speaks(TINYASR, lang) else ()
     if setting == PARAKEET:
         return (PARAKEET,)
-    return gigaam if setting == GIGAAM else (PARAKEET, *gigaam)
+    if setting == GIGAAM:
+        return (gigaam,)
+    if setting == TINYASR:
+        return tiny or (gigaam,)
+    return (PARAKEET, *tiny, gigaam)
 
 
 def pick_model(setting: str, ready: Sequence[str], mem: Memory, lang: str = RU) -> str | None:
     """Модель задания по настройке `local_model` и языку задания (правило `auto` — в шапке модуля). `ready` —
     готовые модели. None — взять нечего (ни одна не готова)."""
-    light = gigaam_for(lang)
     if setting == PARAKEET:
         return PARAKEET
-    if setting == GIGAAM:
-        return light
+    if setting in (GIGAAM, TINYASR):
+        return light_for(lang, (setting,))
+    light = light_for(lang, ready)
     got = [m for m in (PARAKEET, light) if m in ready]
     if len(got) <= 1:
         return got[0] if got else None
@@ -252,6 +276,21 @@ def pick_model(setting: str, ready: Sequence[str], mem: Memory, lang: str = RU) 
     if margin is None or mem.available is None:
         return light
     return PARAKEET if mem.available >= MEMORY_NEED[PARAKEET] + margin else light
+
+
+def fallback_model(setting: str, model: str, lang: str, ready: Sequence[str], *, oom: bool) -> str | None:
+    """Чем повторить задание, когда модель `model` упала: только у `auto` (выбранная явно не подменяется).
+    Parakeet не хватило памяти (`oom`) — лёгкая модель (`light_for`); TinyASR упала по любой причине — GigaAM.
+    None — повторять нечем, ошибка остаётся."""
+    if setting != MODEL_AUTO:
+        return None
+    if model == PARAKEET and oom:
+        other = light_for(lang, ready)
+    elif model == TINYASR:
+        other = gigaam_for(lang)
+    else:
+        return None
+    return other if other in ready else None
 
 
 # Признаки нехватки памяти в последних строках stderr процесса расшифровки: MemoryError Python (код 3 процесса),

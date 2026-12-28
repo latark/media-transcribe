@@ -4,7 +4,9 @@
 - пакеты окружения расшифровки (`asr_setup.DEPS`, вида `имя==версия`) — с последней версией на PyPI
   (`https://pypi.org/pypi/<имя>/json`, поле `info.version`);
 - модели (`core/local_asr.MODEL_REPOS`) — закреплённая ревизия с головой репозитория на Hugging Face
-  (`https://huggingface.co/api/models/<репозиторий>`, поле `sha`).
+  (`https://huggingface.co/api/models/<репозиторий>`, поле `sha`);
+- библиотека TinyASR, с которой собран `tinyasr-cli` (`TINYASR_LIBRARY` — коммит копии в `tinyasr-cli/tinyasr/`), — с
+  головой репозитория на GitHub.
 
 Ничего не меняет: новая версия — повод поднять закрепление руками, прогнать тесты и замеры (ADR 0009). Пакеты
 самого проекта (`uv.lock`) сверяет dependabot (`.github/dependabot.yml`). Раз в неделю эту же команду гоняет
@@ -29,6 +31,9 @@ from .common import ssl_context
 
 PYPI: Final = "https://pypi.org/pypi/{}/json"
 HF_MODEL: Final = "https://huggingface.co/api/models/{}"
+GITHUB_HEAD: Final = "https://api.github.com/repos/{}/commits/HEAD"
+# Тот же коммит, что в `tinyasr-cli/tinyasr/COMMIT` (сверяет тест).
+TINYASR_LIBRARY: Final = ("dkaraush/tinyasr", "39021c5372df3d311c9968583c60331e03ab097b")
 TIMEOUT: Final = 20.0
 CURRENT: Final = "current"
 NEWER: Final = "newer"
@@ -39,7 +44,7 @@ type Fetch = Callable[[str], JSON]
 
 @dataclass(frozen=True)
 class Update:
-    kind: str  # package | model
+    kind: str  # package | model | library
     name: str
     pinned: str
     latest: str | None
@@ -89,6 +94,14 @@ def _model(model: str, repo: str, revision: str, fetch: Fetch) -> Update:
     return Update("model", name, revision, head, CURRENT if head == revision else NEWER)
 
 
+def _library(repo: str, revision: str, fetch: Fetch) -> Update:
+    try:
+        head = str(fetch(GITHUB_HEAD.format(repo))["sha"])
+    except (OSError, ValueError, KeyError, TypeError, urllib.error.URLError) as exc:
+        return Update("library", repo, revision, None, UNKNOWN, _why(exc))
+    return Update("library", repo, revision, head, CURRENT if head == revision else NEWER)
+
+
 def _why(exc: BaseException) -> str:
     text = str(exc).strip()
     return f"{type(exc).__name__}: {text}" if text else type(exc).__name__
@@ -97,6 +110,7 @@ def _why(exc: BaseException) -> str:
 def check(fetch: Fetch = fetch_json) -> list[Update]:
     found = [_package(pin, fetch) for pin in asr_setup.DEPS]
     found += [_model(m, repo, rev, fetch) for m, (repo, rev) in local_asr.MODEL_REPOS.items()]
+    found.append(_library(*TINYASR_LIBRARY, fetch))
     return found
 
 

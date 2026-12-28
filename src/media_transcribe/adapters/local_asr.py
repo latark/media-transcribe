@@ -13,6 +13,9 @@
 закрепления. Полная сверка sha256 (`verify`) — в `setup` и `doctor`; повторно файл читается, только если его размер
 или время изменения разошлись с отметкой.
 
+TinyASR считает не этот процесс, а бинарь `tinyasr-cli` (`adapters/tinyasr.py`): отметка `setup` хранит и его версию
+(`cli`), пакет языка, которого ещё нет, скачивается перед расшифровкой задания — это единственный выход в сеть.
+
 Процесс (`adapters/asr_worker.py`) идёт через `proc.run` — своя группа процессов, отмена и пауза его гасят — с
 `nice -n 19`: расшифровка не мешает остальной работе Mac. Ход процесс пишет строками JSON в файл, шаг читает новые
 строки на каждом опросе. Упал от нехватки памяти (`engine.out_of_memory`) — `OutOfMemory`: шаг решит, повторить ли
@@ -25,7 +28,7 @@ import hashlib
 import json
 import os
 import subprocess
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Final, cast
 
@@ -34,7 +37,7 @@ from ..core import engine
 from ..core import errors as E
 from ..core import local_asr as rules
 from ..core.errors import MTError, OutOfMemory
-from . import proc
+from . import proc, tinyasr
 
 WORKER: Final = Path(__file__).with_name("asr_worker.py")
 ASSETS: Final = Path(__file__).resolve().parent.parent / "assets" / "silero-vad"
@@ -140,6 +143,11 @@ class MacAsr:
                     return NOT_READY.format(model=model)
             except OSError:
                 return NOT_READY.format(model=model)
+        if model == engine.TINYASR and not (
+            tinyasr.installed(self.root, mark.get("cli"))
+            and all(tinyasr.unpacked(self.root, name).is_file() for name in rules.MODEL_FILES[model])
+        ):
+            return NOT_READY.format(model=model)
         return None
 
     def verify(self, model: str, cache: Path | None = None, known: Mapping[str, object] | None = None) -> str | None:
@@ -191,27 +199,20 @@ class MacAsr:
     ) -> JSON:
         out, progress = work / "words.json", work / "progress.jsonl"
         progress.touch()
+        if model == engine.TINYASR:
+            cmd = self._tinyasr(audio, work, ctx, hotwords, lang)
+        else:
+            cmd = self.command(
+                "transcribe", "--model", model, "--model-dir", str(self.snapshot(model)), "--audio", str(audio),
+                "--out", str(out), "--progress", str(progress), "--vad", str(VAD), "--vad-sha", VAD_SHA256,
+                "--lang", lang, *(arg for term in hotwords for arg in ("--hotword", term)),
+                cache=self.model_cache(model),
+            )  # fmt: skip
         reader = _Progress(progress, ctx)
-        cmd = self.command(
-            "transcribe", "--model", model, "--model-dir", str(self.snapshot(model)), "--audio", str(audio),
-            "--out", str(out), "--progress", str(progress), "--vad", str(VAD), "--vad-sha", VAD_SHA256, "--lang", lang,
-            *(arg for term in hotwords for arg in ("--hotword", term)),
-            cache=self.model_cache(model),
-        )  # fmt: skip
-        try:
-            done = proc.run(cmd, ctx, timeout=TIMEOUT, tick=reader.read)
-        except subprocess.TimeoutExpired:
-            raise MTError(E.INTERNAL, f"расшифровка на Mac не кончилась за {TIMEOUT / 3600:.0f} ч") from None
+        done = self._run(cmd, ctx, model, tick=reader.read)
         reader.read()
         if done.returncode != 0 or not out.is_file():
-            err = (done.stderr or "").strip()
-            tail = err.splitlines()
-            why = tail[-1][:300] if tail else f"код {done.returncode}"
-            message = f"расшифровка на Mac ({model}) не удалась: {why}"
-            oom = engine.out_of_memory(done.returncode, "\n".join(tail[-20:]))
-            if oom:
-                raise OutOfMemory(message, oom)
-            raise MTError(E.INTERNAL, message)
+            raise _failed(model, done)
         try:
             data = json.loads(out.read_text(encoding="utf-8"))
         except ValueError as exc:
@@ -219,6 +220,61 @@ class MacAsr:
         if not isinstance(data, dict):
             raise MTError(E.INTERNAL, "расшифровка на Mac: итог процесса — не объект")
         return data  # pyright: ignore[reportUnknownVariableType] — ответ процесса, а не тип
+
+    def _run(
+        self, cmd: list[str], ctx: StepContext, model: str, tick: Callable[[], None] | None = None
+    ) -> subprocess.CompletedProcess[str]:
+        try:
+            return proc.run(cmd, ctx, timeout=TIMEOUT, tick=tick)
+        except subprocess.TimeoutExpired:
+            raise MTError(E.INTERNAL, f"расшифровка на Mac не кончилась за {TIMEOUT / 3600:.0f} ч") from None
+        except OSError as exc:  # бинарь не той архитектуры, испорчен или пропал
+            raise MTError(E.INTERNAL, f"расшифровка на Mac ({model}) не запустилась: {exc}") from None
+
+    def _tinyasr(self, audio: Path, work: Path, ctx: StepContext, hotwords: Sequence[str], lang: str) -> list[str]:
+        """Всё, что нужно бинарю TinyASR до запуска: пакет языка и wav 16 кГц; вернёт команду."""
+        pack = rules.TINYASR_PACK_OF[lang]
+        self._pack(pack, ctx)
+        ctx.progress(None, "Готовлю звук для модели")
+        wav = work / "audio.wav"
+        done = self._run(tinyasr.wav_command(audio, wav), ctx, engine.TINYASR)
+        if done.returncode != 0:
+            raise _failed(engine.TINYASR, done)
+        return tinyasr.command(
+            self.root, pack=pack, lang=lang, audio=wav, out=work / "words.json",
+            progress=work / "progress.jsonl", hotwords=hotwords,
+        )  # fmt: skip
+
+    def _pack(self, pack: str, ctx: StepContext) -> None:
+        """Пакет языка распакован; нет — скачать в общий кэш, сверить sha256 с закреплённым и распаковать."""
+        name = rules.tinyasr_file(pack)
+        dest = tinyasr.unpacked(self.root, name)
+        if dest.is_file():
+            return
+        cache = self.model_cache(engine.TINYASR)
+        source = self.snapshot(engine.TINYASR, cache) / name
+        size, want = rules.TINYASR_PACKS[pack]
+
+        def intact() -> bool:
+            return source.is_file() and source.stat().st_size == size and sha256(source) == want
+
+        if not intact():
+            ctx.progress(None, f"Скачиваю пакет языка TinyASR {pack}")
+            force = ["--force"] if source.is_file() else []
+            cmd = self.command("fetch", "--model", engine.TINYASR, "--file", name, *force, cache=cache, offline=False)
+            done = self._run(cmd, ctx, engine.TINYASR)
+            if done.returncode != 0 or not intact():
+                raise _failed(engine.TINYASR, done)
+        tinyasr.unpack(source, dest)
+
+
+def _failed(model: str, done: subprocess.CompletedProcess[str]) -> MTError:
+    """Ошибка упавшего процесса по последней строке stderr; нехватка памяти — `OutOfMemory`."""
+    tail = (done.stderr or "").strip().splitlines()
+    why = tail[-1][:300] if tail else f"код {done.returncode}"
+    message = f"расшифровка на Mac ({model}) не удалась: {why}"
+    oom = engine.out_of_memory(done.returncode, "\n".join(tail[-20:]))
+    return OutOfMemory(message, oom) if oom else MTError(E.INTERNAL, message)
 
 
 class _Progress:

@@ -1,0 +1,62 @@
+# Обвязка TinyASR (`tinyasr-cli/`, GPL-3.0): на правки — тесты и сборка под macOS arm64, по тегу
+# `tinyasr-cli-v<версия>` — релиз с бинарём, лицензией и полным исходным кодом. `setup` берёт бинарь этого релиза
+# и сверяет sha256 с закреплённым (`core/local_asr.TINYASR_CLI_SHA256`).
+name: tinyasr-cli
+on:
+  pull_request:
+    branches: [main]
+    paths: ["tinyasr-cli/**", ".github/workflows/tinyasr-cli.yml"]
+  push:
+    tags: ["tinyasr-cli-v*"]
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  RUSTUP_TOOLCHAIN: 1.101.0
+jobs:
+  build:
+    if: github.ref_type != 'tag'
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - run: cargo test --release --locked
+        working-directory: tinyasr-cli
+      - run: cargo build --release --locked
+        working-directory: tinyasr-cli
+  release:
+    if: github.ref_type == 'tag'
+    runs-on: macos-26
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - name: тег совпадает с версией
+        run: grep -qx "version = \"${GITHUB_REF_NAME#tinyasr-cli-v}\"" tinyasr-cli/Cargo.toml
+      - name: тесты и сборка
+        working-directory: tinyasr-cli
+        run: |
+          cargo test --release --locked
+          cargo build --release --locked
+      - name: файлы релиза
+        run: |
+          mkdir dist
+          cp tinyasr-cli/target/release/tinyasr-cli dist/tinyasr-cli-aarch64-apple-darwin
+          cp tinyasr-cli/LICENSE dist/LICENSE
+          # Полный исходный код бинаря (GPL-3.0, раздел 6): папка обвязки вместе с исходниками всех зависимостей.
+          cp -R tinyasr-cli "dist/$GITHUB_REF_NAME"
+          rm -r "dist/$GITHUB_REF_NAME/target"
+          (cd "dist/$GITHUB_REF_NAME" && mkdir .cargo && cargo vendor --locked vendor > .cargo/config.toml)
+          tar -C dist -czf "dist/$GITHUB_REF_NAME-source.tar.gz" "$GITHUB_REF_NAME"
+          shasum -a 256 dist/tinyasr-cli-aarch64-apple-darwin | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: релиз
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sum=$(shasum -a 256 dist/tinyasr-cli-aarch64-apple-darwin | cut -d' ' -f1)
+          gh release create "$GITHUB_REF_NAME" --verify-tag --latest=false --title "$GITHUB_REF_NAME" \
+            --notes "Обвязка TinyASR для macOS arm64, GPL-3.0. sha256 бинаря: $sum" \
+            dist/tinyasr-cli-aarch64-apple-darwin dist/LICENSE "dist/$GITHUB_REF_NAME-source.tar.gz"

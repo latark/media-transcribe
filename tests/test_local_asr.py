@@ -309,6 +309,7 @@ def rec(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, small: dict[str, dict[s
     r = Recorder(tmp_path / "hub", small)
     monkeypatch.setattr(asr_setup, "_visible", r)
     monkeypatch.setattr(asr_setup, "_uv", lambda: "/bin/uv")
+    monkeypatch.setattr(rules, "TINYASR_CLI_SHA256", None)  # TinyASR в наборе по умолчанию — tests/test_tinyasr.py
     return r
 
 

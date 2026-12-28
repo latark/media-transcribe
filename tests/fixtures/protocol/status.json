@@ -7,7 +7,7 @@
   "response": {
     "ok": true,
     "result": {
-      "contract": "1.5",
+      "contract": "1.6",
       "queue": {
         "paused": false,
         "pause_reasons": [],

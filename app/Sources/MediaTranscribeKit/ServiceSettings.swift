@@ -113,12 +113,14 @@ public nonisolated enum KrispFailure {
 public nonisolated enum LocalModel {
   public static let auto = "auto"
   public static let parakeet = "parakeet"
+  public static let tinyasr = "tinyasr"
   public static let gigaam = "gigaam"
   /// GigaAM Multilingual v2 — модель задания не на русском и не на английском; значения настройки у неё нет.
   public static let gigaamMulti = "gigaam-multi"
   public static let choices: [(value: String, title: String)] = [
     (auto, "Авто (по свободной памяти и языку)"),
     (parakeet, "Parakeet v3 — быстрее, нужно ~3 ГБ памяти"),
+    (tinyasr, "TinyASR — самая лёгкая, ~0,3 ГБ памяти"),
     (gigaam, "GigaAM v4 — медленнее, ~2 ГБ памяти"),
   ]
 }
@@ -131,12 +133,14 @@ public nonisolated func jobEngineText(_ job: Job) -> String? {
   let name =
     switch job.model {
     case LocalModel.parakeet?: "Parakeet"
+    case LocalModel.tinyasr?: "TinyASR"
     case LocalModel.gigaam?: "GigaAM"
     case LocalModel.gigaamMulti?: "GigaAM Multilingual"
     case let other?: other
     case nil: ""
     }
-  let swap = job.modelFallback.map { ": Parakeet \($0.reason)" } ?? ""
+  let swap =
+    job.modelFallback.map { ": \($0.from == LocalModel.tinyasr ? "TinyASR" : "Parakeet") \($0.reason)" } ?? ""
   let base = name.isEmpty ? "на Mac" : "на Mac (\(name)\(swap))"
   guard let fallback = job.engineFallback else { return base }
   return "\(base) вместо Krisp: \(humanError(code: fallback.reason, message: fallback.message))"
@@ -172,7 +176,7 @@ public nonisolated func hotwordsText(_ terms: [String]) -> String { terms.joined
 
 /// Подпись под полем терминов.
 public nonisolated let hotwordsHintText =
-  "Имена, названия, английские слова через запятую. Parakeet ищет их при расшифровке; после любого движка похожие по звучанию слова исправляются."
+  "Имена, названия, английские слова через запятую. Parakeet и TinyASR учитывают их при расшифровке; после любого движка похожие по звучанию слова исправляются."
 
 /// Сайты из поля ввода: через запятую, пробел или с новой строки; пустое — ничего. Из каждого адреса убираются
 /// схема (`https://`), путь, запрос, порт и точка в конце; регистр — нижний.

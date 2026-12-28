@@ -152,9 +152,8 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 — по стр�
                           "krisp — только Krisp; без флага — по настройке engine")  # fmt: skip
     add.add_argument("--hotword", action="append", metavar="ТЕРМИН",
                      help="термин этого задания (имя, название, англ. слово); флаг повторяется, к ним добавятся "
-                          "общие из настройки hotwords. Parakeet ищет их при расшифровке; после любого движка "
-                          "похожие по "
-                          "звучанию слова исправляются (любым движком)")  # fmt: skip
+                          "общие из настройки hotwords. Parakeet и TinyASR учитывают их при расшифровке; после "
+                          "любого движка похожие по звучанию слова исправляются")  # fmt: skip
     add.add_argument("--again", action="store_true", help="готовое задание с той же ссылкой — сделать заново")
     add.add_argument("--wait", action="store_true",
                      help="ждать конца задания (события службы): ход — в stderr, в конце путь к папке результата "
@@ -232,11 +231,13 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 — по стр�
         "engine (auto — Krisp, если подключён, иначе на Mac; local — всегда на Mac; krisp — только Krisp), "
         "krisp_failure (что делать, когда Krisp отказал, при engine auto: local — расшифровать на Mac с пометкой; "
         "pause — пауза очереди), local_model (auto — по свободной памяти и языку задания в начале расшифровки; "
-        "parakeet — быстрее, до ~3 ГБ памяти; gigaam — медленнее: GigaAM v4 для русского и английского, до 2 ГБ, "
-        "GigaAM Multilingual для остальных языков, до ~5 ГБ), hotwords (общие термины через запятую, например "
-        "Kubernetes,Claude Code: имена, названия, английские слова; Parakeet ищет их при расшифровке, "
-        "после любого движка похожие по звучанию слова исправляются), krisp_vocabulary (on — слова терминов "
-        "уходят в словарь Krisp; off — по умолчанию: действие словаря на загруженные файлы не подтверждено). "
+        "parakeet — точнее на английском, до ~3 ГБ памяти; tinyasr — TinyASR, до 0,3 ГБ памяти; gigaam — GigaAM v4 "
+        "для русского и английского, до 2 ГБ, GigaAM Multilingual для остальных языков, до ~5 ГБ; auto берёт "
+        "parakeet, при нехватке памяти — tinyasr, а если она не готова или упала — gigaam), "
+        "hotwords (общие термины через запятую, например Kubernetes,Claude Code: имена, названия, английские "
+        "слова; Parakeet и TinyASR учитывают их при расшифровке, после любого движка похожие по звучанию слова "
+        "исправляются), krisp_vocabulary (on — слова терминов уходят в словарь Krisp; off — по умолчанию: действие "
+        "словаря на загруженные файлы не подтверждено). "
         "Пусто — вернуть умолчание.",
     )
     st_cmd.add_argument(
@@ -253,11 +254,11 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 — по стр�
         description="Независимые проверки с итогом ok, warn, fail или off (не подключено: Krisp, мост — не сбой); "
         f"служба не нужна. Код выхода 0 — fail нет, {EXIT_DOCTOR_FAIL} — есть. "
         "Ничего не меняет; ключ Krisp — только наличие записи в Связке. С --updates — только сверка закреплённых "
-        "версий расшифровки на Mac с PyPI и Hugging Face (нужна сеть, код выхода 0 при любом итоге).",
+        "версий расшифровки на Mac с PyPI, Hugging Face и GitHub (нужна сеть, код выхода 0 при любом итоге).",
     )
     doc.add_argument("--updates", action="store_true",
-                     help="есть ли новее пакеты окружения расшифровки (parakeet-mlx, onnx-asr, onnxruntime) и "
-                          "ревизии моделей; только отчёт, ничего не ставит")  # fmt: skip
+                     help="есть ли новее пакеты окружения расшифровки (parakeet-mlx, onnx-asr, onnxruntime), "
+                          "ревизии моделей и библиотека TinyASR; только отчёт, ничего не ставит")  # fmt: skip
     _json_flag(doc)
 
     su = sub.add_parser(
@@ -270,9 +271,13 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 — по стр�
     )
     su.add_argument("--model", choices=list(engine.MODELS), action="append",
                     help="только эта модель (можно несколько раз); без флага — parakeet (~6 мин на час звука, "
-                         "до ~3 ГБ памяти, 25 европейских языков) и gigaam (GigaAM v4, русский и английский, до 2 ГБ); "
-                         "по желанию gigaam-multi (GigaAM Multilingual v2, ещё 19 языков, до ~5 ГБ памяти, 3,1 ГБ "
+                         "до ~3 ГБ памяти, 25 европейских языков), tinyasr (до 0,3 ГБ, пакеты русского и английского "
+                         "по ~33 МБ, остальные языки докачиваются по заданию) и gigaam (запас TinyASR: GigaAM v4, "
+                         "русский и английский, до 2 ГБ); по желанию "
+                         "gigaam-multi (GigaAM Multilingual v2, ещё 19 языков, до ~5 ГБ памяти, 3,1 ГБ "
                          "весов); модель задания выбирают настройка local_model и язык задания")  # fmt: skip
+    su.add_argument("--build-tinyasr", action="store_true",
+                    help="собрать бинарь tinyasr-cli из исходников (нужен Rust), а не скачивать из релиза")  # fmt: skip
     su.add_argument("--pot", action="store_true",
                     help="ещё генератор PO-токенов YouTube (bgutil на Deno): реже проверка «вы не бот»; "
                          "по желанию")  # fmt: skip
@@ -426,7 +431,7 @@ def run_setup(args: argparse.Namespace) -> int:
         print(line, file=sys.stderr, flush=True)
 
     try:
-        res = asr_setup.setup(MacAsr(asr_root()), args.model or [], say)
+        res = asr_setup.setup(MacAsr(asr_root()), args.model or [], say, build=args.build_tinyasr)
         if args.pot:
             res["pot"] = setup_pot(Pot(asr_root()), say)
     except MTError as err:

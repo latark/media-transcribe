@@ -33,16 +33,20 @@ public nonisolated struct EngineFallback: Codable, Sendable, Equatable {
   /// Код отказа Krisp (`NOT_LOGGED_IN`, `NO_BRIDGE`…).
   public var reason: String
   public var message: String
+  /// Что заменено: `krisp` или модель (`parakeet`, `tinyasr`); у старой службы может не быть.
+  public var from: String?
 
-  public init(reason: String, message: String = "") {
+  public init(reason: String, message: String = "", from: String? = nil) {
     self.reason = reason
     self.message = message
+    self.from = from
   }
 
   public init(from decoder: any Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
     reason = c.lenient(String.self, .reason) ?? ""
     message = c.lenient(String.self, .message) ?? ""
+    from = c.lenient(String.self, .from)
   }
 }
 
@@ -128,11 +132,11 @@ public nonisolated struct Job: Codable, Sendable, Equatable, Identifiable {
   public var side: JobSide?
   /// Движок расшифровки (`krisp` или `local`); пока шаг звука не выбрал его или у старой службы — `nil`.
   public var engine: String?
-  /// Модель на Mac (`parakeet`, `gigaam`, `gigaam-multi`), если движок `local`.
+  /// Модель на Mac (`parakeet`, `tinyasr`, `gigaam`, `gigaam-multi`), если движок `local`.
   public var model: String?
   /// Krisp отказал — задание расшифровано на Mac; иначе `nil`.
   public var engineFallback: EngineFallback?
-  /// Parakeet не хватило памяти — задание дорасшифровано GigaAM (`reason` — почему); иначе `nil`.
+  /// Модель заменена посреди задания (`from` — какая, `reason` — почему); иначе `nil`.
   public var modelFallback: EngineFallback?
 
   /// Обязателен только `id`; остальное — с умолчаниями, чтобы лишнее или пропавшее поле не роняло список.

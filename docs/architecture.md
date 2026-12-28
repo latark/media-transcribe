@@ -23,7 +23,8 @@
 | 0006 | Cookies YouTube — через мост (`youtube.cookies`) во временный `cookies.txt`; чтение папки Chrome отклонено (macOS блокирует службу). |
 | 0007 | Репозиторий публичный на время разработки; в нём только синтетика. Пересмотр — при первой рабочей версии. |
 | 0008 | Реестр «уже расшифровывали» — отдельная таблица `registry`; повтор по ключу — сразу, похожее по названию и длительности — пауза до решения; только с `add.check` (приложение, CLI), expert-corpus не задет. Отпечаток звука — нет: нужна закачка. |
-| 0009 | По умолчанию расшифровка на Mac локальной моделью (Parakeet v3 или GigaAM v4; для других языков — Multilingual v2), Krisp — необязательная разгрузка; движок (`auto`/`local`/`krisp`), реакция на сбой Krisp и модель — настройки. Раздел «Движок расшифровки». |
+| 0009 | По умолчанию расшифровка на Mac локальной моделью (Parakeet v3; запасные — 0010), Krisp — необязательная разгрузка; движок (`auto`/`local`/`krisp`), реакция на сбой Krisp и модель — настройки. Раздел «Движок расшифровки». |
+| 0010 | Запасная модель на Mac — TinyASR (обвязка `tinyasr-cli/`, GPL-3.0, отдельным процессом), GigaAM v4 — резерв; для других языков при `auto` речи — Multilingual v2. |
 
 ## Слои
 
@@ -195,7 +196,7 @@ done → cancelled (переделка: add --again, add с check)
 
 ## Формат результата
 
-`words.json` — `{"engine": "krisp|subtitles|parakeet|gigaam|gigaam-multi", "language": "ru", "duration": сек, "speakers": {"1": "Имя"},
+`words.json` — `{"engine": "krisp|subtitles|parakeet|tinyasr|gigaam|gigaam-multi", "language": "ru", "duration": сек, "speakers": {"1": "Имя"},
 "words": [{"w": "слово", "s": начало_сек, "e": конец_сек, "sp": "1"}]}`. Ключ спикера — раздел «Спикеры».
 `transcript.md` — абзацы по спикеру, метка `**Имя | ЧЧ:ММ:СС**` в начале каждого абзаца и не реже раза в 60 с.
 Формат `transcript.md` читают клиенты (expert-corpus): он не меняется без причины.
@@ -227,9 +228,10 @@ ADR [0009](adr/0009-local-engine-default.md). Выбор — `core/engine.py` (�
 1. Выбирает модель (`engine.pick_model`, 25.12.2026): явная настройка — она; `auto` — по памяти
    (`MacAsr.memory`: доступно = free + inactive + speculative + purgeable из `vm_stat`, `hw.memsize`,
    `kern.memorystatus_vm_pressure_level`). Parakeet — если доступно ≥ 4 ГБ и давление в норме (при «предупреждении»
-   +1 ГБ запаса; «критично» или не прочиталось — GigaAM); Mac ≤ 8 ГБ — всегда GigaAM; готова одна модель — она.
-   Выбор пишется в `meta.json` (`model`) один раз, повтор шага его не меняет.
-2. Ждёт свободной памяти для выбранной модели: Parakeet — 4 ГБ, GigaAM v4 — 2 ГБ, Multilingual — 5 ГБ (`engine.MEMORY_NEED`). Подпись
+   +1 ГБ запаса; «критично» или не прочиталось — лёгкая); Mac ≤ 8 ГБ — всегда лёгкая; готова одна модель — она.
+   Лёгкая (`engine.light_for`, ADR [0010](adr/0010-tinyasr-fallback.md)) — TinyASR, если готова и знает язык задания,
+   иначе GigaAM этого языка. Выбор пишется в `meta.json` (`model`) один раз, повтор шага его не меняет.
+2. Ждёт свободной памяти для выбранной модели: Parakeet — 4 ГБ, TinyASR — 0,5 ГБ, GigaAM v4 — 2 ГБ, Multilingual — 5 ГБ (`engine.MEMORY_NEED`). Подпись
    шага — «Жду свободной памяти: нужно 4 ГБ, свободно 1.0 ГБ», отмена и пауза работают. На M3 с 16 ГБ замер без
    этого кончился нехваткой памяти.
 3. Запускает `adapters/asr_worker.py` в окружении `<MT_ASR>/asr-venv` (Python 3.12, ставит `media-transcribe
@@ -243,10 +245,17 @@ ADR [0009](adr/0009-local-engine-default.md). Выбор — `core/engine.py` (�
    `words.json` той же схемы, что у Krisp: `engine` — имя модели, один спикер «Спикер 1» (спикеров модель не
    различает, [improvements.md](improvements.md), п. 20). Проверка качества та же.
 
-5. Parakeet упал от нехватки памяти (`OutOfMemory`: код 3 процесса, признаки в stderr или смерть от сигнала,
-   `engine.out_of_memory`) — шаг один раз повторяется на GigaAM, в `meta.json` — `model_fallback {from, reason,
-   message, at}`, уведомление `warning`. Только при `auto` и готовой GigaAM: явный `parakeet` — выбор владельца,
-   задание падает с этой ошибкой.
+5. Замена упавшей модели (`engine.fallback_model`), только при `auto`: Parakeet упал от нехватки памяти
+   (`OutOfMemory`: код 3 процесса, признаки в stderr или смерть от сигнала, `engine.out_of_memory`) — шаг
+   повторяется на лёгкой; TinyASR упала с любой ошибкой или перестала быть готовой — на GigaAM. В `meta.json` —
+   `model_fallback {from, to, reason, message, at}` (`from` — первая из упавших), уведомление `warning`. Явная
+   модель — выбор владельца, задание падает с этой ошибкой.
+
+TinyASR (`adapters/tinyasr.py`) — не в `asr-venv`: ffmpeg делает из записи wav 16 кГц моно, его читает программа
+`<MT_ASR>/tinyasr/bin/tinyasr-cli` (исходники и лицензия — `tinyasr-cli/`, релиз или `setup --build-tinyasr`).
+VAD и нарезку по предложениям до 20 с делает сама библиотека; выход и ход — те же JSON, что у процесса модели.
+Пакеты `.gz` из кэша распаковываются в `<MT_ASR>/tinyasr/<ревизия>/`; пакет языка не из набора по умолчанию
+скачивается при первом задании.
 
 Веса — в общем кэше Hugging Face (`adapters/local_asr.hub_cache`: `HF_HUB_CACHE` → `HF_HOME/hub` →
 `~/.cache/huggingface/hub`), ревизии и sha256 закреплены в `core/local_asr.py` (`MODEL_REPOS`, `MODEL_FILES`).
@@ -304,6 +313,11 @@ Parakeet — `confidence` токенов, GigaAM — `logprobs` onnx-asr; у с�
 
 **Что остаётся для проверки и отката** — в `meta.json`: `terms` (`{term, source}`) и `replacements`
 (`{was, became, at, term, source, score, confidence?}`).
+
+**TinyASR** (ADR [0010](adr/0010-tinyasr-fallback.md)) получает подсказкой декодеру только термины, названные людьми
+(`job`, `settings`, `glossary`): она действует на всю запись, добытые автоматически не замерены. Уверенности слов у
+неё нет, поэтому исправление после неё идёт по порогам «уверенного» слова — строже: без скидки 0,07 и без замены
+русского слова добытым латинским термином.
 
 **Словарь на Parakeet.** Кусок расшифровывается жадным поиском без словаря; затем только отрезки, где по звучанию
 мог прозвучать термин, а исправление по тексту его не берёт (`terms.redo_windows`: сходство ≥ 0,75, у неуверенных

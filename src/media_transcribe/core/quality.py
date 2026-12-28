@@ -57,7 +57,7 @@ COVER_FLOOR_SECONDS: Final = 15.0
 GAP_SECONDS: Final = 15.0
 GAP_JOIN: Final = 5.0
 # Движки, у которых проверяется покрытие: Krisp и локальные модели (`core/engine.py`). У субтитров — нет (шапка).
-COVERED: Final = frozenset({"krisp", "parakeet", "gigaam", "gigaam-multi"})
+COVERED: Final = frozenset({"krisp", "parakeet", "tinyasr", "gigaam", "gigaam-multi"})
 
 
 class Piece(NamedTuple):
