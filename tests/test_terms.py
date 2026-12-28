@@ -2,6 +2,8 @@
 
 from typing import Any
 
+import pytest
+
 from media_transcribe.core import terms as T
 
 
@@ -69,7 +71,7 @@ def test_candidate_times() -> None:
 def test_extract_names_abbreviations_latin() -> None:
     text = "Разбираем Claude Code. Гость — Андрей Куклин, ЕФРСБ и https://x.example/y. Просто слова."
     assert T.extract(text) == ["Claude", "Code", "Андрей", "Куклин", "ЕФРСБ"]
-    assert T.extract("This is a plain English sentence about Docker and GitHub.") == ["English", "Docker", "GitHub"]
+    assert T.extract("This is a plain English sentence about Docker and GitHub.") == ["GitHub"]
 
 
 def test_glossary_takes_canonical_only() -> None:
@@ -107,3 +109,38 @@ def test_auto_latin_term_keeps_confident_russian_word() -> None:
 
 def test_extract_ignores_capital_headings() -> None:
     assert T.extract("КАК КУПИТЬ УЧАСТОК\nплощадка ЕФРСБ") == ["ЕФРСБ"]
+
+
+@pytest.mark.parametrize(
+    ("text", "term"),
+    [
+        ("пишем в постгрес сейчас", "Postgres"),
+        ("переезд к кубернетес начался", "Kubernetes"),
+        ("постгрес — отличная база", "Postgres"),
+    ],
+)
+def test_auto_latin_term_never_replaces_confident_russian_window(text: str, term: str) -> None:
+    words = _words(text, c=0.95)
+    got, log = T.correct(words, [T.Term(term, "slides")])
+    assert (got, log) == (words, [])
+
+
+def test_replacement_keeps_service_words_and_dashes() -> None:
+    assert _correct("пишем в постгрес сейчас", "Postgres") == "пишем в Postgres сейчас"
+    assert _correct("переезд к кубернетес начался", "Kubernetes") == "переезд к Kubernetes начался"
+    assert _correct("постгрес — отличная база", "Postgres") == "Postgres — отличная база"
+    assert _correct("зель токанд работает", "Зельтоканд") == "Зельтоканд работает"
+
+
+def test_title_case_line_gives_no_names() -> None:
+    assert T.extract("ЕФРСБ и Обсидиан") == ["ЕФРСБ", "Обсидиан"]
+    assert T.extract("How to Build Agents") == []
+    assert T.extract("Как Настроить Свой Сервер\nЗдесь выступает Куклин.") == ["Куклин"]
+    assert T.extract("How to Build Agents With LangGraph") == ["LangGraph"]
+
+
+def test_long_transcript_scan_skips_hopeless_pairs() -> None:
+    """Отсечение по длине и обрыв счёта не меняют итог."""
+    assert T.similarity(("abc",), ("abcdefghij",), 0.85) == 0.0
+    assert T.similarity(("pastgres",), ("pastgres",), 0.85) == 1.0
+    assert T.similarity(("vpastgres",), ("pastgres",), 0.85) == T.similarity(("vpastgres",), ("pastgres",))

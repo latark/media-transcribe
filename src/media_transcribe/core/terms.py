@@ -14,8 +14,10 @@
 """
 
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from bisect import bisect_left
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Any, Final
 
 # --- ключ звучания ---
@@ -64,6 +66,7 @@ def _spell(word: str) -> str:
     return "".join(_CYR.get(ch, ch) for ch in word)
 
 
+@lru_cache(maxsize=1 << 16)
 def keys(text: str) -> tuple[str, ...]:
     """Ключи звучания слова или фразы (пробелы и знаки не в счёт). Латиница даёт два прочтения: по буквам и
     по-английски."""
@@ -98,7 +101,11 @@ def _cost_gap(a: str) -> float:
     return 0.6 if a in _VOWELS else 1.0
 
 
-def _distance(a: str, b: str) -> float:
+_GAP_MIN: Final = 0.6  # самая дешёвая вставка: разница длин ключей на неё даёт нижнюю границу расстояния
+
+
+def _distance(a: str, b: str, limit: float) -> float:
+    """Взвешенное расстояние; больше `limit` — счёт обрывается (`inf`)."""
     prev = [0.0]
     for ch in b:
         prev.append(prev[-1] + _cost_gap(ch))
@@ -106,19 +113,66 @@ def _distance(a: str, b: str) -> float:
         cur = [prev[0] + _cost_gap(x)]
         for j, y in enumerate(b, start=1):
             cur.append(min(prev[j] + _cost_gap(x), cur[j - 1] + _cost_gap(y), prev[j - 1] + _cost_sub(x, y)))
+        if min(cur) > limit:
+            return float("inf")
         prev = cur
     return prev[-1]
 
 
-def similarity(a: Sequence[str], b: Sequence[str]) -> float:
-    """Лучшее сходство двух наборов ключей, 0…1."""
+def similarity(a: Sequence[str], b: Sequence[str], floor: float = 0.0) -> float:
+    """Лучшее сходство двух наборов ключей, 0…1. Ниже `floor` точное значение не нужно и не считается (0)."""
     best = 0.0
     for x in a:
         for y in b:
             size = max(len(x), len(y))
-            if size:
-                best = max(best, 1.0 - _distance(x, y) / size)
+            if not size:
+                continue
+            limit = (1.0 - max(best, floor)) * size + 1e-9
+            if abs(len(x) - len(y)) * _GAP_MIN > limit:
+                continue
+            score = 1.0 - _distance(x, y, limit) / size
+            if score > best and score >= floor - 1e-9:
+                best = score
     return best
+
+
+# согласные с парной звонкой/глухой — один бит: замена внутри пары дешёвая
+_CLASS: Final = {c: 1 << (ord(_FINAL_DEVOICE.get(c, c)) % 128) for c in "bcdfghjklmnpqrstvwxzčšž" if c not in _VOWELS}
+
+
+def _mask(key: str) -> int:
+    out = 0
+    for ch in key:
+        out |= _CLASS.get(ch, 0)
+    return out
+
+
+class _Index:
+    """Отбор терминов, которые вообще могут дотянуть до порога, — дёшево, до расстояния. Нижняя граница расстояния:
+    разница длин на самую дешёвую вставку и согласные, которых нет в другом ключе (каждая стоит не меньше 1)."""
+
+    def __init__(self, keys_of: Sequence[Sequence[str]]) -> None:
+        self.entries = sorted((len(k), _mask(k), i) for i, group in enumerate(keys_of) for k in group)
+        self.seen: dict[tuple[str, float], frozenset[int]] = {}
+
+    def near(self, key: str, floor: float) -> frozenset[int]:
+        got = self.seen.get((key, floor))
+        if got is None:
+            size, mask, share = len(key), _mask(key), 1.0 - floor
+            # ключ термина длиннее `size / floor` или короче допустимой разницы длин до порога не дотянет
+            lo = bisect_left(self.entries, (int(size * (1 - share / _GAP_MIN)),))
+            hi = bisect_left(self.entries, (int(size / (1 - share / _GAP_MIN)) + 2,))
+            found: set[int] = set()
+            for length, other, i in self.entries[lo:hi]:
+                limit = share * max(length, size) + 1e-9
+                if (
+                    abs(length - size) * _GAP_MIN <= limit
+                    and (mask & ~other).bit_count() <= limit
+                    and (other & ~mask).bit_count() <= limit
+                ):
+                    found.add(i)
+            got = self.seen[key, floor] = frozenset(found)
+        return got
 
 
 # --- обычные слова и окончания ---
@@ -146,13 +200,14 @@ _ENDINGS: Final = ("ами", "ями", "ого", "ему", "ому", "ыми", "
 _CYRILLIC: Final = re.compile(r"[а-яё]", re.IGNORECASE)
 
 
-def stems(word: str) -> list[tuple[str, str]]:
+@lru_cache(maxsize=1 << 16)
+def stems(word: str) -> tuple[tuple[str, str], ...]:
     """Возможные деления слова на основу и окончание, включая целое слово с пустым окончанием."""
     out = [(word, "")]
     low = word.lower()
     if _CYRILLIC.search(word):
         out += [(word[: -len(e)], word[-len(e) :]) for e in _ENDINGS if low.endswith(e) and len(low) - len(e) >= 3]
-    return out
+    return tuple(out)
 
 
 def _fold(s: str) -> str:
@@ -179,6 +234,11 @@ SHORT_THRESHOLD: Final = 0.9
 CANDIDATE: Final = 0.75  # кандидат для повторной расшифровки куска
 CANDIDATE_LOW: Final = 0.55  # то же у слова с низкой уверенностью
 EXPLICIT: Final = frozenset({"job", "settings", "glossary"})
+# служебные слова: замена окна из нескольких слов их не съедает (если их нет в самом термине)
+SERVICE: Final = frozenset(
+    "в во на к ко с со у о об от до по за из для и а но не ни да то же бы ли при под над про без или что как "  # noqa: SIM905
+    "the a an of to in on for and or is at by with".split()
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -214,30 +274,42 @@ def _restyle(term: str, was: str) -> str:
     return term
 
 
-def _forms(term: Term, body: str) -> Iterable[tuple[str, tuple[str, ...], tuple[str, ...]]]:
-    """(на что менять, ключи слова, ключи термина) — как есть и по основам с сохранением окончания слова."""
-    yield term.text, keys(body), keys(term.text)
-    last = term.text.split()[-1]
-    if not (last[:1].isupper() or term.source == "glossary"):
-        return  # обычное слово-термин («модель») сравнивается только целиком: иначе «модуле» → «моделье»
-    if not _CYRILLIC.search(last) or not _CYRILLIC.search(body):
-        return
-    head = term.text[: len(term.text) - len(last)]
-    term_stems = {s for s, e in stems(last) if len(e) <= 1}
-    for stem, ending in stems(body):
-        if not ending:
-            continue
-        for base in term_stems:
-            yield head + base + ending, keys(stem), keys(head + base)
+@dataclass(frozen=True, slots=True)
+class _Prepared:
+    """Термин с посчитанными ключами — один раз на весь проход по расшифровке."""
+
+    term: Term
+    parts: tuple[str, ...]
+    whole: tuple[str, ...]
+    bases: tuple[tuple[str, tuple[str, ...]], ...]  # основы, к которым приставляется окончание слова
 
 
-def _score(term: Term, body: str) -> tuple[float, str, int]:
-    """(сходство, замена, длина ключа термина) — лучшая форма."""
-    best = (0.0, term.text, 0)
-    for text, mine, theirs in _forms(term, body):
-        s = similarity(mine, theirs)
-        if s > best[0] + 1e-9:
-            best = (s, text, min((len(k) for k in theirs), default=0))
+def _prepare(term: Term) -> _Prepared:
+    parts = tuple(term.text.split())
+    last = parts[-1]
+    bases: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    # обычное слово-термин («модель») сравнивается только целиком: иначе «модуле» → «моделье»
+    if (last[:1].isupper() or term.source == "glossary") and _CYRILLIC.search(last):
+        head = term.text[: len(term.text) - len(last)]
+        found = dict.fromkeys(head + s for s, e in stems(last) if len(e) <= 1)
+        bases = tuple((base, keys(base)) for base in found)
+    return _Prepared(term, parts, keys(term.text), bases)
+
+
+def _score(
+    p: _Prepared, mine: tuple[str, ...], endings: Sequence[tuple[str, tuple[str, ...]]], floor: float
+) -> tuple[float, str, int]:
+    """(сходство, замена, длина ключа термина) — лучшая форма: термин как есть или основа с окончанием слова."""
+    best = (0.0, p.term.text, 0)
+    s = similarity(mine, p.whole, floor)
+    if s:
+        best = (s, p.term.text, min(map(len, p.whole), default=0))
+    if p.bases:
+        for ending, stem in endings:
+            for base, theirs in p.bases:
+                s = similarity(stem, theirs, max(floor, best[0]))
+                if s > best[0] + 1e-9:
+                    best = (s, base + ending, min(map(len, theirs), default=0))
     return best
 
 
@@ -258,56 +330,106 @@ def _confidence(window: Sequence[Mapping[str, Any]]) -> float | None:
     return min(got) if got else None
 
 
-def _windows(words: Sequence[Mapping[str, Any]], term_words: int) -> Iterable[tuple[int, int, str]]:
-    """Окна из 1…(слов в термине + 1) подряд идущих слов одного спикера: (начало, размер, текст без краёв)."""
+def _windows(words: Sequence[Mapping[str, Any]], longest: int) -> Iterable[tuple[int, int, str]]:
+    """Окна из 1…`longest` подряд идущих слов одного спикера: (начало, размер, текст без краёв)."""
+    split = [_split_punct(str(w["w"])) for w in words]
     for i in range(len(words)):
-        for n in range(1, term_words + 2):
-            part = words[i : i + n]
-            if len(part) < n or any(w.get("sp") != part[0].get("sp") for w in part):
-                break
-            if any(_split_punct(str(w["w"]))[2] for w in part[:-1]):
+        for n in range(1, longest + 1):
+            end = i + n - 1
+            if end >= len(words) or words[end].get("sp") != words[i].get("sp") or not split[end][1]:
+                break  # конец записи, другой спикер или «слово» из одних знаков (тире)
+            if n > 1 and (split[end - 1][2] or split[end][0]):
                 break  # знак препинания внутри — это не один термин
-            _, first, _ = _split_punct(str(part[0]["w"]))
-            if not first:
+            yield i, n, " ".join(core for _, core, _ in split[i : end + 1])
+
+
+@dataclass(frozen=True, slots=True)
+class _Hit:
+    start: int
+    size: int
+    tokens: tuple[str, ...]
+    prepared: _Prepared
+    score: float
+    text: str
+    key: int  # длина ключа термина
+    confidence: float | None
+
+
+def _scan(
+    words: Sequence[Mapping[str, Any]], terms: Sequence[Term], floor: Callable[[float | None], float]
+) -> Iterable[_Hit]:
+    """Пары «окно — термин» со сходством не ниже `floor(уверенность окна)`, где термин ещё не написан как надо.
+    Внешний цикл — по окнам: ключи и проверки окна считаются один раз, а не на каждый термин."""
+    prepared = [_prepare(t) for t in terms]
+    known = [p.parts for p in prepared]
+    longest = max((len(p.parts) for p in prepared), default=-1) + 1
+    index = _Index([[*p.whole, *(k for _, theirs in p.bases for k in theirs)] for p in prepared])
+    for i, n, body in _windows(words, longest):
+        tokens = tuple(body.split())
+        if all(_fold(t) in COMMON for t in tokens):
+            continue
+        conf = _confidence(words[i : i + n])
+        low = floor(conf)
+        mine = keys(body)
+        endings = [(e, keys(stem)) for stem, e in stems(body) if e] if _CYRILLIC.search(body) else []
+        holds: bool | None = None
+        near: set[int] = set()
+        for key in (*mine, *(k for _, stem in endings for k in stem)):
+            near |= index.near(key, low)
+        for p in (prepared[t] for t in sorted(near)):
+            if n > len(p.parts) + 1:
+                continue
+            score, text, key = _score(p, mine, endings, low)
+            if not score or score < low:
+                continue
+            if n == len(p.parts) and all(same_word(x, y) for x, y in zip(tokens, p.parts, strict=True)):
+                continue  # уже написано верно (в нужной форме)
+            if holds is None:
+                holds = _holds(tokens, known)
+            if holds:
                 break
-            body = " ".join(_split_punct(str(w["w"]))[1] for w in part)
-            yield i, n, body
+            yield _Hit(i, n, tokens, p, score, text, key, conf)
+
+
+def _doubtful(confidence: float | None) -> bool:
+    return confidence is not None and confidence < LOW_CONFIDENCE
+
+
+def _eats_words(tokens: Sequence[str], parts: Sequence[str]) -> bool:
+    """Замена окна проглотила бы служебное слово, которого нет в термине, или склеивала бы с обычным словом."""
+    if len(tokens) < 2:
+        return False
+    own = {_fold(p) for p in parts}
+    other = [t for t in map(_fold, tokens) if t not in own]
+    banned = COMMON | SERVICE if len(tokens) > len(parts) else SERVICE
+    return any(t in banned for t in other)
 
 
 def matches(words: Sequence[Mapping[str, Any]], terms: Sequence[Term]) -> list[Match]:
     """Кандидаты замены, прошедшие пороги, без пересечений: лучшие по сходству — первыми."""
-    known = [t.text.split() for t in terms]
     found: list[Match] = []
-    for term in terms:
-        for i, n, body in _windows(words, len(term.text.split())):
-            tokens = body.split()
-            if len(tokens) == len(term.text.split()) and all(
-                same_word(x, y) for x, y in zip(tokens, term.text.split(), strict=True)
-            ):
-                continue  # уже написано верно (в нужной форме)
-            if all(_fold(t) in COMMON for t in tokens):
-                continue
-            if _holds(tokens, known):
-                continue
-            score, text, size = _score(term, body)
-            conf = _confidence(words[i : i + n])
-            need = THRESHOLD if term.explicit else THRESHOLD_AUTO
-            if conf is not None and conf < LOW_CONFIDENCE:
-                need -= LOW_CONFIDENCE_BONUS
-            if size <= SHORT_KEY:
-                need = max(need, SHORT_THRESHOLD)
-            if size < MIN_KEY or score < need:
-                continue
-            # добытый автоматически латинский термин из одного слова не заменяет уверенно распознанное русское:
-            # «сервис» звучит как «Service», но написано верно
-            loan = n == 1 and not term.explicit and bool(_CYRILLIC.search(body)) and not _CYRILLIC.search(term.text)
-            if loan and (conf is None or conf >= LOW_CONFIDENCE):
-                continue
-            was = body
-            new = _restyle(text, was)
-            if new == was:
-                continue
-            found.append(Match(i, n, term, score, new, was, conf))
+
+    def floor(conf: float | None) -> float:
+        return THRESHOLD - (LOW_CONFIDENCE_BONUS if _doubtful(conf) else 0.0)
+
+    for h in _scan(words, terms, floor):
+        term = h.prepared.term
+        body = " ".join(h.tokens)
+        need = THRESHOLD if term.explicit else THRESHOLD_AUTO
+        if _doubtful(h.confidence):
+            need -= LOW_CONFIDENCE_BONUS
+        if h.key <= SHORT_KEY:
+            need = max(need, SHORT_THRESHOLD)
+        if h.key < MIN_KEY or h.score < need or _eats_words(h.tokens, h.prepared.parts):
+            continue
+        # добытый автоматически латинский термин из одного слова не заменяет уверенно распознанное русское — ни само,
+        # ни вместе с соседом: «сервис» звучит как «Service», «в постгрес» — как «Postgres», но написано верно
+        loan = not term.explicit and len(h.prepared.parts) == 1 and not _CYRILLIC.search(term.text)
+        if loan and _CYRILLIC.search(body) and not _doubtful(h.confidence):
+            continue
+        new = _restyle(h.text, body)
+        if new != body:
+            found.append(Match(h.start, h.size, term, h.score, new, body, h.confidence))
     taken: set[int] = set()
     out: list[Match] = []
     # при равном сходстве — меньшее окно: лишнее соседнее слово не поглощается
@@ -364,25 +486,16 @@ def correct(
 def candidate_times(words: Sequence[Mapping[str, Any]], terms: Sequence[str]) -> list[tuple[float, float]]:
     """Отрезки `(начало, конец)`, где по звучанию мог прозвучать термин, а написан он не так: куски, которые стоит
     расшифровать заново со словарём."""
-    out: list[tuple[float, float]] = []
-    known = [t.split() for t in terms]
-    for term in map(Term, terms):
-        for i, n, body in _windows(words, len(term.text.split())):
-            tokens = body.split()
-            if len(tokens) == len(term.text.split()) and all(
-                same_word(x, y) for x, y in zip(tokens, term.text.split(), strict=True)
-            ):
-                continue
-            if all(_fold(t) in COMMON for t in tokens):
-                continue
-            if _holds(tokens, known):
-                continue
-            score, _, size = _score(term, body)
-            conf = _confidence(words[i : i + n])
-            need = CANDIDATE_LOW if conf is not None and conf < LOW_CONFIDENCE else CANDIDATE
-            if size >= MIN_KEY - 1 and score >= need:
-                out.append((float(words[i]["s"]), float(words[i + n - 1]["e"])))
-    return sorted(out)
+
+    def floor(conf: float | None) -> float:
+        return CANDIDATE_LOW if _doubtful(conf) else CANDIDATE
+
+    spans = {
+        (float(words[h.start]["s"]), float(words[h.start + h.size - 1]["e"]))
+        for h in _scan(words, [Term(t) for t in terms], floor)
+        if h.key >= MIN_KEY - 1
+    }
+    return sorted(spans)
 
 
 # --- повторная расшифровка отрезков со словарём (Parakeet) ---
@@ -426,14 +539,32 @@ def splice(
 
 # --- отбор терминов из текста ---
 
-_TOKEN: Final = re.compile(r"[A-Za-zА-Яа-яЁё][A-Za-zА-Яа-яЁё0-9'’+.-]*[A-Za-zА-Яа-яЁё0-9+]|[.!?\n:;|•]")
+_TOKEN: Final = re.compile(r"[A-Za-zА-Яа-яЁё][A-Za-zА-Яа-яЁё0-9'’+.-]*[A-Za-zА-Яа-яЁё0-9+]")
 _URL: Final = re.compile(r"\b(?:https?://|www\.)\S+|\S+@\S+|[@#]\w+")
+
+
+_MINOR: Final = frozenset("a an the to of in on for and or at by with vs и в во на по с к о у за из для а".split())  # noqa: SIM905
+
+
+# конец предложения или пункта; точка внутри «Node.js» не в счёт
+_BREAK: Final = re.compile(r"[.!?](?=\s|$)|[:;|•]")
+
+
+def _title_case(part: str) -> bool:
+    """Заголовок Title Case: не меньше трёх значимых слов без перечисления, и почти все значимые — с заглавной."""
+    words = re.findall(r"[^\W\d_][\w'’]*", part)
+    major = [w for w in words if w.lower() not in _MINOR]
+    if len(major) < 3 or re.search(r"[,()—–/+&]", part):
+        return False
+    return sum(w[0].isupper() for w in major) >= 0.8 * len(major)
 
 
 def extract(text: str) -> list[str]:
     """Имена собственные, аббревиатуры и латиница в русском тексте — по частоте, затем по порядку появления.
     Обычные слова, ссылки и адреса не берутся. Слово с заглавной в начале предложения берётся, только если оно так же
-    встречается и в середине. В тексте на латинице латинские слова без признаков имени не берутся."""
+    встречается и в середине. В тексте на латинице из латинских слов берутся только аббревиатуры и CamelCase; в строке
+    заголовка Title Case («How to Build Agents»)
+    заглавная — не признак имени."""
     text = _URL.sub(" ", text.replace("_", " "))
     russian = len(_CYRILLIC.findall(text)) > len(re.findall(r"[A-Za-z]", text)) / 2
     lower = set(re.findall(r"\b[а-яёa-z]{3,}\b", text))
@@ -442,27 +573,36 @@ def extract(text: str) -> list[str]:
     starting: set[str] = set()
     # строка целиком прописными — заголовок слайда, а не аббревиатуры
     text = "\n".join("" if line.isupper() and len(line.split()) > 1 else line for line in text.split("\n"))
-    start = True
-    for pos, raw in enumerate(_TOKEN.findall(text)):
-        if len(raw) == 1 and raw in ".!?\n:;|•":
-            start = True
-            continue
-        word = raw.strip(".-'’")
-        at_start, start = start, False
-        low = _fold(word)
-        if len(word) < 3 or len(word) > 32 or low in COMMON or word.isdigit():
-            continue
-        abbr = word.isupper() and len(word) <= 6
-        camel = any(c.isupper() for c in word[1:]) and not word.isupper()
-        latin = russian and bool(re.match(r"[A-Za-z]", word))
-        proper = word[0].isupper() and not word.isupper() and word.lower() not in lower
-        if not (abbr or camel or latin or proper):
-            continue
-        if at_start and not (abbr or camel or latin):
-            starting.add(word)
-            continue
-        count[word] = count.get(word, 0) + 1
-        first.setdefault(word, pos)
+    pos = 0
+    for part in (part for line in text.split("\n") for part in _BREAK.split(line)):
+        titled = _title_case(part)
+        english_title = titled and not _CYRILLIC.search(part)
+        start = True
+        for raw in _TOKEN.findall(part):
+            pos += 1
+            word = raw.strip(".-'’")
+            at_start, start = start, False
+            low = _fold(word)
+            if len(word) < 3 or len(word) > 32 or low in COMMON or word.isdigit():
+                continue
+            abbr = word.isupper() and len(word) <= 6
+            camel = any(c.isupper() for c in word[1:]) and not word.isupper()
+            is_latin = bool(re.match(r"[A-Za-z]", word))
+            latin = is_latin and russian and not english_title
+            proper = (
+                not titled
+                and (russian or not is_latin)
+                and word[0].isupper()
+                and not word.isupper()
+                and word.lower() not in lower
+            )
+            if not (abbr or camel or latin or proper):
+                continue
+            if at_start and not (abbr or camel or latin):
+                starting.add(word)
+                continue
+            count[word] = count.get(word, 0) + 1
+            first.setdefault(word, pos)
     for word in starting:
         if word in count:
             count[word] += 1
@@ -485,7 +625,7 @@ def parse_glossary(text: str) -> list[str]:
     return out
 
 
-_PLAIN: Final = re.compile(r"[^\W\d_]+(?:['’][^\W\d_]+)*")
+_PLAIN: Final = re.compile(r"[^\W\d_]+(?:'[^\W\d_]+)*")
 
 
 def vocabulary_words(terms: Iterable[str]) -> list[str]:
@@ -493,7 +633,7 @@ def vocabulary_words(terms: Iterable[str]) -> list[str]:
     Короткие, обычные и слова с цифрами не берутся."""
     out: dict[str, str] = {}
     for term in terms:
-        for part in re.split(r"[\s\-/.,]+", term):
+        for part in re.split(r"[\s\-/.,]+", term.replace("’", "'")):
             if 3 <= len(part) <= 32 and _PLAIN.fullmatch(part) and _fold(part) not in COMMON:
                 out.setdefault(_fold(part), part)
     return list(out.values())
