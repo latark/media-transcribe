@@ -7,8 +7,8 @@
 //!
 //! Вход — wav 16 кГц, моно, PCM 16 бит; `--lang` — ровно один язык из пакета модели. Итог (атомарно, через
 //! `<out>.part`) — тот же контракт, что у остальных моделей media-transcribe на Mac: `{"model": "tinyasr",
-//! "words": [{"w", "s", "e"}], "pieces", "duration", "load_seconds", "wall_seconds", "hotwords"}`; `s` и `e` —
-//! секунды от начала записи. Ход — строками JSON `{"progress", "label"}` в файл `--progress`. Ошибка — текст в
+//! "words": [{"w", "s", "e"}], "pieces", "duration", "load_seconds", "wall_seconds",
+//! "peak_bytes", "hotwords"}`; `s` и `e` — секунды от начала записи. Ход — строками JSON `{"progress", "label"}` в файл `--progress`. Ошибка — текст в
 //! stderr и код 1.
 
 use std::fs::{self, File, OpenOptions};
@@ -25,6 +25,25 @@ const CHUNK_SAMPLES: usize = RATE as usize * 30;
 const MAX_THREADS: usize = 4;
 const USAGE: &str = "tinyasr-cli --model M.tzf --vad silero_vad.onnx --lang L --audio A.wav --out O.json \
 [--progress P.jsonl] [--hotword TERM]... [--threads N] | --version";
+
+/// Начало `struct rusage` macOS: два `timeval`, за ними `ru_maxrss` (в байтах); хвост не читается.
+#[repr(C)]
+struct Rusage {
+    times: [i64; 4],
+    maxrss: i64,
+    rest: [i64; 13],
+}
+
+unsafe extern "C" {
+    fn getrusage(who: i32, usage: *mut Rusage) -> i32;
+}
+
+/// Пик памяти процесса, байт.
+fn peak_bytes() -> Option<i64> {
+    let mut usage = Rusage { times: [0; 4], maxrss: 0, rest: [0; 13] };
+    // SAFETY: структура нужного размера (144 байта), 0 — RUSAGE_SELF.
+    (unsafe { getrusage(0, &mut usage) } == 0).then_some(usage.maxrss)
+}
 
 #[derive(Debug, Default, PartialEq)]
 struct Args {
@@ -196,6 +215,7 @@ fn run(args: &Args) -> Result<(), String> {
         "duration": round3(duration),
         "load_seconds": round3(load_seconds),
         "wall_seconds": round3(started.elapsed().as_secs_f64()),
+        "peak_bytes": peak_bytes(),
         "hotwords": phrases.len(),
     });
     let mut part = args.out.clone().into_os_string();

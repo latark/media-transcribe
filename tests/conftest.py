@@ -74,6 +74,7 @@ def asr_ready(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
         snap = asr.snapshot(model, cache)
         snap.mkdir(parents=True, exist_ok=True)
         for name, (size, _sha) in rules.MODEL_FILES[model].items():
+            (snap / name).parent.mkdir(parents=True, exist_ok=True)
             with (snap / name).open("wb") as f:
                 f.truncate(size)
         repo, revision = rules.MODEL_REPOS[model]
