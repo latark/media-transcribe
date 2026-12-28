@@ -87,6 +87,17 @@ class Audio(Protocol):
         ...
 
 
+class Speech(Protocol):
+    """Детектор речи для проверки качества: что в промежутке без слов — речь или музыка и шум."""
+
+    def speech(
+        self, audio: Path, spans: Sequence[tuple[float, float]], work: Path, ctx: StepContext
+    ) -> list[tuple[float, float]] | None:
+        """Участки речи внутри промежутков `spans` записи `audio` (время от её начала, по порядку). `work` — пустая
+        папка для служебных файлов. None — проверить нечем или не вышло; отмена задания — `StepInterrupted`."""
+        ...
+
+
 class Frames(Protocol):
     def extract(self, media: Path, dest_dir: Path, mode: str, every: int | None, ctx: StepContext) -> None:
         """Кадры в пустую папку `dest_dir` (`slide_<ЧЧММСС>.jpg`) по режиму из «Кадры»."""
@@ -203,6 +214,7 @@ class Ports:
     youtube: YoutubeOps | None = None  # нет — `youtube_login` отвечает UNSUPPORTED, вход не проверяется
     local: LocalAsr | None = None  # нет — расшифровка только в Krisp (как до ADR 0009)
     vocabulary: Vocabulary | None = None  # нет — в словарь Krisp ничего не уходит
+    speech: Speech | None = None  # нет — промежутки без слов не проверяются (остаются пометкой в quality.json)
 
 
 class Store(Protocol):

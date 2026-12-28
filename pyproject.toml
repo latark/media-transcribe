@@ -72,6 +72,7 @@ max-complexity = 15
 # процесс расшифровки идёт в своём окружении (Python 3.12, `setup`) без пакета media_transcribe; его ffmpeg — внутри
 # группы вызова `proc.run` службы и гасится вместе с ней, предел времени задан
 "src/media_transcribe/adapters/asr_worker.py" = ["TID251"]
+"src/media_transcribe/adapters/vad_worker.py" = ["TID251"]
 # Адаптеры и инструменты по замыслу запускают внешние программы по имени (ffmpeg, ffprobe, yt-dlp,
 # security) списком аргументов, без оболочки; urlopen — только на адреса, собранные в коде (https
 # API), не на адреса из ввода
@@ -82,7 +83,7 @@ max-complexity = 15
 # Процесс расшифровки идёт в окружении `setup` (numpy, MLX, onnxruntime), не в окружении тестов: его проверяет живой
 # тест `MT_LIVE_ASR=1` (tests/test_local_asr_live.py), правила речи и слов — `core/local_asr.py` с покрытием.
 [tool.coverage.run]
-omit = ["*/media_transcribe/adapters/asr_worker.py"]
+omit = ["*/media_transcribe/adapters/asr_worker.py", "*/media_transcribe/adapters/vad_worker.py"]
 
 [tool.importlinter]
 root_package = "media_transcribe"

@@ -59,7 +59,8 @@ media-transcribe search "слово другое*" --json                   # г
   `description` — подпись автора (в ней часто суть ролика, читай вместе с расшифровкой).
 
 `show --json` отдаёт `result.transcript`, `result.words`, `result.slides`, `result.speakers`, `result.duration`,
-`result.language`, `registry.done_at` — ничего не угадывай по именам файлов.
+`result.language`, `registry.done_at` — ничего не угадывай по именам файлов. `result.gaps` не пуст и у участка
+`speech_seconds: null` — там звук без слов, речь не проверена: скажи об этом, цитируя запись рядом с ним.
 
 ## Коды выхода
 

@@ -22,7 +22,7 @@ MIN_VERSION: Final = 1
 CAPS: Final[tuple[str, ...]] = (
     "check", "decide", "again", "keep_media", "lang", "space_cached", "show", "engine", "hotwords",
 )  # fmt: skip
-CONTRACT: Final = "1.4"
+CONTRACT: Final = "1.5"
 
 
 def accepts(v: object) -> bool:

@@ -17,8 +17,8 @@ positional arguments:
   {add,status,show,pause,resume,cancel,forget,decide,retry,speakers,krisp,settings,doctor,setup,search,serve,install,uninstall}
     add                 поставить ссылку или файл в очередь
     status              очередь и последние задания
-    show                задание или готовая запись: состояние, папка результата, файлы,
-                        длительность, язык, спикеры
+    show                задание или готовая запись: состояние, папка результата, файлы, язык,
+                        спикеры, участки без слов
     pause               пауза задания или всей очереди
     resume              снять паузу задания или очереди
     cancel              отменить задание

@@ -9,7 +9,7 @@
 `tests/test_protocol_fixtures.py` проверяет по ним службу, `app/Tests/.../ProtocolFixturesTests.swift` — приложение.
 Меняется протокол — меняются таблица ниже и фикстура вместе.
 
-Версия формы ответов для сторонних программ — `contract` (`core/protocol.CONTRACT`, сейчас `1.4`): она есть в
+Версия формы ответов для сторонних программ — `contract` (`core/protocol.CONTRACT`, сейчас `1.5`): она есть в
 `status` и в каждом `--json` CLI рядом со `schema`. Меняется вторая цифра — поля только добавились; первая — поле
 убрано или поменяло смысл. `1.1` (25.12.2026, ADR 0009) добавила движок расшифровки: `engine` в `add`, `Job`,
 `Queue`, `Result` и настройках. `1.2` (25.12.2026): `local_model` — ещё и `auto` (по умолчанию, выбор по
@@ -18,7 +18,8 @@
 применяет только Parakeet (поиск лучом с бустером слов), GigaAM и Krisp — нет; что вышло — `hotwords` в
 `meta.json` задания. `1.4` (28.12.2026): после расшифровки любым движком похожие по звучанию слова исправляются на
 термины — `terms` и `replacements` в `meta.json`, необязательное поле `c` (уверенность) у слова в `words.json`;
-настройка `krisp_vocabulary`, итог записи в словарь — `krisp_vocabulary` в `meta.json`.
+настройка `krisp_vocabulary`, итог записи в словарь — `krisp_vocabulary` в `meta.json`. `1.5` (28.12.2026): `gaps` в
+`Result` и `quality.json` — участки без слов.
 
 ## Запросы клиента
 
@@ -79,7 +80,10 @@ Result = {"out_dir": str, "transcript": path|null, "words": path|null, "meta": p
          "channel": str|null, "source_url": str|null (всё — из `meta.json`),
          "speakers": {ключ: подпись} (из `words.json`, как в операции `speakers`; нет файла — {}),
          "engine": "krisp"|"parakeet"|"gigaam"|"gigaam-multi"|"subtitles"|null (из `words.json`), "engine_fallback": Fallback|null,
-         "model_fallback": ModelFallback|null}
+         "model_fallback": ModelFallback|null,
+         "gaps": [{"start": float, "end": float, "speech_seconds": float|null}] (из `quality.json`: участки записи без
+                 слов, где есть звук; `speech_seconds` — секунды речи по детектору, не больше 15: иначе задание не
+                 прошло бы проверку; `null` — детектор не запускался. Нет таких — [])}
 Queue = {"paused": bool, "pause_reasons": [str], "running": int, "queued": int,
          "krisp": {"ok": bool, "last_probe": ISO|null, "meeting"?: "<32 hex>", "error"?: {"code","message"}, "space"?: {…},
                    "space_error"?: {"code","message"}, "skipped"?: str}, "youtube": {"logged_in": bool|null, "reason"?: str|null, "checked"?: iso,

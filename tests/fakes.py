@@ -72,6 +72,7 @@ class Fakes:
         channel: str | None = None,
         local: bool = False,
         krisp_configured: bool = True,
+        speech: list[tuple[float, float]] | None = None,
     ) -> None:
         self.subs = subs
         self.words = words  # ответ Transcriber.words; нет — synthetic_words()
@@ -87,6 +88,8 @@ class Fakes:
         self.title = title
         self.local = local  # есть ли у службы расшифровка на Mac (порт `LocalAsr`)
         self.krisp_configured = krisp_configured  # ответ Transcriber.configured
+        self.speech = speech  # ответ Speech.speech; None — у службы нет детектора речи
+        self.speech_asked: list[list[tuple[float, float]]] = []  # промежутки, о которых спрашивали
         self.slide_text = ""  # ответ Frames.text
         self.vocabulary: list[tuple[list[str], str | None]] = []  # вызовы Vocabulary.push
         self.local_ready: str | None = None  # ответ LocalAsr.ready всех моделей: None — готова
@@ -143,7 +146,20 @@ class Fakes:
             krisp=self.krisp,
             local=FakeLocal(self) if self.local else None,
             vocabulary=FakeVocabulary(self),
+            speech=None if self.speech is None else FakeSpeech(self),
         )
+
+
+class FakeSpeech:
+    def __init__(self, f: Fakes) -> None:
+        self.f = f
+
+    def speech(
+        self, audio: Path, spans: Sequence[tuple[float, float]], work: Path, ctx: StepContext
+    ) -> list[tuple[float, float]] | None:
+        assert audio.is_file() and work.is_dir()
+        self.f.speech_asked.append(list(spans))
+        return self.f.speech
 
 
 class FakeFetcher:

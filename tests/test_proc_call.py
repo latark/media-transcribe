@@ -223,9 +223,9 @@ def test_killed_service_leaves_record_and_reap_kills_process(tmp_path: Path) -> 
 
 # --- страж: других точек запуска нет ---
 
-# запуск без `proc`: только asr_worker.py — отдельная программа в своём окружении (asr-venv): пакета
-# media_transcribe там нет, ffmpeg она зовёт сама; её саму служба запускает через proc.run.
-DIRECT_ALLOWED = {"adapters/proc.py", "adapters/asr_worker.py"}
+# запуск без `proc`: только asr_worker.py и vad_worker.py — отдельные программы в своём окружении (asr-venv): пакета
+# media_transcribe там нет, ffmpeg они зовут сами; их самих служба запускает через proc.run.
+DIRECT_ALLOWED = {"adapters/proc.py", "adapters/asr_worker.py", "adapters/vad_worker.py"}
 BANNED = {"run", "Popen", "call", "check_call", "check_output", "getoutput", "getstatusoutput"}
 
 
@@ -269,9 +269,10 @@ def test_every_proc_call_names_its_timeout() -> None:
     assert calls >= 12  # страж не пустой: вызовов в src столько, сколько их там есть
 
 
-def test_direct_exceptions_have_timeout() -> None:
-    """`asr_worker.py` запускает ffmpeg прямо: предел времени обязателен и там."""
-    tree = ast.parse((SRC / "adapters" / "asr_worker.py").read_text(encoding="utf-8"))
+@pytest.mark.parametrize("name", ["asr_worker.py", "vad_worker.py"])
+def test_direct_exceptions_have_timeout(name: str) -> None:
+    """`asr_worker.py` и `vad_worker.py` запускают ffmpeg прямо: предел времени обязателен и там."""
+    tree = ast.parse((SRC / "adapters" / name).read_text(encoding="utf-8"))
     runs = [
         n
         for n in ast.walk(tree)

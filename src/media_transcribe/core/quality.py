@@ -24,9 +24,21 @@
   Пропавший средний кусок общая проверка не видит — видит эта.
   У готовых субтитров площадки (`engine: subtitles`) покрытие не проверяется: субтитры кончаются раньше
   заставки и титров, а встречи Krisp, которую надо убирать, у них нет.
+- **Участки без слов** (`COVERED`) — потеря речи в начале и середине, которую сверка конца не видит (28.12.2026:
+  Krisp вернул слова только за последние 5 с из 25 с сплошной речи). Две ступени:
+  1. **Подозрение** (`suspects`): промежуток без слов (от начала записи, между словами, после последнего), в котором
+     не-тишины по `silencedetect` больше `GAP_SECONDS` (15 с).
+  2. **Подтверждение** (`heard`): `silencedetect` слышит звук, а не речь — музыка и шум тоже «не тишина». Поэтому
+     только в подозрительных промежутках служба зовёт детектор речи Silero VAD. Участки речи с паузами короче
+     `GAP_JOIN` — один блок; блок с речью больше `GAP_SECONDS` — пропуск, `QUALITY`. Отдельные выкрики и пение
+     урывками посреди долгой музыки в блок такой длины не складываются.
+  Детектора нет (`setup` не делали) или он не ответил — подозрение не проваливает задание: ложная тревога на музыке
+  хуже. Оно остаётся в `quality.json` (`gaps`, `speech_seconds: null`) и видно в `show`; проверенное и отвергнутое —
+  там же, с секундами речи.
 - Каждое слово — непустая строка `w`, время `0 ≤ s ≤ e`, слова по порядку начала.
 
-Чистая функция: длительность записи, конец речи и куски передаёт служба (из `audio.json` и `meta.json`).
+Чистые функции: длительность записи, конец речи, тишину и куски передаёт служба (из `audio.json` и `meta.json`), речь
+в подозрительных промежутках — тоже она (порт `Speech`).
 """
 
 import math
@@ -40,6 +52,10 @@ WPM_MIN: Final = 15.0
 WPM_MAX: Final = 300.0
 COVER_TOLERANCE: Final = 0.03
 COVER_FLOOR_SECONDS: Final = 15.0
+# Пропуск внутри записи: речи без единого слова больше этого, с. Не доля длины: потерянные 15 с речи — потеря и в
+# двухчасовой записи. Паузы речи короче `GAP_JOIN` блок речи не рвут.
+GAP_SECONDS: Final = 15.0
+GAP_JOIN: Final = 5.0
 # Движки, у которых проверяется покрытие: Krisp и локальные модели (`core/engine.py`). У субтитров — нет (шапка).
 COVERED: Final = frozenset({"krisp", "parakeet", "gigaam", "gigaam-multi"})
 
@@ -50,6 +66,65 @@ class Piece(NamedTuple):
     start: float
     end: float
     speech_end: float
+
+
+class Gap(NamedTuple):
+    """Промежуток без слов, в котором есть звук: начало, конец и секунды речи по детектору (None — не проверен)."""
+
+    start: float
+    end: float
+    speech: float | None
+
+
+def clock(seconds: float) -> str:
+    m, s = divmod(round(seconds), 60)
+    h, m = divmod(m, 60)
+    return f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d}"
+
+
+def suspects(
+    words_json: Mapping[str, Any], audio_seconds: float | None, silences: Sequence[tuple[float, float]] = ()
+) -> list[tuple[float, float]]:
+    """Промежутки без слов, где не-тишины больше `GAP_SECONDS`. У субтитров и без длительности — пусто; битые слова
+    пропускаются (их отвергнет `check`). Тишина неизвестна (`silences` пуст) — подозрителен любой долгий промежуток."""
+    raw = words_json.get("words")
+    if words_json.get("engine") not in COVERED or not isinstance(raw, list) or audio_seconds is None:
+        return []
+    spans: list[tuple[float, float]] = []
+    for item in cast(list[object], raw):
+        if isinstance(item, Mapping):
+            w = cast(Mapping[str, Any], item)
+            s, e = _time(w.get("s")), _time(w.get("e"))
+            if s is not None and e is not None:
+                spans.append((s, e))
+    if not spans:
+        return []
+    out: list[tuple[float, float]] = []
+    at = 0.0
+    for s, e in [*sorted(spans), (audio_seconds, audio_seconds)]:
+        end = min(s, audio_seconds)
+        quiet = sum(max(0.0, min(b, end) - max(a, at)) for a, b in silences)
+        if end - at - quiet > GAP_SECONDS:
+            out.append((round(at, 3), round(end, 3)))
+        at = max(at, e)
+    return out
+
+
+def heard(gap: tuple[float, float], speech: Sequence[tuple[float, float]]) -> float:
+    """Секунды речи в самом «речистом» блоке промежутка: участки речи (по порядку) с паузами короче `GAP_JOIN` — один
+    блок."""
+    best = block = 0.0
+    last: float | None = None
+    for s, e in speech:
+        a, b = max(s, gap[0]), min(e, gap[1])
+        if b <= a:
+            continue
+        if last is None or a - last >= GAP_JOIN:
+            block = 0.0
+        block += b - a
+        last = b
+        best = max(best, block)
+    return round(best, 3)
 
 
 def _fail(msg: str) -> MTError:
@@ -89,6 +164,7 @@ def check(
     audio_seconds: float | None,
     speech_end: float | None = None,
     pieces: Sequence[Piece] = (),
+    gaps: Sequence[Gap] = (),
 ) -> dict[str, Any]:
     """Отчёт для `quality.json` или `MTError(QUALITY)`."""
     raw = words_json.get("words")
@@ -135,7 +211,17 @@ def check(
     report.update(_cover(last_e, 0.0, audio_seconds, speech, "запись"))
     if len(pieces) > 1:
         report["pieces"] = [_piece(n, p, spans) for n, p in enumerate(pieces, start=1)]
+    report["gaps"] = _gaps(gaps)
     return report
+
+
+def _gaps(gaps: Sequence[Gap]) -> list[dict[str, Any]]:
+    """Отчёт о промежутках без слов; подтверждённый пропуск речи — `MTError(QUALITY)` со всеми такими."""
+    lost = [g for g in gaps if g.speech is not None and g.speech > GAP_SECONDS]
+    if lost:
+        where = ", ".join(f"{clock(g.start)}–{clock(g.end)} (речи {g.speech:.0f} с)" for g in lost)
+        raise _fail(f"речь без слов: {where}")
+    return [{"start": g.start, "end": g.end, "speech_seconds": g.speech} for g in gaps]
 
 
 def speaking(audio_seconds: float, speech_end: float | None, last_word_end: float) -> float:

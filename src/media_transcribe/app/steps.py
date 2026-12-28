@@ -296,7 +296,7 @@ class Steps:
             p["file"] = name
         speech = chunks.speech_end(found.spans, 0.0, found.duration)
         F.write_json(d / "audio.json", {"duration": found.duration, "speech_end": speech,
-                                        "limit": limit, "pieces": plan})  # fmt: skip
+                                        "limit": limit, "pieces": plan, "silences": found.spans})  # fmt: skip
 
     def choose_engine(self, job: Job, d: Path) -> str:
         """Движок задания (`core/engine.py`) — один раз, в `meta.json`: повтор шага и снятие паузы его не меняют."""
@@ -560,10 +560,27 @@ class Steps:
                 quality.Piece(float(p["start"]), float(p["end"]), float(p["speech_end"]))
                 for p in cast(list[JSON], plan.get("pieces") or [])
             ]
-            F.write_json(d / "quality.json", quality.check(words, seconds, F.num(plan.get("speech_end")), parts))
+            gaps = self._gaps(d, words, seconds, plan, run)
+            report = quality.check(words, seconds, F.num(plan.get("speech_end")), parts, gaps)
+            F.write_json(d / "quality.json", report)
         if not (d / "transcript.md").is_file():
             meta = F.read_json_or_empty(d / "meta.json")
             F.write_text(d / "transcript.md", transcript.markdown(words, F.job_lang(job, meta)))
+
+    def _gaps(self, d: Path, words: JSON, seconds: float | None, plan: JSON, run: Run) -> list[quality.Gap]:
+        """Промежутки без слов со звуком и сколько в них речи (`core/quality.py`). Детектор речи запускается, только
+        если такие есть."""
+        silences = [(float(a), float(b)) for a, b in cast(list[list[float]], plan.get("silences") or [])]
+        suspects = quality.suspects(words, seconds, silences)
+        if not suspects:
+            return []
+        detector, audio = self._ports.speech, d / "audio.mp3"
+        found = None
+        if detector is not None and audio.is_file():
+            work = F.fresh_dir(d / "vad.part")
+            found = detector.speech(audio, suspects, work, run)
+            shutil.rmtree(work, ignore_errors=True)
+        return [quality.Gap(a, b, None if found is None else quality.heard((a, b), found)) for a, b in suspects]
 
     def cleaning(self, job: Job, d: Path, run: Run) -> Outcome:
         if (d / "krisp.json").is_file():
