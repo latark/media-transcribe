@@ -246,7 +246,8 @@ def _holds(tokens: Sequence[str], known: Sequence[Sequence[str]]) -> bool:
     for term in known:
         n = len(term)
         if n < len(tokens) and any(
-            all(map(same_word, tokens[i : i + n], term, strict=True)) for i in range(len(tokens) - n + 1)
+            all(same_word(x, y) for x, y in zip(tokens[i : i + n], term, strict=True))
+            for i in range(len(tokens) - n + 1)
         ):
             return True
     return False
@@ -280,7 +281,9 @@ def matches(words: Sequence[Mapping[str, Any]], terms: Sequence[Term]) -> list[M
     for term in terms:
         for i, n, body in _windows(words, len(term.text.split())):
             tokens = body.split()
-            if len(tokens) == len(term.text.split()) and all(map(same_word, tokens, term.text.split(), strict=True)):
+            if len(tokens) == len(term.text.split()) and all(
+                same_word(x, y) for x, y in zip(tokens, term.text.split(), strict=True)
+            ):
                 continue  # уже написано верно (в нужной форме)
             if all(_fold(t) in COMMON for t in tokens):
                 continue
@@ -366,7 +369,9 @@ def candidate_times(words: Sequence[Mapping[str, Any]], terms: Sequence[str]) ->
     for term in map(Term, terms):
         for i, n, body in _windows(words, len(term.text.split())):
             tokens = body.split()
-            if len(tokens) == len(term.text.split()) and all(map(same_word, tokens, term.text.split(), strict=True)):
+            if len(tokens) == len(term.text.split()) and all(
+                same_word(x, y) for x, y in zip(tokens, term.text.split(), strict=True)
+            ):
                 continue
             if all(_fold(t) in COMMON for t in tokens):
                 continue
