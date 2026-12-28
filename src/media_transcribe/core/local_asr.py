@@ -106,7 +106,7 @@ def tinyasr_file(pack: str) -> str:
 # Версия — `tinyasr-cli/Cargo.toml`; sha256 берётся из релиза после его выпуска. Пока он None, `setup` бинарь не
 # скачивает, а только собирает из исходников (`--build-tinyasr`).
 TINYASR_CLI_VERSION: Final = "0.1.0"
-TINYASR_CLI_SHA256: Final[str | None] = None
+TINYASR_CLI_SHA256: Final[str | None] = "15dcd2ad25f5df6687e80f3760c7f3081c59380a2ba39a0415d1d9f5a2650f72"
 TINYASR_CLI_REPO: Final = "https://github.com/latark/media-transcribe"
 TINYASR_CLI_TAG: Final = f"tinyasr-cli-v{TINYASR_CLI_VERSION}"
 TINYASR_CLI_URL: Final = f"{TINYASR_CLI_REPO}/releases/download/{TINYASR_CLI_TAG}/tinyasr-cli-aarch64-apple-darwin"
