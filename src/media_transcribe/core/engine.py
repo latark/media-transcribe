@@ -24,11 +24,11 @@
   «критично» или неизвестном давлении — не Parakeet. Иначе сразу GigaAM, без ожидания.
   Готова только одна модель — она. Выбранная модель пишется в `meta.json` и до конца задания не меняется; не
   хватило памяти Parakeet при загрузке или работе — один повтор на GigaAM (`model_fallback`, `out_of_memory`).
-- Термины (`hotwords`, 28.12.2026): настройка службы — общий список, `add --hotword` — свои термины задания; задание
-  берёт свои, затем общие (`job_hotwords`), без повторов и не больше `HOTWORDS_MAX`. С терминами Parakeet идёт
-  лучевым поиском с бустером слов (`core/local_asr.HOTWORD_BOOST`) — медленнее (замер — ADR 0009); GigaAM терминов не
-  знает: задание идёт без них, замены после расшифровки нет. Что применилось — `hotwords` в `meta.json`.
-  Krisp термины тоже не получает.
+- Термины (`core/terms.py`): настройка `hotwords` — общий список, `add --hotword` — свои термины задания, к ним —
+  добытые из названия, описания, слайдов и файла `glossary.yaml`. Parakeet расшифровывает отрезки, где термин мог
+  прозвучать, ещё раз лучевым поиском с бустером слов (`core/local_asr.HOTWORD_BOOST`, замер — ADR 0009); GigaAM и
+  Krisp терминов при расшифровке не знают. После расшифровки любым движком похожие по звучанию слова исправляются
+  (`core/terms.correct`). Что применилось — `hotwords`, `terms` и `replacements` в `meta.json`.
 """
 
 import re
@@ -64,7 +64,11 @@ RU: Final = "ru"
 MODEL_AUTO: Final = "auto"
 MODEL_CHOICES: Final[tuple[str, ...]] = (MODEL_AUTO, *SETTING_MODELS)
 DEFAULTS: Final[dict[str, str]] = {ENGINE_SETTING: AUTO, FAILURE_SETTING: ON_FAILURE_LOCAL, MODEL_SETTING: MODEL_AUTO}
+VOCABULARY_SETTING: Final = "krisp_vocabulary"  # термины заданий → словарь Krisp (по умолчанию выключено)
+VOCABULARY_OFF, VOCABULARY_ON = "off", "on"
+DEFAULTS[VOCABULARY_SETTING] = VOCABULARY_OFF
 CHOICES: Final[dict[str, tuple[str, ...]]] = {
+    VOCABULARY_SETTING: (VOCABULARY_OFF, VOCABULARY_ON),
     ENGINE_SETTING: ENGINES,
     FAILURE_SETTING: FAILURES,
     MODEL_SETTING: MODEL_CHOICES,
@@ -100,6 +104,7 @@ class Conf:
     model: str = MODEL_AUTO
     krisp_down_until: float | None = None
     hotwords: tuple[str, ...] = ()  # общие термины (настройка `hotwords`)
+    vocabulary: str = VOCABULARY_OFF  # настройка `krisp_vocabulary`
 
     def krisp_down(self, now: float) -> bool:
         return self.krisp_down_until is not None and now < self.krisp_down_until
@@ -141,18 +146,6 @@ def hotwords_value(raw: object) -> list[str]:
     if len(out) > HOTWORDS_MAX:
         raise e.MTError(e.BAD_REQUEST, f"терминов {len(out)}, можно не больше {HOTWORDS_MAX}")
     return out
-
-
-def job_hotwords(own: Sequence[str], common: Sequence[str]) -> list[str]:
-    """Термины задания: свои (`add --hotword`), затем общие (настройка `hotwords`); без повторов (регистр не важен),
-    не больше `HOTWORDS_MAX` — лишние общие отбрасываются."""
-    out: list[str] = []
-    seen: set[str] = set()
-    for term in (*own, *common):
-        if term.casefold() not in seen:
-            seen.add(term.casefold())
-            out.append(term)
-    return out[:HOTWORDS_MAX]
 
 
 def resolve(mode: str, *, krisp_ready: bool, local_ready: bool) -> str:
@@ -201,7 +194,10 @@ def job_engine(meta: Mapping[str, Any]) -> str:
 def local_words(words: Sequence[Mapping[str, Any]], model: str, lang: str, duration: float) -> dict[str, Any]:
     """Слова процесса расшифровки → `words.json` той же схемы, что у Krisp: один спикер без имени («Спикер 1»), как
     у субтитров; `engine` — имя модели. Спикеров модель не различает (бэклог, docs/improvements.md)."""
-    out = [{"w": str(w["w"]), "s": float(w["s"]), "e": float(w["e"]), "sp": "1"} for w in words]
+    out: list[dict[str, Any]] = [
+        {"w": str(w["w"]), "s": float(w["s"]), "e": float(w["e"]), "sp": "1", **({"c": w["c"]} if "c" in w else {})}
+        for w in words
+    ]
     last = float(out[-1]["e"]) if out else 0.0
     return {
         "engine": model,

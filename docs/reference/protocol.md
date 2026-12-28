@@ -9,14 +9,16 @@
 `tests/test_protocol_fixtures.py` проверяет по ним службу, `app/Tests/.../ProtocolFixturesTests.swift` — приложение.
 Меняется протокол — меняются таблица ниже и фикстура вместе.
 
-Версия формы ответов для сторонних программ — `contract` (`core/protocol.CONTRACT`, сейчас `1.3`): она есть в
+Версия формы ответов для сторонних программ — `contract` (`core/protocol.CONTRACT`, сейчас `1.4`): она есть в
 `status` и в каждом `--json` CLI рядом со `schema`. Меняется вторая цифра — поля только добавились; первая — поле
 убрано или поменяло смысл. `1.1` (25.12.2026, ADR 0009) добавила движок расшифровки: `engine` в `add`, `Job`,
 `Queue`, `Result` и настройках. `1.2` (25.12.2026): `local_model` — ещё и `auto` (по умолчанию, выбор по
 свободной памяти в начале задания), `model_fallback` в `Job` и `Result` — GigaAM вместо Parakeet, которому не
 хватило памяти. `1.3` (28.12.2026): термины — `hotwords` в `add`, `Job` и настройках, `caps` `hotwords`; их
 применяет только Parakeet (поиск лучом с бустером слов), GigaAM и Krisp — нет; что вышло — `hotwords` в
-`meta.json` задания.
+`meta.json` задания. `1.4` (28.12.2026): после расшифровки любым движком похожие по звучанию слова исправляются на
+термины — `terms` и `replacements` в `meta.json`, необязательное поле `c` (уверенность) у слова в `words.json`;
+настройка `krisp_vocabulary`, итог записи в словарь — `krisp_vocabulary` в `meta.json`.
 
 ## Запросы клиента
 
@@ -40,8 +42,8 @@
 | `krisp_space` | `{"fresh"?: bool}` | `{"used_bytes": int, "meetings": int, "limit_bytes"?: int, "checked": iso}` (п. 12). Из кэша службы любой давности (`checked` — когда замерено): сама служба ходит в Krisp раз в 2 часа (решение владельца 10.12) и после пробы, корзины, выгрузки; `fresh: true` — замер сейчас (мост отвечает до ~10 с, клиенту — до 60 с). Кэша ещё нет — один замер на всех, кто спросил одновременно. Возможность `space_cached` в `caps` |
 | `krisp_probe` | `{"meeting"?: "<32 hex>"}` | `queue.krisp` после пробы (п. 13) |
 | `youtube_login` | `{}` | `{"logged_in": bool\|null, "reason": str\|null}` — `youtube.login` моста сразу, кэш `queue.youtube` обновляется. Сбой моста — не ошибка: `logged_in: null` и `reason` (профиль youtube не запущен — служба сама открывает его без окна и ждёт до 20 с; не вышло — причина вроде «Профиль youtube открыт, но мост не увидел его за 20 с», «Не удалось открыть Chrome в профиле youtube: …», «Профиль youtube не открылся, следующая попытка через N мин»; без адаптера запуска `PROFILE_NOT_RUNNING` — «Откройте Chrome в профиле youtube»; `AMBIGUOUS_PROFILE`/`WRONG_PROFILE` — «Мост: модуль youtube не привязан к профилю»; `NO_BRIDGE` — «Chrome не запущен или мост не установлен»). Нет входа — `false` и «YouTube: нет входа — войдите в Chrome в профиле youtube». Адаптера нет — `UNSUPPORTED`. Операции `chrome_profiles` больше нет (`UNSUPPORTED`): профиль выбирает мост |
-| `settings_get` | `{}` | `{"extra_hosts": [str], "krisp_limit_bytes": int (действующий), "krisp_limit_default_bytes": int, "known_sites": [{"site": str, "title": str, "domains": [str]}], "engine": "auto\|local\|krisp", "krisp_failure": "local\|pause", "local_model": "auto\|parakeet\|gigaam", "local_hint": str, "hotwords": [str]}`; `known_sites` — известные площадки белого списка в его порядке (только чтение; поле добавлено без смены версии, клиент без него обходится); `local_hint` — пусто, если расшифровка на Mac готова, иначе что сделать («выполните media-transcribe setup») |
-| `settings_set` | `{"key", "value"}` — ключи белого списка: `extra_hosts` (список доменов вида `example.org`: нижний регистр, повторы и пустое убираются; не домен — `BAD_REQUEST`; `null` или `[]` — убрать), `krisp_limit_bytes` (целое больше нуля; `null` — умолчание, тариф Core 10 ГБ; смена уходит в `queue.updated`), `engine` (`auto` — по умолчанию, `local`, `krisp`), `krisp_failure` (`local` — по умолчанию, `pause`), `local_model` (`auto` — по умолчанию, `parakeet`, `gigaam`), `hotwords` (общие термины: список строк до 64 знаков, не больше 100; пробелы схлопываются, пустые и повторы без учёта регистра убираются; `null` или `[]` — убрать); у `engine`, `krisp_failure`, `local_model` `null` — умолчание, другое значение — `BAD_REQUEST`; новое значение действует с ближайшего задания, которое ещё не выбрало движок | `{}` |
+| `settings_get` | `{}` | `{"extra_hosts": [str], "krisp_limit_bytes": int (действующий), "krisp_limit_default_bytes": int, "known_sites": [{"site": str, "title": str, "domains": [str]}], "engine": "auto\|local\|krisp", "krisp_failure": "local\|pause", "local_model": "auto\|parakeet\|gigaam", "local_hint": str, "hotwords": [str], "krisp_vocabulary": "off\|on"}`; `known_sites` — известные площадки белого списка в его порядке (только чтение; поле добавлено без смены версии, клиент без него обходится); `local_hint` — пусто, если расшифровка на Mac готова, иначе что сделать («выполните media-transcribe setup») |
+| `settings_set` | `{"key", "value"}` — ключи белого списка: `extra_hosts` (список доменов вида `example.org`: нижний регистр, повторы и пустое убираются; не домен — `BAD_REQUEST`; `null` или `[]` — убрать), `krisp_limit_bytes` (целое больше нуля; `null` — умолчание, тариф Core 10 ГБ; смена уходит в `queue.updated`), `engine` (`auto` — по умолчанию, `local`, `krisp`), `krisp_failure` (`local` — по умолчанию, `pause`), `local_model` (`auto` — по умолчанию, `parakeet`, `gigaam`), `hotwords` (общие термины: список строк до 64 знаков, не больше 100; пробелы схлопываются, пустые и повторы без учёта регистра убираются; `null` или `[]` — убрать), `krisp_vocabulary` (`off` — по умолчанию, `on`); у `engine`, `krisp_failure`, `local_model` `null` — умолчание, другое значение — `BAD_REQUEST`; новое значение действует с ближайшего задания, которое ещё не выбрало движок | `{}` |
 | `subscribe` | `{}` | `{}` — дальше идут события |
 
 ## События (после `subscribe`)

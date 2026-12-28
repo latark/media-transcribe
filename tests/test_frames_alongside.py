@@ -225,6 +225,9 @@ def test_side_failure_stops_running_krisp_step(tmp_path: Path) -> None:
             entered.set()
             raise MTError(E.NETWORK, "синтетический сбой кадров")
 
+        def text(self, slides: Path) -> str:
+            return ""
+
     env.service.ports = replace(env.service.ports, frames=FailingFrames())
 
     async def go() -> int:

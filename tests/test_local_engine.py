@@ -4,6 +4,7 @@ import asyncio
 import json
 import threading
 from pathlib import Path
+from typing import Any, cast
 
 import pytest
 from fakes import Fakes
@@ -487,7 +488,7 @@ def test_settings_roundtrip_and_views(tmp_path: Path) -> None:
         setting(env, "local_model", "whisper")
     assert err.value.code == E.BAD_REQUEST
     assert Env(tmp_path / "bare").service.settings_get()["local_hint"] == "в этой службе нет расшифровки на Mac"
-    assert env.service.status()["contract"] == "1.3"
+    assert env.service.status()["contract"] == "1.4"
 
 
 def test_engine_survives_service_restart(tmp_path: Path) -> None:
@@ -636,3 +637,46 @@ def test_parakeet_oom_on_german_job_falls_back_to_multilingual(tmp_path: Path) -
     assert env.fakes.local_models == ["parakeet", "gigaam-multi"]
     swap = result(env, job.id, "meta.json")["model_fallback"]
     assert isinstance(swap, dict) and swap["to"] == "gigaam-multi"
+
+
+SAID = ("проект", "Мирокуп", "и", "квазоринг", "готовы")
+
+
+def test_terms_from_sources_correct_local_words(tmp_path: Path) -> None:
+    """Термины из слайдов и glossary.yaml исправляют расшифровку любой модели; замены и источники — в meta.json."""
+    said = [{"w": w, "s": float(i), "e": i + 0.5} for i, w in enumerate(SAID)]
+    env = Env(tmp_path, Fakes(local=True, krisp_configured=False, audio_seconds=10.0))
+    env.fakes.local_words = said
+    setting(env, "local_model", "gigaam")
+    env.fakes.slide_text = "Обзор: проект Квазорин"
+    (env.paths.home / "glossary.yaml").write_text("- [Мирокуб, мирокуп]\n", encoding="utf-8")
+    job = env.add()
+    env.drain()
+    meta: dict[str, Any] = result(env, job.id, "meta.json")
+    assert {"term": "Мирокуб", "source": "glossary"} in meta["terms"]
+    assert {"term": "Квазорин", "source": "slides"} in meta["terms"]
+    assert [(r["was"], r["became"]) for r in meta["replacements"]] == [
+        ("Мирокуп", "Мирокуб"),
+        ("квазоринг", "Квазорин"),
+    ]
+    words = cast("list[dict[str, str]]", result(env, job.id, "words.json")["words"])
+    assert [w["w"] for w in words] == ["проект", "Мирокуб", "и", "Квазорин", "готовы"]
+
+
+def test_krisp_vocabulary_off_by_default_then_gets_job_terms(tmp_path: Path) -> None:
+    env = local_env(tmp_path)
+    assert env.service.settings_get()["krisp_vocabulary"] == "off"
+    env.add(hotwords=("Квазорин",))
+    env.drain()
+    assert env.fakes.vocabulary == []
+    setting(env, "krisp_vocabulary", "on")
+    job = env.add(OTHER, hotwords=("Зельтоканд",))
+    env.drain()
+    assert "Зельтоканд" in env.fakes.vocabulary[0][0]
+    note = result(env, job.id, "meta.json")["krisp_vocabulary"]
+    assert "Зельтоканд" in note["added"]  # pyright: ignore[reportIndexIssue, reportCallIssue, reportArgumentType, reportOperatorIssue]
+    env.fakes.fail["vocabulary"] = [MTError(E.NETWORK, "мост молчит") for _ in range(2)]  # до загрузки и после
+    third = env.add("https://youtu.be/YYYYYYYYYYY", hotwords=("Мирокуб",))
+    env.drain()
+    assert env.job(third.id).state is S.DONE
+    assert "NETWORK" in str(result(env, third.id, "meta.json")["krisp_vocabulary"])

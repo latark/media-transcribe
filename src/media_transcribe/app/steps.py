@@ -22,7 +22,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Protocol, cast
 
-from ..core import chunks, cooldown, engine, jobkey, language, quality, transcript
+from ..core import chunks, cooldown, engine, jobkey, language, quality, terms, transcript
 from ..core import errors as E
 from ..core.errors import MTError, OutOfMemory, RateLimited, StepInterrupted
 from ..core.jobs import JSON, Job
@@ -154,6 +154,7 @@ class StepHost(Protocol):
     def alert(self, level: str, code: str, title: str, body: str, job: int | None = None) -> None: ...
 
 
+GLOSSARY = "glossary.yaml"  # файл терминов в <MT_HOME>; может быть ссылкой на словарь другого проекта
 MEMORY_POLL = 30.0  # с между проверками свободной памяти перед загрузкой модели
 _SOURCE_STEPS = frozenset({S.PROBING, S.SUBTITLES, S.FETCHING})  # шаги, которые идут к источнику (ссылке или файлу)
 
@@ -329,6 +330,8 @@ class Steps:
         meetings = F.meetings(d)
         done = {int(m["n"]) for m in meetings}
         lang = F.job_lang(job, F.read_json_or_empty(d / "meta.json"))
+        if not done:
+            self.push_vocabulary(job, d)  # до загрузки: словарь может пригодиться этому же заданию
         for i, p in enumerate(live):
             n = int(p["n"])
             if n in done:
@@ -372,7 +375,8 @@ class Steps:
         на задание (`engine.pick_model`, настройка `local_model`), и пишется в `meta.json`. Перед загрузкой модели шаг
         ждёт свободной памяти (`engine.memory_need`): на Mac с 16 ГБ модель рядом с браузером память исчерпала.
         Parakeet, выбранному `auto`, не хватило памяти — один повтор на GigaAM (`model_fallback` в `meta.json`).
-        Термины задания (`engine.job_hotwords`) получает только Parakeet; что применилось — `hotwords` в `meta.json`."""
+        Термины задания (`job_terms`) получает только Parakeet; что применилось — `hotwords` в `meta.json`. Слайды
+        к этому времени могут ещё резаться (`ALONGSIDE`): расшифровка их не ждёт, исправление после неё — ждёт."""
         if (d / "words.json").is_file():
             return
         local = self._ports.local
@@ -396,12 +400,12 @@ class Steps:
             if why:
                 raise MTError(E.LOCAL_NOT_READY, why)
             self._wait_memory(local, model, run)
-        terms = engine.job_hotwords(job.hotwords, self._host.engine_conf().hotwords)
-        meta = self._hotwords_meta(d, meta, terms, model)
+        hotwords = [t.text for t in self.job_terms(job, d)]
+        meta = self._hotwords_meta(d, meta, hotwords, model)
         work = F.fresh_dir(d / "asr.part")
         light = engine.gigaam_for(lang)
         try:
-            got = local.transcribe(d / "audio.mp3", work, model, run, self._model_terms(terms, model), lang)
+            got = local.transcribe(d / "audio.mp3", work, model, run, self._model_terms(hotwords, model), lang)
         except OutOfMemory as exc:
             if not (model == engine.PARAKEET and setting == engine.MODEL_AUTO and local.ready(light) is None):
                 raise
@@ -410,14 +414,14 @@ class Steps:
                               "at": self._host.iso()}  # fmt: skip
             meta = {**meta, "model": model, "model_fallback": fallback}
             F.write_json(d / "meta.json", meta)  # повтор шага после сбоя возьмёт GigaAM: модель записана
-            meta = self._hotwords_meta(d, meta, terms, model)
+            meta = self._hotwords_meta(d, meta, hotwords, model)
             self._host.alert(
                 "warning", E.INTERNAL, "Parakeet не хватило памяти — расшифровываю GigaAM",
                 f"{job.title}: {exc.message}", job.id,
             )  # fmt: skip
             self._wait_memory(local, model, run)
             work = F.fresh_dir(d / "asr.part")
-            got = local.transcribe(d / "audio.mp3", work, model, run, self._model_terms(terms, model), lang)
+            got = local.transcribe(d / "audio.mp3", work, model, run, self._model_terms(hotwords, model), lang)
         raw = got.get("words")
         items = cast(list[JSON], raw) if isinstance(raw, list) else []
         plan = F.read_json_or_empty(d / "audio.json")
@@ -472,7 +476,78 @@ class Steps:
             raise StepInterrupted("ожидание памяти: задание на паузе или отменено")
         return True
 
+    def job_terms(self, job: Job, d: Path) -> list[terms.Term]:
+        """Термины задания по убыванию важности (`core/terms.collect`): свои (`add --hotword`), общие (настройка
+        `hotwords`), файл `<MT_HOME>/glossary.yaml`, затем добытые из названия и канала, описания и текста слайдов
+        (только из готовой папки `slides/`)."""
+        meta = F.read_json_or_empty(d / "meta.json")
+        glossary = self._host.paths.home / GLOSSARY
+        own = terms.parse_glossary(glossary.read_text(encoding="utf-8", errors="replace")) if glossary.is_file() else []
+        head = "\n".join(str(meta.get(k) or "") for k in ("title", "channel"))
+        return terms.collect(
+            [
+                ("job", job.hotwords),
+                ("settings", self._host.engine_conf().hotwords),
+                ("glossary", own),
+                ("title", terms.extract(head)),
+                ("description", terms.extract(str(meta.get("description") or ""))),
+                ("slides", terms.extract(self._slides_text(d))),
+            ]
+        )
+
+    def _slides_text(self, d: Path) -> str:
+        """Текст слайдов задания, распознанный один раз (`terms_slides.txt` в папке задания)."""
+        cache = d / "terms_slides.txt"
+        if cache.is_file():
+            return cache.read_text(encoding="utf-8")
+        if not (d / "slides").is_dir():
+            return ""
+        text = self._ports.frames.text(d / "slides")
+        F.write_text(cache, text)
+        return text
+
+    def push_vocabulary(self, job: Job, d: Path) -> None:
+        """Слова терминов — в словарь Krisp, если настройка `krisp_vocabulary` включена; что добавлено и убрано или
+        почему не вышло — `krisp_vocabulary` в `meta.json`. Сбой словаря задание не роняет."""
+        store = self._ports.vocabulary
+        if store is None or self._host.engine_conf().vocabulary != engine.VOCABULARY_ON:
+            return
+        wanted = [t.text for t in self.job_terms(job, d)]
+        meta = F.read_json_or_empty(d / "meta.json")
+        lang = F.job_lang(job, meta)
+        before = cast(JSON, meta.get("krisp_vocabulary") or {})
+        try:
+            got = store.push(wanted, lang if lang != "auto" else None)
+            note: JSON = {k: [*(before.get(k) or []), *(got.get(k) or [])] for k in ("added", "removed")}
+        except MTError as exc:
+            note = {**before, "error": f"{exc.code}: {exc.message}"}
+        F.write_json(d / "meta.json", {**meta, "krisp_vocabulary": note})
+
+    def correct_terms(self, job: Job, d: Path) -> None:
+        """Слова, похожие на термины по звучанию, — в правильное написание (`core/terms.py`), любым движком; субтитры
+        набраны людьми или площадкой и не трогаются. Термины и их источники — `terms` в `meta.json`, что заменено —
+        `replacements` там же (было, стало, время): по нему замену можно проверить и откатить. Замены пишутся в
+        `meta.json` раньше слов: повтор после сбоя между ними посчитает то же самое."""
+        data = F.read_json(d / "words.json")
+        if data.get("engine") == "subtitles":
+            return
+        wanted = self.job_terms(job, d)
+        if not wanted:
+            return
+        words, log = terms.correct(cast(list[JSON], data.get("words") or []), wanted)
+        meta = F.read_json_or_empty(d / "meta.json")
+        meta["terms"] = [{"term": t.text, "source": t.source} for t in wanted]
+        if log:
+            meta["replacements"] = log
+        F.write_json(d / "meta.json", meta)
+        if log:
+            F.write_json(d / "words.json", {**data, "words": words})
+
     def verifying(self, job: Job, d: Path, run: Run) -> None:
+        if not (d / "transcript.md").is_file():
+            if (d / "krisp.json").is_file():
+                self.push_vocabulary(job, d)  # термины слайдов — следующим записям
+            self.correct_terms(job, d)  # до проверки качества: она сверяет то, что уйдёт в результат
         # Проверка качества (core/quality.py) — до уборки: в корзину Krisp встреча уходит только после неё.
         words = F.read_json(d / "words.json")
         if not (d / "quality.json").is_file():

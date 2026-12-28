@@ -114,11 +114,17 @@ def _replica_words(i: int, raw: object) -> tuple[list[dict[str, Any]], bool]:
     for k in range(len(tokens) if times else 0):
         j = k if len(tokens) == len(times) else min(len(times) - 1, round(k * len(times) / len(tokens)))
         starts.append(times[j])
+    # уверенность слов — подсказка исправлению терминов: нет её или другой длины — слова без неё, это не сбой
+    raw_conf = speech.get("confidence")
+    conf = cast(list[object], raw_conf) if isinstance(raw_conf, list) else []
     words: list[dict[str, Any]] = []
     for k, token in enumerate(tokens):
         s = starts[k]
         e = starts[k + 1] if k + 1 < len(starts) else max(end, s)
         words.append({"w": token, "s": round(s, 3), "e": round(max(e, s), 3), "sp": sp})
+        c = conf[k] if len(conf) == len(tokens) else None
+        if isinstance(c, int | float) and 0 <= c < 0.99:
+            words[-1]["c"] = round(float(c), 3)
     return words, bool(times)
 
 

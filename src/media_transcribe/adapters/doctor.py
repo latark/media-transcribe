@@ -50,7 +50,7 @@ from typing import Final, Protocol, cast
 from .. import __version__
 from ..app.paths import Paths
 from ..app.ports import JSON
-from ..core import engine, protocol
+from ..core import engine, protocol, terms
 from ..core import errors as E
 from ..core.errors import MTError
 from . import launchagent, ocr, proc
@@ -182,7 +182,7 @@ def run_checks(env: Env) -> list[Check]:
             _guard("bridge_krisp", "мост: модуль krisp", lambda: _bridge_krisp(env, off)),
             _guard("youtube", "мост: вход в YouTube", lambda: _youtube(env, status, status_error)),
             _guard("krisp_probe", "тестовая встреча Krisp", lambda: _krisp_probe(env, status, status_error, off)),
-            _guard("engine", "расшифровка на Mac", lambda: _engine(env, status, off)),
+            _guard("engine", "расшифровка на Mac", lambda: _with_glossary(env, _engine(env, status, off))),
         ]
     finally:
         if link is not None:
@@ -444,6 +444,15 @@ def _engine(env: Env, status: JSON | None, krisp_off: bool) -> Outcome:
     if mode == engine.LOCAL or krisp_off:
         return FAIL, f"{head}: {line}; расшифровывать нечем", fix
     return WARN, f"{head}: {line}; при отказе Krisp расшифровать будет нечем", fix
+
+
+def _with_glossary(env: Env, got: Outcome) -> Outcome:
+    """К строке движка — сколько терминов в файле `<MT_HOME>/glossary.yaml`, если он есть."""
+    path = env.paths.home / "glossary.yaml"
+    if not path.is_file():
+        return got
+    count = len(terms.parse_glossary(path.read_text(encoding="utf-8", errors="replace")))
+    return got[0], f"{got[1]}; терминов в glossary.yaml: {count}", got[2]
 
 
 def _model_state(asr: MacAsr, model: str) -> str | None:

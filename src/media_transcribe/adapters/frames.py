@@ -41,6 +41,7 @@ TIMEOUT = 6 * 3600
 _HEAD = ["ffmpeg", "-nostdin", "-nostats", "-hide_banner", "-loglevel", "info"]
 _DECODE = ["-skip_frame", "noref", "-threads", "4"]  # опции входа: стоят перед `-i`
 PROGRESS_EVERY = 5.0  # с: как часто detect сообщает ход шага
+TEXT_FRAMES = 40  # кадров на сбор терминов: около 0,15 с на кадр
 
 type Ocr = Callable[[Path], str]
 
@@ -224,6 +225,21 @@ class FfmpegFrames:
             shutil.rmtree(work, ignore_errors=True)
         if plan.ocr:
             self._write_ocr(dest_dir, kept, ctx)
+
+    def text(self, slides: Path) -> str:
+        """`_ocr.txt`, если он есть (describe); иначе распознать не больше `TEXT_FRAMES` кадров, взятых равномерно."""
+        ready_text = slides / "_ocr.txt"
+        if ready_text.is_file():
+            return ready_text.read_text(encoding="utf-8", errors="replace")
+        frames = sorted(slides.glob("*.jpg"))
+        step = max(1, -(-len(frames) // TEXT_FRAMES))
+        out: list[str] = []
+        for frame in frames[::step]:
+            try:
+                out.append(self._ocr(frame))
+            except MTError:  # ocrmac нет — термины соберутся из остальных источников
+                break
+        return "\n".join(out)
 
     def _ocr_ready(self) -> None:
         if self._ocr is macos_ocr:

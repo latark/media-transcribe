@@ -30,6 +30,7 @@
         "Kubernetes",
         "Claude Code"
       ],
+      "krisp_vocabulary": "off",
       "local_hint": ""
     }
   }

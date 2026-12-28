@@ -415,7 +415,7 @@ def test_worker_parakeet_long_piece_goes_by_windows(monkeypatch: pytest.MonkeyPa
     worker = runpy.run_path(str(path))
     got = worker["Parakeet"](Path("x")).tokens(range(150), 1)  # 150 отсчётов при 1 Гц = 150 с
     assert limits == [0] and sizes == [60, 60, 60] and merged == ["contiguous", "subsequence"]
-    assert got == [(" w1", 1.0, 1.5), (" w2", 46.0, 46.5), (" w3", 91.0, 91.5)]
+    assert got == [(" w1", 1.0, 1.5, 1.0), (" w2", 46.0, 46.5, 1.0), (" w3", 91.0, 91.5, 1.0)]
 
 
 def test_hotwords_value_cleans_and_limits() -> None:
@@ -428,13 +428,6 @@ def test_hotwords_value_cleans_and_limits() -> None:
         with pytest.raises(MTError) as err:
             engine.hotwords_value(bad)
         assert err.value.code == E.BAD_REQUEST
-
-
-def test_job_hotwords_own_first_no_repeats_capped() -> None:
-    assert engine.job_hotwords(["B", "a"], ["A", "c"]) == ["B", "a", "c"]
-    assert engine.job_hotwords([], []) == []
-    many = [f"t{n}" for n in range(engine.HOTWORDS_MAX)]
-    assert engine.job_hotwords(["own"], many) == ["own", *many[:-1]]  # лишние общие отброшены
 
 
 def test_worker_parakeet_hotwords_beam_with_booster(monkeypatch: pytest.MonkeyPatch) -> None:

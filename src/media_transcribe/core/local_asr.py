@@ -14,8 +14,9 @@
   (как WhisperX). Участок длиннее предела режется на равные части не длиннее его; модель с перекрытием
   (`OVERLAP_SECONDS`, Parakeet) получает его целиком и проходит окнами `windows` — резать речь без паузы встык
   нельзя. Тишину модель не получает: на тишине модели выдумывают текст.
-- Слова — из токенов модели (текст, начало, конец): новое слово начинается с пробела (`▁` у SentencePiece);
-  `<unk>` выбрасывается. Время — секунды от начала записи (сдвиг куска прибавлен).
+- Слова — из токенов модели (текст, начало, конец, уверенность): новое слово начинается с пробела (`▁` у
+  SentencePiece); `<unk>` выбрасывается. Время — секунды от начала записи (сдвиг куска прибавлен). `c` — уверенность
+  слова 0…1, только если модель в нём сомневается.
 """
 
 from collections.abc import Iterable, Sequence
@@ -177,12 +178,16 @@ def windows(length: int, size: int, overlap: int) -> list[tuple[int, int]]:
     return out
 
 
-def words(tokens: Iterable[tuple[str, float, float]], offset: float = 0.0) -> list[dict[str, Any]]:
+CONFIDENT: Final = 0.99  # уверенность выше — поле `c` слова не пишется
+
+
+def words(tokens: Iterable[Sequence[Any]], offset: float = 0.0) -> list[dict[str, Any]]:
     """Токены `(текст, начало, конец)` куска → слова `{"w", "s", "e"}` со сдвигом `offset` с. Слово начинается с
     токена, у которого в начале пробел или `▁`; `<unk>` и пустые токены пропускаются."""
     out: list[dict[str, Any]] = []
     joined = False  # следующий токен продолжает последнее слово
-    for raw, s, e in tokens:
+    for raw, s, e, *extra in tokens:
+        c = float(extra[0]) if extra and extra[0] is not None else 1.0
         text = raw.replace("▁", " ").replace(UNKNOWN, "")
         body = text.strip()
         if not body:
@@ -193,6 +198,8 @@ def words(tokens: Iterable[tuple[str, float, float]], offset: float = 0.0) -> li
             out[-1]["e"] = round(e + offset, 3)
         else:
             out.append({"w": body, "s": round(s + offset, 3), "e": round(e + offset, 3)})
+        if c < CONFIDENT:  # уверенность слова — наименьшая по его токенам
+            out[-1]["c"] = min(round(c, 3), out[-1].get("c", 1.0))
         joined = not text.endswith(" ")
     return [w for w in out if w["e"] >= w["s"]]
 
