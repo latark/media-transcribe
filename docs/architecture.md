@@ -101,7 +101,7 @@ queued → probing → subtitles → fetching → audio → uploading → transc
 субтитры нашлись: fetching → frames → verifying (кадры — обычным шагом, Krisp не нужен)
 любое рабочее → paused | failed(attempt) → (повтор того же шага) | dead
 любое, кроме done → cancelled
-done → cancelled (переделка: add --again, add с check)
+done → cancelled (переделка: add --again, add с check); dead → cancelled так же по add --again
 ```
 
 Смена состояния в службе — одна функция `Service._apply`: проверка перехода по таблице (`transition()`) и запись с

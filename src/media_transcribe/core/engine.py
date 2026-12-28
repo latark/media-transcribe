@@ -279,12 +279,21 @@ def pick_model(setting: str, ready: Sequence[str], mem: Memory, lang: str = RU) 
     return PARAKEET if mem.available >= MEMORY_NEED[PARAKEET] + margin else light
 
 
-def tinyasr_silent(job_id: int, lang: str) -> str:
+# Язык, который TinyASR пробует, когда на языке по умолчанию у файла не нашла ни слова.
+_RETRY_LANG: Final[dict[str, str]] = {RU: "en", "en": RU}
+
+
+def retry_lang(lang: str) -> str | None:
+    """Второй язык для TinyASR, когда язык задания никто не называл: `ru` ↔ `en`; у других — None."""
+    return _RETRY_LANG.get(lang)
+
+
+def tinyasr_silent(lang: str) -> str:
     """Отказ «TinyASR не нашла ни слова»: на речи не того языка, что назван, она может промолчать, а у файла без
     `--lang` назван `ru`."""
     return (
         f"TinyASR не нашла ни слова. Язык задания — «{lang}»: если в записи другой, поставьте заново — "
-        f"cancel {job_id}, затем add … --lang <код>. Или в записи нет речи"
+        f"add … --lang <код> --again. Или в записи нет речи"
     )
 
 

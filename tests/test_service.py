@@ -373,6 +373,24 @@ def test_add_again_redoes_done_job_only(tmp_path: Path) -> None:
     assert env.job(again.id).state is S.DONE
 
 
+def test_add_again_redoes_dead_job(tmp_path: Path) -> None:
+    """`add --again` на dead: задание уходит в cancelled, ставится новое; без `--again` (и с одним `check`) —
+    прежнее."""
+    env = Env(tmp_path)
+    env.fakes.fail["probe"] = [MTError(E.NOT_FOUND, "нет записи")]
+    first = env.add()
+    env.drain()
+    assert env.job(first.id).state is S.DEAD
+    for opts in (Options(), Options(check=True)):
+        same, existing = asyncio.run(env.service.add(URL, opts))
+        assert existing and same.id == first.id
+    again, existing = asyncio.run(env.service.add(URL, Options(again=True, check=True)))
+    assert not existing and again.id != first.id
+    assert env.job(first.id).state is S.CANCELLED
+    env.drain()
+    assert env.job(again.id).state is S.DONE
+
+
 def test_now_goes_first(tmp_path: Path) -> None:
     env = Env(tmp_path)
     first = env.add()

@@ -716,15 +716,61 @@ def test_wordless_manual_tinyasr_names_the_language(tmp_path: Path) -> None:
     env.drain()
     dead = env.job(job.id)
     assert (dead.state, dead.step, dead.error_code) == (S.DEAD, S.TRANSCRIBING_LOCAL, E.QUALITY)
-    assert "«ru»" in str(dead.error_message) and f"cancel {job.id}" in str(dead.error_message)
-    assert env.fakes.local_models == ["tinyasr"]
-    # совет из ошибки работает: отменить и поставить с языком
-    asyncio.run(env.service.cancel(job.id, delete_files=True))
+    assert "«ru»" in str(dead.error_message) and "--again" in str(dead.error_message)
+    assert env.fakes.local_models == ["tinyasr"]  # по ссылке язык по умолчанию не перебирается
+    # совет из ошибки работает: поставить заново с языком
     env.fakes.wordless = set()
-    again = env.add(lang="en")
+    again = env.add(lang="en", again=True)
+    assert again.id != job.id and env.job(job.id).state is S.CANCELLED
     env.drain()
     assert_model(env, again.id, "tinyasr")
     assert env.fakes.local_langs == ["ru", "en"]
+
+
+def local_file(tmp_path: Path) -> str:
+    path = tmp_path / "talk.wav"
+    path.write_bytes(b"sound")
+    return str(path)
+
+
+@pytest.mark.parametrize("setting_value", ["tinyasr", "auto"])
+def test_wordless_tinyasr_on_a_file_tries_english(tmp_path: Path, setting_value: str) -> None:
+    """Язык файла никто не называл: пусто на `ru` — тот же звук на `en`, GigaAM не нужен; язык задания — `en`."""
+    env = local_env(tmp_path, krisp=False)
+    env.fakes.not_ready = {"parakeet": NOT_READY}
+    setting(env, "local_model", setting_value)
+    env.fakes.wordless = {("tinyasr", "ru")}
+    job = env.add(local_file(tmp_path))
+    env.drain()
+    assert_model(env, job.id, "tinyasr")
+    assert env.fakes.local_langs == ["ru", "en"]
+    assert env.job(job.id).lang == "en"
+    meta = result(env, job.id, "meta.json")
+    assert (meta["lang"], meta["lang_retry"]) == ("en", {"from": "ru", "to": "en"})
+    assert result(env, job.id, "words.json")["language"] == "en"
+    assert "model_fallback" not in meta
+
+
+def test_wordless_tinyasr_on_both_languages_falls_back_on_the_first(tmp_path: Path) -> None:
+    env = local_env(tmp_path, krisp=False)
+    env.fakes.not_ready = {"parakeet": NOT_READY}
+    env.fakes.wordless = {"tinyasr"}
+    job = env.add(local_file(tmp_path))
+    env.drain()
+    assert_model(env, job.id, "gigaam")
+    assert env.fakes.local_models == ["tinyasr", "tinyasr", "gigaam"]
+    assert env.fakes.local_langs == ["ru", "en", "ru"]
+    assert "lang_retry" not in result(env, job.id, "meta.json")
+
+
+def test_named_language_of_a_file_is_not_swapped(tmp_path: Path) -> None:
+    env = local_env(tmp_path, krisp=False)
+    setting(env, "local_model", "tinyasr")
+    env.fakes.wordless = {"tinyasr"}
+    job = env.add(local_file(tmp_path), lang="ru")
+    env.drain()
+    assert env.job(job.id).state is S.DEAD
+    assert env.fakes.local_langs == ["ru"]
 
 
 SAID = ("проект", "Мирокуп", "и", "квазоринг", "готовы")

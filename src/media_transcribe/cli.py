@@ -154,7 +154,7 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 — по стр�
                      help="термин этого задания (имя, название, англ. слово); флаг повторяется, к ним добавятся "
                           "общие из настройки hotwords. Parakeet и TinyASR учитывают их при расшифровке; после "
                           "любого движка похожие по звучанию слова исправляются")  # fmt: skip
-    add.add_argument("--again", action="store_true", help="готовое задание с той же ссылкой — сделать заново")
+    add.add_argument("--again", action="store_true", help="готовое или dead задание с той же ссылкой — сделать заново")
     add.add_argument("--wait", action="store_true",
                      help="ждать конца задания (события службы): ход — в stderr, в конце путь к папке результата "
                           "в stdout; код 0 готово (и с предупреждением о пропуске речи: поле warnings), 4 уже было, "
