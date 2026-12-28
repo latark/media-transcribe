@@ -102,7 +102,7 @@ launchctl print gui/$(id -u)/com.latark.media-transcribe | grep -E "state|progra
 ## 3а. Расшифровка на Mac
 
 ```bash
-uv run media-transcribe setup                   # Parakeet v3 (~2,3 ГБ) и GigaAM v4 (~0,9 ГБ)
+uv run media-transcribe setup                   # Parakeet v3 (~2,3 ГБ), TinyASR (~0,15 ГБ) и GigaAM v4 (~0,9 ГБ)
 uv run media-transcribe setup --model gigaam-multi  # по желанию: GigaAM Multilingual v2 (~3,1 ГБ) для других языков
 uv run media-transcribe setup --model gigaam    # только выбранные (флаг можно повторить)
 uv run media-transcribe setup --pot             # по желанию: PO-токены YouTube (usage.md, «YouTube»)
@@ -122,11 +122,17 @@ uv run media-transcribe setup --pot             # по желанию: PO-ток
 весов; в конце пишет размеры до и после. Служба кэш только читает (`HF_HUB_OFFLINE=1`) и токен Hugging Face не
 получает: процессу модели передаётся только `HF_HUB_CACHE`.
 
+TinyASR — запасная модель ([ADR 0010](adr/0010-tinyasr-fallback.md)). Ей нужна программа `tinyasr-cli`
+([GPL-3.0](../tinyasr-cli/README.md)): `setup` скачивает закреплённый релиз под macOS arm64 и сверяет sha256.
+`setup --build-tinyasr` вместо этого собирает её из исходников — нужен Rust (`cargo`). Программу не удалось
+получить при `setup` без `--model` — он предупредит и поставит остальное; тогда запасной работает GigaAM v4.
+
 Какую модель брать — настройка `local_model`: по умолчанию `auto`, выбор по свободной памяти в начале каждого
 задания ([usage.md](usage.md#чем-расшифровывать)); явно — `media-transcribe settings local_model gigaam`, в
-приложении — «Настройки» → «Расшифровка». Parakeet быстрее GigaAM, но ему нужно ~4 ГБ
-свободной памяти, GigaAM v4 — ~2 ГБ (замеры — [ADR 0009](adr/0009-local-engine-default.md)). GigaAM v4 знает русский и
-английский: задания на других языках идут в Parakeet или, если поставлена, в GigaAM Multilingual v2 (~5 ГБ).
+приложении — «Настройки» → «Расшифровка». Parakeet нужно ~4 ГБ свободной памяти, TinyASR — ~0,5 ГБ, GigaAM v4 —
+~2 ГБ (замеры — ADR [0009](adr/0009-local-engine-default.md) и [0010](adr/0010-tinyasr-fallback.md)). TinyASR берёт
+пакет языка задания (скачивается при первом задании на новом языке), GigaAM v4 знает русский и английский; задания с
+`--lang auto` идут в Parakeet или, если поставлена, в GigaAM Multilingual v2 (~5 ГБ).
 
 С 28.12.2026 вместо GigaAM v3 — v4: после обновления `doctor` пишет «gigaam не готова», пока не
 запущен `media-transcribe setup`. Папку v3 в кэше `setup` не удаляет (`models--istupakov--gigaam-v3-onnx`, 0,9 ГБ) —
@@ -135,7 +141,8 @@ uv run media-transcribe setup --pot             # по желанию: PO-ток
 Удаление — папка `~/.local/share/media-transcribe`. Общий кэш моделей ни `uninstall`, ни `--purge` не трогают:
 им могут пользоваться другие программы. Освободить место — `hf cache ls` и `hf cache rm <модель>` (пакет
 `huggingface_hub`) или удалить папки `models--mlx-community--parakeet-tdt-0.6b-v3`,
-`models--istupakov--gigaam-v4-onnx`, `models--istupakov--gigaam-multilingual-v2-onnx` в кэше.
+`models--istupakov--gigaam-v4-onnx`, `models--istupakov--gigaam-multilingual-v2-onnx`,
+`models--TelegramMessenger--TinyASR` в кэше.
 
 ## 4. Ключ Krisp
 

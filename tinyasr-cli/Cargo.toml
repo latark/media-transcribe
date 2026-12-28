@@ -1,0 +1,19 @@
+[package]
+name = "tinyasr-cli"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+description = "Отдельный процесс расшифровки TinyASR для media-transcribe: wav 16 кГц → слова со временем (JSON)."
+publish = false
+
+[dependencies]
+# Копия исходников библиотеки (коммит — tinyasr/COMMIT): git-зависимость тянула бы ~2 ГБ истории с моделями.
+tinyasr = { path = "tinyasr" }
+serde_json = "1.0.157"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = true

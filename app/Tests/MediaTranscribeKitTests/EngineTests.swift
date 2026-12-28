@@ -52,7 +52,7 @@ struct EngineTests {
   @Test func choicesCoverServiceValues() {
     #expect(EngineMode.choices.map(\.value) == ["auto", "local", "krisp"])
     #expect(KrispFailure.choices.map(\.value) == ["local", "pause"])
-    #expect(LocalModel.choices.map(\.value) == ["auto", "parakeet", "gigaam"])
+    #expect(LocalModel.choices.map(\.value) == ["auto", "parakeet", "tinyasr", "gigaam"])
   }
 
   @Test func jobDecodesEngineAndFallback() throws {
@@ -61,7 +61,9 @@ struct EngineTests {
       + #""engine_fallback":{"from":"krisp","reason":"NOT_LOGGED_IN","message":"нет входа","step":"uploading"}}"#
     let job = try JSONDecoder().decode(Job.self, from: Data(json.utf8))
     #expect(job.engine == "local" && job.model == "parakeet" && job.isWorking)
-    #expect(job.engineFallback == EngineFallback(reason: "NOT_LOGGED_IN", message: "нет входа"))
+    #expect(
+      job.engineFallback
+        == EngineFallback(reason: "NOT_LOGGED_IN", message: "нет входа", from: "krisp"))
     #expect(job.modelFallback == nil)
     #expect(stateLabel(job.state) == "Расшифровываю на Mac")
     #expect(jobEngineText(job)?.hasPrefix("на Mac (Parakeet) вместо Krisp: Нужен вход") == true)
@@ -74,7 +76,7 @@ struct EngineTests {
       + #""model_fallback":{"from":"parakeet","reason":"не хватило памяти","#
       + #""message":"MemoryError"}}"#
     let job = try JSONDecoder().decode(Job.self, from: Data(json.utf8))
-    let want = EngineFallback(reason: "не хватило памяти", message: "MemoryError")
+    let want = EngineFallback(reason: "не хватило памяти", message: "MemoryError", from: "parakeet")
     #expect(job.modelFallback == want)
     #expect(jobEngineText(job) == "на Mac (GigaAM: Parakeet не хватило памяти)")
   }
@@ -91,6 +93,10 @@ struct EngineTests {
     #expect(
       jobEngineText(Job(id: 1, engine: "local", model: "gigaam", modelFallback: swap))
         == "на Mac (GigaAM: Parakeet не хватило памяти)")
+    let broken = EngineFallback(reason: "не справилась", from: "tinyasr")
+    #expect(
+      jobEngineText(Job(id: 1, engine: "local", model: "gigaam", modelFallback: broken))
+        == "на Mac (GigaAM: TinyASR не справилась)")
     #expect(jobFallbackNote(Job(id: 1, engine: "local")) == nil)
   }
 

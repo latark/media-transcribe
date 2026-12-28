@@ -12,7 +12,7 @@ from test_service import PROBE_MEETING, URL, Env, FakeKrispOps
 
 from media_transcribe.app import jobfiles as F
 from media_transcribe.app.steps import Steps
-from media_transcribe.core import engine
+from media_transcribe.core import engine, terms
 from media_transcribe.core import errors as E
 from media_transcribe.core.errors import MTError, OutOfMemory, StepInterrupted
 from media_transcribe.core.states import State
@@ -349,6 +349,7 @@ def test_waits_for_memory_then_runs(tmp_path: Path) -> None:
     """`auto`: мало даже для GigaAM — ждёт; освободилось 2 ГБ — GigaAM, а не дальше ждать Parakeet."""
     env = local_env(tmp_path, krisp=False)
     env.service._steps.memory_poll = 0.001  # pyright: ignore[reportPrivateUsage]
+    env.fakes.not_ready = {"tinyasr": "модель tinyasr не готова"}  # с ней ждать было бы нечего: ей хватает 0,5 ГБ
     env.fakes.free = [1 * G, 2 * G, 10 * G]
     job = env.add()
     env.drain()
@@ -375,11 +376,11 @@ def test_manual_parakeet_waits_for_its_memory(tmp_path: Path) -> None:
     ("available", "total", "pressure", "want"),
     [
         (12 * G, 16 * G, 1, "parakeet"),
-        (3 * G, 16 * G, 1, "gigaam"),  # Parakeet не помещается — сразу GigaAM, без ожидания
-        (12 * G, 8 * G, 1, "gigaam"),  # Mac на 8 ГБ — всегда GigaAM
-        (12 * G, 16 * G, 4, "gigaam"),  # давление критично
-        (12 * G, 16 * G, None, "gigaam"),  # давление не прочиталось
-        (int(4.5 * G), 16 * G, 2, "gigaam"),  # предупреждение: нужен запас 1 ГБ
+        (3 * G, 16 * G, 1, "tinyasr"),  # Parakeet не помещается — сразу TinyASR, без ожидания
+        (12 * G, 8 * G, 1, "tinyasr"),  # Mac на 8 ГБ — всегда TinyASR
+        (12 * G, 16 * G, 4, "tinyasr"),  # давление критично
+        (12 * G, 16 * G, None, "tinyasr"),  # давление не прочиталось
+        (int(4.5 * G), 16 * G, 2, "tinyasr"),  # предупреждение: нужен запас 1 ГБ
         (int(5.5 * G), 16 * G, 2, "parakeet"),
     ],
 )
@@ -398,7 +399,7 @@ def test_auto_picks_model_by_memory(
 
 def test_auto_uses_the_only_ready_model(tmp_path: Path) -> None:
     env = local_env(tmp_path, krisp=False)
-    env.fakes.not_ready = {"parakeet": NOT_READY}
+    env.fakes.not_ready = {"parakeet": NOT_READY, "tinyasr": "модель tinyasr не готова"}
     assert env.service.settings_get()["local_hint"] == ""  # одна готова — расшифровывать есть чем
     job = env.add()
     env.drain()
@@ -417,8 +418,9 @@ def test_manual_model_not_ready_has_hint(tmp_path: Path) -> None:
 
 
 def test_parakeet_out_of_memory_retries_on_gigaam(tmp_path: Path) -> None:
-    """Parakeet, выбранный `auto`, упал от нехватки памяти — тот же шаг дорасшифровывает GigaAM, с пометкой."""
+    """Parakeet, выбранный `auto`, упал от нехватки памяти, TinyASR не готова — тот же шаг дорасшифровывает GigaAM."""
     env = local_env(tmp_path, krisp=False)
+    env.fakes.not_ready = {"tinyasr": "модель tinyasr не готова"}
     env.fakes.fail["local"] = [OutOfMemory("parakeet: MemoryError", "не хватило памяти")]
     job = env.add()
     env.drain()
@@ -440,7 +442,7 @@ def test_out_of_memory_without_fallback(tmp_path: Path, case: str) -> None:
     if case == "manual":
         setting(env, "local_model", "parakeet")
     else:
-        env.fakes.not_ready = {"gigaam": "модель gigaam не готова"}
+        env.fakes.not_ready = {"gigaam": "модель gigaam не готова", "tinyasr": "модель tinyasr не готова"}
     env.fakes.fail["local"] = [OutOfMemory("parakeet: MemoryError", "не хватило памяти")] * 5
     job = env.add()
     env.drain()
@@ -488,7 +490,7 @@ def test_settings_roundtrip_and_views(tmp_path: Path) -> None:
         setting(env, "local_model", "whisper")
     assert err.value.code == E.BAD_REQUEST
     assert Env(tmp_path / "bare").service.settings_get()["local_hint"] == "в этой службе нет расшифровки на Mac"
-    assert env.service.status()["contract"] == "1.5"
+    assert env.service.status()["contract"] == "1.6"
 
 
 def test_engine_survives_service_restart(tmp_path: Path) -> None:
@@ -527,8 +529,18 @@ def test_hotwords_not_given_to_gigaam(tmp_path: Path) -> None:
     assert result(env, job.id, "meta.json")["hotwords"] == {"terms": ["Kubernetes"], "applied": False}
 
 
+def test_tinyasr_gets_only_terms_named_by_people() -> None:
+    """Добытые из названия и слайдов Parakeet получает, а TinyASR — нет: она подсказывает декодеру по всей записи."""
+    wanted = [terms.Term("Синтетика", "job"), terms.Term("Kubernetes", "glossary"), terms.Term("GraphQL", "title")]
+    pick = Steps._model_terms  # pyright: ignore[reportPrivateUsage]
+    assert pick(wanted, "parakeet") == ["Синтетика", "Kubernetes", "GraphQL"]
+    assert pick(wanted, "tinyasr") == ["Синтетика", "Kubernetes"]
+    assert pick(wanted, "gigaam") == []
+
+
 def test_hotwords_dropped_on_gigaam_fallback_and_absent_without_terms(tmp_path: Path) -> None:
     env = local_env(tmp_path, krisp=False)
+    env.fakes.not_ready = {"tinyasr": "модель tinyasr не готова"}
     env.fakes.fail["local"] = [OutOfMemory("parakeet: MemoryError", "не хватило памяти")]
     job = env.add(hotwords=("Kubernetes",))
     env.drain()
@@ -565,6 +577,46 @@ def test_hotwords_survive_restart_and_bad_stored_value(tmp_path: Path) -> None:
     assert env.service.settings_get()["hotwords"] == []
 
 
+@pytest.mark.parametrize("error", [MTError(E.INTERNAL, "tinyasr-cli: упал"), OutOfMemory("tinyasr: -6", "сигнал")])
+def test_tinyasr_failure_retries_on_gigaam(tmp_path: Path, error: MTError) -> None:
+    """Parakeet без памяти → TinyASR, TinyASR упала → GigaAM: `from` — первая из упавших, термины — кто их знает."""
+    env = local_env(tmp_path, krisp=False)
+    env.fakes.fail["local"] = [OutOfMemory("parakeet: MemoryError", "не хватило памяти"), error]
+    job = env.add(hotwords=("Kubernetes",))
+    env.drain()
+    assert_local(env, job.id, "gigaam")
+    assert env.fakes.local_models == ["parakeet", "tinyasr", "gigaam"]
+    assert env.fakes.local_hotwords == [["Kubernetes"], ["Kubernetes"], []]
+    swap = result(env, job.id, "meta.json")["model_fallback"]
+    assert isinstance(swap, dict)
+    assert (swap["from"], swap["to"], swap["message"]) == ("parakeet", "gigaam", error.message)
+
+
+def test_manual_tinyasr_failure_is_not_replaced(tmp_path: Path) -> None:
+    env = local_env(tmp_path, krisp=False)
+    setting(env, "local_model", "tinyasr")
+    env.fakes.fail["local"] = [MTError(E.INTERNAL, "tinyasr-cli: упал")] * 5
+    job = env.add()
+    env.drain()
+    assert set(env.fakes.local_models) == {"tinyasr"}
+    assert env.job(job.id).state is not S.DONE
+
+
+def test_recorded_tinyasr_that_is_gone_takes_gigaam(tmp_path: Path) -> None:
+    """Модель записана в задании, а TinyASR к повтору шага уже не готова (обновился бинарь) — `auto` берёт GigaAM."""
+    env = local_env(tmp_path, krisp=False)
+    job = env.add()
+    while env.job(job.id).state is not S.TRANSCRIBING_LOCAL:
+        assert env.drain(1) == 1
+    meta_path = env.paths.job_dir(job.id) / "meta.json"
+    recorded = {**json.loads(meta_path.read_text(encoding="utf-8")), "model": "tinyasr", "model_setting": "auto"}
+    meta_path.write_text(json.dumps(recorded), encoding="utf-8")
+    env.fakes.not_ready = {"tinyasr": "модель tinyasr не готова"}
+    env.drain()
+    assert_local(env, job.id, "gigaam")
+    assert env.fakes.local_models == ["gigaam"]
+
+
 def assert_model(env: Env, job_id: int, model: str) -> None:
     """Задание готово на Mac моделью `model` (подпись спикера — на языке задания, её не сверяем)."""
     job = env.job(job_id)
@@ -577,9 +629,10 @@ def assert_model(env: Env, job_id: int, model: str) -> None:
     ("lang", "pressure", "want"),
     [
         ("en", 1, "parakeet"),  # памяти хватает — Parakeet, он знает и английский
-        ("en", 4, "gigaam"),  # давление критично — GigaAM v4, она знает и английский
-        ("de", 4, "gigaam-multi"),  # немецкого v4 не знает — Multilingual
-        ("ru", 4, "gigaam"),
+        ("en", 4, "tinyasr"),  # давление критично — TinyASR
+        ("de", 4, "tinyasr"),
+        ("auto", 4, "gigaam-multi"),  # TinyASR нужен ровно один язык
+        ("ru", 4, "tinyasr"),
     ],
 )
 def test_auto_picks_model_by_language(tmp_path: Path, lang: str, pressure: int, want: str) -> None:
@@ -605,7 +658,7 @@ def test_german_job_never_goes_to_gigaam_v4(tmp_path: Path) -> None:
     """Готова только GigaAM v4 (русский и английский), Parakeet не поставлен: немецкое задание не идёт в v4 —
     `LOCAL_NOT_READY` с подсказкой поставить Multilingual."""
     env = local_env(tmp_path, krisp=False)
-    env.fakes.not_ready = {"parakeet": NOT_READY, "gigaam-multi": "поставьте gigaam-multi"}
+    env.fakes.not_ready = {"parakeet": NOT_READY, "tinyasr": NOT_READY, "gigaam-multi": "поставьте gigaam-multi"}
     job = env.add(lang="de")
     env.drain()
     assert env.job(job.id).error_code == E.LOCAL_NOT_READY
@@ -630,6 +683,7 @@ def test_old_meta_with_russian_only_model_is_remapped(tmp_path: Path, monkeypatc
 
 def test_parakeet_oom_on_german_job_falls_back_to_multilingual(tmp_path: Path) -> None:
     env = local_env(tmp_path, krisp=False)
+    env.fakes.not_ready = {"tinyasr": NOT_READY}
     env.fakes.fail["local"] = [OutOfMemory("parakeet: MemoryError", "не хватило памяти")]
     job = env.add(lang="de")
     env.drain()

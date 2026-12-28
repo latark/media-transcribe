@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from media_transcribe.adapters import chrome_profile, krisp_api
+from media_transcribe.adapters import chrome_profile, krisp_api, tinyasr
 from media_transcribe.adapters.local_asr import MacAsr
 from media_transcribe.adapters.store import SQLiteStore
 from media_transcribe.core import engine
@@ -74,11 +74,17 @@ def asr_ready(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
         snap = asr.snapshot(model, cache)
         snap.mkdir(parents=True, exist_ok=True)
         for name, (size, _sha) in rules.MODEL_FILES[model].items():
+            (snap / name).parent.mkdir(parents=True, exist_ok=True)
             with (snap / name).open("wb") as f:
                 f.truncate(size)
         repo, revision = rules.MODEL_REPOS[model]
-        mark = {"model": model, "repo": repo, "revision": revision, "cache": str(cache),
+        mark: dict[str, object] = {"model": model, "repo": repo, "revision": revision, "cache": str(cache),
                 "files": asr.stamp(model, cache)}  # fmt: skip
+        if model == engine.TINYASR:  # ещё бинарь и распакованные пакеты
+            mark["cli"] = {"version": rules.TINYASR_CLI_VERSION}
+            for path in (tinyasr.binary(root), *(tinyasr.unpacked(root, n) for n in rules.MODEL_FILES[model])):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b"")
         asr.marker(model).write_text(json.dumps(mark), encoding="utf-8")
     return root
 

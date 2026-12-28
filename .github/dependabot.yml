@@ -9,3 +9,8 @@ updates:
     directory: /
     schedule:
       interval: weekly
+  # обвязка TinyASR; коммит самой библиотеки сверяет doctor --updates (workflow updates.yml)
+  - package-ecosystem: cargo
+    directory: /tinyasr-cli
+    schedule:
+      interval: weekly

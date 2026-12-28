@@ -374,16 +374,47 @@ class Steps:
         """Расшифровка на Mac: процесс модели в своём окружении (`ports.LocalAsr`). Модель выбирается здесь, один раз
         на задание (`engine.pick_model`, настройка `local_model`), и пишется в `meta.json`. Перед загрузкой модели шаг
         ждёт свободной памяти (`engine.memory_need`): на Mac с 16 ГБ модель рядом с браузером память исчерпала.
-        Parakeet, выбранному `auto`, не хватило памяти — один повтор на GigaAM (`model_fallback` в `meta.json`).
-        Термины задания (`job_terms`) получает только Parakeet; что применилось — `hotwords` в `meta.json`. Слайды
-        к этому времени могут ещё резаться (`ALONGSIDE`): расшифровка их не ждёт, исправление после неё — ждёт."""
+        У `auto` упавшая модель заменяется (`engine.fallback_model`, `model_fallback` в `meta.json`): Parakeet без
+        памяти — TinyASR, TinyASR с любой ошибкой или не готовая — GigaAM.
+        Термины задания (`job_terms`) получает Parakeet, TinyASR — только названные людьми (`_model_terms`); что
+        применилось — `hotwords` в `meta.json`. Слайды к этому времени могут ещё резаться (`ALONGSIDE`): расшифровка
+        их не ждёт, исправление после неё — ждёт."""
         if (d / "words.json").is_file():
             return
         local = self._ports.local
         if local is None:
             raise MTError(E.LOCAL_NOT_READY, "в этой службе нет расшифровки на Mac — выберите движок krisp")
+        lang = F.job_lang(job, F.read_json_or_empty(d / "meta.json"))
+        meta, model, setting = self._local_model(local, d, lang, run)
+        wanted = self.job_terms(job, d)
+        meta = self._hotwords_meta(d, meta, wanted, model)
+        work = F.fresh_dir(d / "asr.part")
+        while True:
+            try:
+                got = local.transcribe(d / "audio.mp3", work, model, run, self._model_terms(wanted, model), lang)
+                break
+            except MTError as exc:
+                ready = [m for m in engine.candidates(setting, lang) if local.ready(m) is None]
+                oom = isinstance(exc, OutOfMemory)
+                other = engine.fallback_model(setting, model, lang, ready, oom=oom)
+                if other is None:
+                    raise
+                meta = self._fall_back(job, d, meta, (model, other), exc)
+                model = other
+                meta = self._hotwords_meta(d, meta, wanted, model)
+                self._wait_memory(local, model, run)
+                work = F.fresh_dir(d / "asr.part")
+        raw = got.get("words")
+        items = cast(list[JSON], raw) if isinstance(raw, list) else []
+        plan = F.read_json_or_empty(d / "audio.json")
+        seconds = F.num(plan.get("duration")) or F.num(got.get("duration")) or 0.0
+        F.write_json(d / "words.json", engine.local_words(items, model, lang, seconds))
+        shutil.rmtree(work, ignore_errors=True)
+
+    def _local_model(self, local: LocalAsr, d: Path, lang: str, run: Run) -> tuple[JSON, str, str]:
+        """Модель задания: записанная в `meta.json` или выбранная сейчас по памяти (`_pick_model`). Возвращает
+        `meta`, модель и настройку `local_model`, по которой она выбрана. Модель готова и памяти хватает."""
         meta = F.read_json_or_empty(d / "meta.json")
-        lang = F.job_lang(job, meta)
         setting = str(meta.get("model_setting") or "")
         model = str(meta.get("model") or "")
         if model in engine.MODELS and engine.model_for_lang(model, lang) != model:  # русскоязычной — только русское
@@ -395,51 +426,53 @@ class Steps:
             model = self._pick_model(local, setting, lang, run)
             meta = {**meta, "model": model, "model_setting": setting}
             F.write_json(d / "meta.json", meta)
-        else:
-            why = local.ready(model)
-            if why:
-                raise MTError(E.LOCAL_NOT_READY, why)
-            self._wait_memory(local, model, run)
-        hotwords = [t.text for t in self.job_terms(job, d)]
-        meta = self._hotwords_meta(d, meta, hotwords, model)
-        work = F.fresh_dir(d / "asr.part")
-        light = engine.gigaam_for(lang)
-        try:
-            got = local.transcribe(d / "audio.mp3", work, model, run, self._model_terms(hotwords, model), lang)
-        except OutOfMemory as exc:
-            if not (model == engine.PARAKEET and setting == engine.MODEL_AUTO and local.ready(light) is None):
-                raise
-            model = light
-            fallback: JSON = {"from": engine.PARAKEET, "to": model, "reason": exc.reason, "message": exc.message,
-                              "at": self._host.iso()}  # fmt: skip
-            meta = {**meta, "model": model, "model_fallback": fallback}
-            F.write_json(d / "meta.json", meta)  # повтор шага после сбоя возьмёт GigaAM: модель записана
-            meta = self._hotwords_meta(d, meta, hotwords, model)
-            self._host.alert(
-                "warning", E.INTERNAL, "Parakeet не хватило памяти — расшифровываю GigaAM",
-                f"{job.title}: {exc.message}", job.id,
-            )  # fmt: skip
-            self._wait_memory(local, model, run)
-            work = F.fresh_dir(d / "asr.part")
-            got = local.transcribe(d / "audio.mp3", work, model, run, self._model_terms(hotwords, model), lang)
-        raw = got.get("words")
-        items = cast(list[JSON], raw) if isinstance(raw, list) else []
-        plan = F.read_json_or_empty(d / "audio.json")
-        seconds = F.num(plan.get("duration")) or F.num(got.get("duration")) or 0.0
-        F.write_json(d / "words.json", engine.local_words(items, model, lang, seconds))
-        shutil.rmtree(work, ignore_errors=True)
+            return meta, model, setting
+        why = local.ready(model)
+        if why and model == engine.TINYASR and setting == engine.MODEL_AUTO:
+            backup = engine.gigaam_for(lang)
+            if local.ready(backup) is None:  # записана TinyASR, а её больше нет — сразу запас
+                model, why = backup, None
+                meta = {**meta, "model": model}
+                F.write_json(d / "meta.json", meta)
+        if why:
+            raise MTError(E.LOCAL_NOT_READY, why)
+        self._wait_memory(local, model, run)
+        return meta, model, setting
+
+    def _fall_back(self, job: Job, d: Path, meta: JSON, swap: tuple[str, str], exc: MTError) -> JSON:
+        """Замена упавшей модели: `model_fallback` в `meta.json` (`from` — первая из упавших) и предупреждение.
+        Модель пишется до повтора: повтор шага после сбоя возьмёт уже её."""
+        model, other = swap
+        before = meta.get("model_fallback")
+        first = cast(JSON, before).get("from") if isinstance(before, dict) else None
+        reason = exc.reason if isinstance(exc, OutOfMemory) else "не справилась"
+        fallback: JSON = {"from": first or model, "to": other, "reason": reason, "message": exc.message,
+                          "at": self._host.iso()}  # fmt: skip
+        meta = {**meta, "model": other, "model_fallback": fallback}
+        F.write_json(d / "meta.json", meta)
+        names = engine.MODEL_NAMES
+        what = "не хватило памяти" if isinstance(exc, OutOfMemory) else "не справилась"
+        self._host.alert(
+            "warning", E.INTERNAL, f"{names[model]} {what} — расшифровываю {names[other]}",
+            f"{job.title}: {exc.message}", job.id,
+        )  # fmt: skip
+        return meta
 
     @staticmethod
-    def _model_terms(terms: list[str], model: str) -> list[str]:
-        """Термины, которые уходят модели: только Parakeet их знает (GigaAM — без них, замены после нет)."""
-        return terms if model == engine.PARAKEET else []
+    def _model_terms(wanted: list[terms.Term], model: str) -> list[str]:
+        """Термины, которые уходят модели. Parakeet — все: он перепроверяет только отрезки, где термин мог прозвучать.
+        TinyASR подсказывает декодеру по всей записи, поэтому ей — только названные людьми (задание, настройка, файл):
+        добытые из названия, описания и слайдов не замерены, их исправляет `correct_terms`. GigaAM терминов не знает."""
+        if model == engine.PARAKEET:
+            return [t.text for t in wanted]
+        return [t.text for t in wanted if t.explicit] if model == engine.TINYASR else []
 
-    def _hotwords_meta(self, d: Path, meta: JSON, terms: list[str], model: str) -> JSON:
-        """`hotwords` в `meta.json`: термины задания и применены ли они (`applied` — модель их знает). Терминов нет —
-        поля нет."""
-        if not terms:
+    def _hotwords_meta(self, d: Path, meta: JSON, wanted: list[terms.Term], model: str) -> JSON:
+        """`hotwords` в `meta.json`: термины задания и получила ли их модель (`applied`). Терминов нет — поля нет."""
+        if not wanted:
             return meta
-        meta = {**meta, "hotwords": {"terms": terms, "applied": bool(self._model_terms(terms, model))}}
+        note = {"terms": [t.text for t in wanted], "applied": bool(self._model_terms(wanted, model))}
+        meta = {**meta, "hotwords": note}
         F.write_json(d / "meta.json", meta)
         return meta
 
@@ -471,7 +504,7 @@ class Steps:
         if have is None or have >= need:
             return False
         gb = engine.GB
-        run.progress(None, f"Жду свободной памяти: нужно {need / gb:.0f} ГБ, свободно {have / gb:.1f} ГБ")
+        run.progress(None, f"Жду свободной памяти: нужно {need / gb:g} ГБ, свободно {have / gb:.1f} ГБ")
         if run.stop.wait(self.memory_poll):
             raise StepInterrupted("ожидание памяти: задание на паузе или отменено")
         return True

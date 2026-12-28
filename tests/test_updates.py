@@ -1,7 +1,9 @@
 """`doctor --updates` (adapters/updates.py): сверка закреплённых версий с PyPI и Hugging Face — без сети, подменой."""
 
 import json
+import tomllib
 import urllib.error
+from pathlib import Path
 
 import pytest
 
@@ -11,13 +13,17 @@ from media_transcribe.app.ports import JSON
 from media_transcribe.core import local_asr
 
 
-def fake(pypi: dict[str, str], hf: dict[str, str], broken: frozenset[str] = frozenset()) -> updates.Fetch:
+def fake(
+    pypi: dict[str, str], hf: dict[str, str], broken: frozenset[str] = frozenset(), library: str = ""
+) -> updates.Fetch:
     def fetch(url: str) -> JSON:
         for name in broken:
             if name in url:
                 raise urllib.error.URLError("нет сети")
         if url.startswith("https://pypi.org/pypi/"):
             return {"info": {"version": pypi[url.split("/")[4]]}}
+        if url.startswith("https://api.github.com/"):
+            return {"sha": library or updates.TINYASR_LIBRARY[1]}
         assert url.startswith("https://huggingface.co/api/models/")
         return {"sha": hf[url.removeprefix("https://huggingface.co/api/models/")]}
 
@@ -36,7 +42,7 @@ def pinned() -> tuple[dict[str, str], dict[str, str]]:
 def test_all_current() -> None:
     pypi, hf = pinned()
     found = updates.check(fake(pypi, hf))
-    assert len(found) == len(asr_setup.DEPS) + len(local_asr.MODEL_REPOS)
+    assert len(found) == len(asr_setup.DEPS) + len(local_asr.MODEL_REPOS) + 1  # и библиотека TinyASR
     assert {u.status for u in found} == {updates.CURRENT}
     assert "onnx-asr" in {u.name for u in found}  # без «[cpu,hub]»
 
@@ -92,3 +98,17 @@ def test_cli_updates_json_exit_zero(capsys: pytest.CaptureFixture[str]) -> None:
     data = json.loads(capsys.readouterr().out)
     assert data["ok"] is True and data["summary"][updates.NEWER] == 1
     assert {"kind", "name", "pinned", "latest", "status", "reason"} <= set(data["updates"][0])
+
+
+def test_newer_library() -> None:
+    pypi, hf = pinned()
+    found = updates.check(fake(pypi, hf, library="f" * 40))
+    assert [(u.kind, u.status) for u in found if u.status != updates.CURRENT] == [("library", updates.NEWER)]
+
+
+def test_library_pin_matches_cargo() -> None:
+    """Коммит библиотеки один: тот, что у копии в `tinyasr-cli/tinyasr/`, и тот, что сверяет `doctor --updates`."""
+    cargo = tomllib.loads((Path(__file__).parents[1] / "tinyasr-cli" / "Cargo.toml").read_text(encoding="utf-8"))
+    library = Path(__file__).parents[1] / "tinyasr-cli" / cargo["dependencies"]["tinyasr"]["path"]
+    assert (library / "COMMIT").read_text(encoding="utf-8").strip() == updates.TINYASR_LIBRARY[1]
+    assert cargo["package"]["version"] == local_asr.TINYASR_CLI_VERSION

@@ -394,7 +394,7 @@ def test_add_engine_local_and_show_engine(home: Path, capsys: pytest.CaptureFixt
             ["add", URL, "--frames", "none", "--engine", "local", "--hotword", "Kubernetes", "--hotword", " MCP ",
              "--wait", "--timeout", "30"], capsys,
         )  # fmt: skip
-        assert code == 0 and data["contract"] == "1.5" and data["schema"] == 1
+        assert code == 0 and data["contract"] == "1.6" and data["schema"] == 1
         assert data["job"]["hotwords"] == ["Kubernetes", "MCP"] and fakes.local_hotwords == [["Kubernetes", "MCP"]]
         assert (data["job"]["engine"], data["job"]["model"], data["job"]["engine_fallback"]) == (
             "local", "parakeet", None)  # fmt: skip
@@ -405,7 +405,7 @@ def test_add_engine_local_and_show_engine(home: Path, capsys: pytest.CaptureFixt
         code, shown = run_json(["show", "1"], capsys)
         assert code == 0 and shown["result"]["engine"] == "parakeet" and shown["result"]["engine_fallback"] is None
         code, status = run_json(["status"], capsys)
-        assert status["contract"] == "1.5" and status["queue"]["engine"]["mode"] == "auto"
+        assert status["contract"] == "1.6" and status["queue"]["engine"]["mode"] == "auto"
         assert main(["status"]) == 0
         assert "движок: auto, при отказе Krisp — local, модель auto" in capsys.readouterr().out
 
@@ -428,14 +428,14 @@ def test_add_engine_bad_choice_is_usage(capsys: pytest.CaptureFixture[str]) -> N
         main(["add", URL, "--engine", "whisper", "--json"])
     assert e.value.code == EXIT_USAGE
     data = json.loads(capsys.readouterr().out)
-    assert data["error"]["code"] == "USAGE" and data["contract"] == "1.5"
+    assert data["error"]["code"] == "USAGE" and data["contract"] == "1.6"
 
 
 def test_setup_command(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     seen: list[list[str]] = []
     pots: list[object] = []
 
-    def fake(asr: object, models: list[str], say: object) -> dict[str, object]:
+    def fake(asr: object, models: list[str], say: object, *, build: bool) -> dict[str, object]:
         seen.append(list(models))
         if models == ["gigaam"]:
             raise MTError(E.DISK_FULL, "нужно 4 ГБ на диске")
@@ -449,7 +449,7 @@ def test_setup_command(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFi
     monkeypatch.setattr(asr_setup, "setup", fake)
     monkeypatch.setattr(cli, "setup_pot", fake_pot)
     code, data = run_json(["setup"], capsys)
-    assert (code, data["models"], data["contract"]) == (0, [{"model": "parakeet"}, {"model": "gigaam"}], "1.5")
+    assert (code, data["models"], data["contract"]) == (0, [{"model": "parakeet"}, {"model": "gigaam"}], "1.6")
     assert "pot" not in data and pots == []
     assert main(["setup", "--model", "gigaam"]) == EXIT_ERROR
     assert "setup: нужно 4 ГБ на диске" in capsys.readouterr().err

@@ -17,7 +17,7 @@
   окружение `media-transcribe setup`, отметка модели (`local_asr.MacAsr.ready`) и снимок закреплённой ревизии в
   общем кэше Hugging Face со сверкой sha256 (`MacAsr.verify`; файл, не менявшийся с отметки, заново не читается).
   Строка — какие модели готовы. Ни одной из нужных настройке — `fail`, если расшифровывать нечем (engine local или
-  Krisp не подключён), иначе `warn`; у `auto` готова одна из двух — `warn` (работает только она);
+  Krisp не подключён), иначе `warn`; готовы не все нужные — `warn` (с перечнем тех, что работают);
 - PO-токены YouTube (`setup --pot`, `adapters/pot.py`) — по желанию: не поставлены — `off`;
 - ключ Krisp в Связке — только наличие записи: `security find-generic-password` без `-w` и без `-g`, значение не
   читается и на экран не выходит;
@@ -440,7 +440,8 @@ def _engine(env: Env, status: JSON | None, krisp_off: bool) -> Outcome:
     missing = [m for m in need if states[m] is not None]
     fix = "media-transcribe setup" + ("" if model == engine.MODEL_AUTO else "".join(f" --model {m}" for m in missing))
     if usable:
-        return WARN, f"{head}: {line}; работает только {usable[0]}", fix
+        rest = f"работает только {usable[0]}" if len(usable) == 1 else f"работают только {', '.join(usable)}"
+        return WARN, f"{head}: {line}; {rest}", fix
     if mode == engine.LOCAL or krisp_off:
         return FAIL, f"{head}: {line}; расшифровывать нечем", fix
     return WARN, f"{head}: {line}; при отказе Krisp расшифровать будет нечем", fix

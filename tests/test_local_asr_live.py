@@ -3,7 +3,8 @@
 Идёт только с `MT_LIVE_ASR=1` и поставленным окружением (`media-transcribe setup`; корень — `MT_LIVE_ASR_ROOT`,
 по умолчанию `~/.local/share/media-transcribe`): модель грузится несколько секунд и занимает гигабайты памяти.
 Модель — `MT_LIVE_ASR_MODEL` (по умолчанию parakeet); GigaAM v4 — русская фраза
-голосом Milena, остальным — английская с языком задания `en`. Обычный прогон тестов её не трогает; процесс модели в
+голосом Milena, TinyASR — русская и английская (Samantha, с термином), остальным — английская с языком
+задания `en`. Обычный прогон тестов её не трогает; процесс модели в
 покрытие не входит (pyproject.toml, `coverage.run.omit`).
 """
 
@@ -30,18 +31,21 @@ SPEECH = "[[slnc 3000]] Hello world. This is a short test of local speech recogn
 SPEECH_RU = "[[slnc 3000]] Привет, мир. Это короткая проверка распознавания речи на компьютере. [[slnc 2000]]"
 
 
-def test_live_transcribe(tmp_path: Path) -> None:
+@pytest.mark.parametrize("lang", ["ru", "en"])
+def test_live_transcribe(tmp_path: Path, lang: str) -> None:
     root = Path(os.environ.get("MT_LIVE_ASR_ROOT") or Path.home() / ".local" / "share" / "media-transcribe")
     model = os.environ.get("MT_LIVE_ASR_MODEL") or engine.PARAKEET
+    if model != engine.TINYASR and (lang == "ru") != (model == engine.GIGAAM):
+        pytest.skip("эта модель проверяется на другой фразе")
     asr = MacAsr(root)
     why = asr.ready(model)
     if why:
         pytest.skip(why)
     if shutil.which("say") is None:
         pytest.skip("нет say")
-    russian = model == engine.GIGAAM
-    lang, expect = ("ru", ("привет", "мир")) if russian else ("en", ("hello", "world"))
-    voice = ["-v", "Milena", SPEECH_RU] if russian else [SPEECH]
+    russian = lang == "ru"
+    expect = ("привет", "мир") if russian else ("hello", "world")
+    voice = ["-v", "Milena", SPEECH_RU] if russian else ["-v", "Samantha", SPEECH]
     audio = tmp_path / "speech.aiff"
     done = proc.call(["say", "-o", str(audio), *voice], timeout=60)
     assert done.returncode == 0, done.stderr
@@ -49,7 +53,8 @@ def test_live_transcribe(tmp_path: Path) -> None:
     work.mkdir()
     ctx = QuietCtx()
     try:
-        got = asr.transcribe(audio, work, model, ctx, lang=lang)
+        terms = ("speech recognition",) if model == engine.TINYASR and not russian else ()
+        got = asr.transcribe(audio, work, model, ctx, terms, lang)
     except subprocess.TimeoutExpired:  # pragma: no cover — предел самого адаптера
         pytest.fail("процесс модели не кончился")
     raw = got["words"]
