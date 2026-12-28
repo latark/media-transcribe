@@ -33,7 +33,7 @@ struct JobRow: View {
           .lineLimit(2)
           .help(rowHelp)
       }
-      if let note = jobFallbackNote(job) {
+      ForEach([jobCheckNote(job), jobFallbackNote(job)].compactMap { $0 }, id: \.self) { note in
         Text(note)
           .font(.caption)
           .foregroundStyle(.orange)

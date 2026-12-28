@@ -45,7 +45,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Unpack, cast
 
-from ..core import chunks, cooldown, engine, jobkey, krisp_space, protocol, retry, transcript
+from ..core import chunks, cooldown, engine, jobkey, krisp_space, protocol, quality, retry, transcript
 from ..core import errors as E
 from ..core.errors import MTError, RateLimited
 from ..core.jobs import JSON, Attempt, Job, JobChanges, NewJob, Options
@@ -418,7 +418,9 @@ class Service:
         eng = meta.get("engine")
         fallback = meta.get("engine_fallback")
         model_fallback = meta.get("model_fallback")
+        report = next((q for d in dirs if (q := F.read_json_or_empty(d / "quality.json"))), empty)
         view: JSON = {
+            "warnings": quality.warnings_of(report),
             "engine": eng if eng in (engine.KRISP, engine.LOCAL) else None,
             "model": meta.get("model") if eng == engine.LOCAL else None,
             "engine_fallback": fallback if isinstance(fallback, dict) else None,
@@ -926,7 +928,7 @@ class Service:
                 step = S.PROBING
             else:
                 step = job.state
-            res = RESOURCE[step]
+            res = self._resource(job, step)
             if resource is not None and res != resource:
                 continue
             if self._held_until(job, now) is not None:
@@ -941,10 +943,17 @@ class Service:
                 self._yt_started(now)
             started = self._move(job, step, next_try_at=None) if job.state is not step else job
             self._loop = asyncio.get_running_loop()  # из потоков шагов кэш входа в YouTube пишется через него
-            self._running[job.id] = _Run(job.id, step, self._loop, self._on_progress)
+            own = res if res != RESOURCE[step] else ""
+            self._running[job.id] = _Run(job.id, step, self._loop, self._on_progress, resource=own)
             self._job_changed(started)
             return started, step
         return None
+
+    def _resource(self, job: Job, step: State) -> str:
+        """Ресурс шага. Проверка качества с запланированной дорасшифровкой пропуска идёт на ресурсе модели."""
+        if step is S.VERIFYING and F.refill_pending(self.paths.job_dir(job.id)):
+            return ASR
+        return RESOURCE[step]
 
     def _frames_wait(self, job: Job) -> bool:
         """Кадры задания ещё идут фоновой частью или не начаты (нужны, а `slides/` нет)."""
@@ -1069,7 +1078,7 @@ class Service:
         отмену (`StepInterrupted`, ffmpeg — своя ошибка при `stop`) и не засчитывается; состояние задания то же —
         после снятия паузы шаг начнётся заново."""
         for run in self._running.values():
-            if RESOURCE[run.step] in (FFMPEG, ASR):
+            if (run.resource or RESOURCE[run.step]) in (FFMPEG, ASR):
                 run.stop.set()
         for run in self._side.values():
             run.stop.set()
@@ -1077,6 +1086,8 @@ class Service:
     def _succeed(self, job: Job, step: State, started: str, outcome: Outcome) -> None:
         """Шаг удался: переход к следующему с ожидаемой версией строки. Задание за время шага меняли (пауза или
         отмена, даже снятая) — ничего не пишется: файл шага остался, шаг при возврате пропустится."""
+        if outcome.again:
+            return  # шаг продолжится на другом ресурсе (`_resource`); состояние то же
         if step in _SOURCE_STEPS and _youtube(job):
             if outcome.rate_limited:
                 self._cool_hit(cooldown.SUBS, job)

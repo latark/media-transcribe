@@ -8,8 +8,9 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from test_quality_gaps import checked
 
-from media_transcribe.core import engine, quality
+from media_transcribe.core import engine
 from media_transcribe.core import errors as E
 from media_transcribe.core import local_asr as L
 from media_transcribe.core.errors import MTError
@@ -283,10 +284,8 @@ def test_quality_covers_local_engines() -> None:
     10-минутной речи — модель расшифровала не всё; у субтитров покрытие не проверяется."""
     items = [{"w": f"с{i}", "s": i * 0.5, "e": i * 0.5 + 0.4} for i in range(240)]
     words = engine.local_words(items, "parakeet", "ru", 600.0)
-    with pytest.raises(MTError) as err:
-        quality.check(words, 600.0, 600.0, [])
-    assert err.value.code == E.QUALITY
-    assert quality.check({**words, "engine": "subtitles"}, 600.0, 600.0, [])["ok"] is True
+    assert len(checked(words, 600.0, 600.0)["missing"]) == 1
+    assert "missing" not in checked({**words, "engine": "subtitles"}, 600.0, 600.0)
 
 
 # --- нарезка речи (core/local_asr.py) ---

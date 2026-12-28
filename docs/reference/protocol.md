@@ -9,7 +9,7 @@
 `tests/test_protocol_fixtures.py` проверяет по ним службу, `app/Tests/.../ProtocolFixturesTests.swift` — приложение.
 Меняется протокол — меняются таблица ниже и фикстура вместе.
 
-Версия формы ответов для сторонних программ — `contract` (`core/protocol.CONTRACT`, сейчас `1.6`): она есть в
+Версия формы ответов для сторонних программ — `contract` (`core/protocol.CONTRACT`, сейчас `1.7`): она есть в
 `status` и в каждом `--json` CLI рядом со `schema`. Меняется вторая цифра — поля только добавились; первая — поле
 убрано или поменяло смысл. `1.1` (25.12.2026, ADR 0009) добавила движок расшифровки: `engine` в `add`, `Job`,
 `Queue`, `Result` и настройках. `1.2` (25.12.2026): `local_model` — ещё и `auto` (по умолчанию, выбор по
@@ -21,6 +21,9 @@
 настройка `krisp_vocabulary`, итог записи в словарь — `krisp_vocabulary` в `meta.json`. `1.5` (28.12.2026): `gaps` в
 `Result` и `quality.json` — участки без слов.
 `1.6` (28.12.2026): значения `tinyasr` у `local_model`, `model`, `engine` и `model_fallback` (ADR 0010).
+`1.7` (28.12.2026, ADR 0011): `warnings` в `Job` и `Result`,
+`refilled` в `Result` и `quality.json`, `missing` в `quality.json`, поле `refill` у вклеенного слова в `words.json`.
+Задание с потерянной речью теперь `done` с `warnings`, а не `dead`.
 
 ## Запросы клиента
 
@@ -69,7 +72,10 @@ Job   = {"id": int, "key": "youtube:abc", "title": str, "url": str|null, "source
          "side": {"step": "frames", "progress": 0..1|null, "label": str}|null (фоновая часть задания, пока идёт),
          "engine": "krisp"|"local"|null (шаг звука ещё не выбрал), "model": "parakeet"|"tinyasr"|"gigaam"|"gigaam-multi"|null (у `local`: какую модель взяло задание; `gigaam-multi` — GigaAM Multilingual для языка не ru и не en),
          "engine_fallback": Fallback|null, "model_fallback": ModelFallback|null,
-         "hotwords": [str] (термины задания из `add`; общие из настроек сюда не входят)}
+         "hotwords": [str] (термины задания из `add`; общие из настроек сюда не входят),
+         "warnings": [Warning] (из `quality.json`: что проверить в расшифровке; нет — [])}
+Warning = {"code": "missing_speech", "start": float, "end": float, "speech_seconds": float|null (null — детектор
+         речи не запускался), "message": str («пропуск 0:20–0:45»)}
 ModelFallback = {"from": "parakeet"|"tinyasr", "to": "tinyasr"|"gigaam"|"gigaam-multi" (чем заменили; поле добавлено 28.12.2026, раньше всегда `gigaam` — без него читать `gigaam`), "reason": str (например «не хватило памяти»), "message": str, "at": ISO}
 Fallback = {"from": "krisp", "reason": код отказа Krisp, "message": str, "step": str, "at": ISO,
          "meetings_left"?: int (встречи уже загруженных кусков: уходят в корзину на уборке или самоуборкой)}
@@ -83,8 +89,10 @@ Result = {"out_dir": str, "transcript": path|null, "words": path|null, "meta": p
          "engine": "krisp"|"parakeet"|"tinyasr"|"gigaam"|"gigaam-multi"|"subtitles"|null (из `words.json`), "engine_fallback": Fallback|null,
          "model_fallback": ModelFallback|null,
          "gaps": [{"start": float, "end": float, "speech_seconds": float|null}] (из `quality.json`: участки записи без
-                 слов, где есть звук; `speech_seconds` — секунды речи по детектору, не больше 15: иначе задание не
-                 прошло бы проверку; `null` — детектор не запускался. Нет таких — [])}
+                 слов, где есть звук; `speech_seconds` — секунды речи по детектору, `null` — детектор не запускался.
+                 Участок из `warnings` — потерянная речь, остальные — музыка, шум или непроверенное. Нет таких — []),
+         "warnings": [Warning] (потерянная речь; нет — []),
+         "refilled": [{"start": float, "end": float, "words": int, "model": str}] (что дорасшифровано на Mac; нет — [])}
 Queue = {"paused": bool, "pause_reasons": [str], "running": int, "queued": int,
          "krisp": {"ok": bool, "last_probe": ISO|null, "meeting"?: "<32 hex>", "error"?: {"code","message"}, "space"?: {…},
                    "space_error"?: {"code","message"}, "skipped"?: str}, "youtube": {"logged_in": bool|null, "reason"?: str|null, "checked"?: iso,

@@ -166,3 +166,11 @@ def frames_pending(job: Job, d: Path) -> bool:
     except OSError, ValueError, MTError:  # испорченный meta.json — как без сведений
         meta = {}
     return frames_on(job, meta)
+
+
+def refill_pending(d: Path) -> bool:
+    """Дорасшифровка пропуска запланирована (`refill.json`) и ещё не сделана."""
+    if (d / "quality.json").is_file():
+        return False
+    note = read_json_or_empty(d / "refill.json")
+    return bool(note) and not note.get("done")

@@ -206,6 +206,19 @@ struct MiscTests {
     #expect(n.body == humanError(code: "SHAPE"))
   }
 
+  @Test func doneSummaryMentionsMissingSpeech() {
+    let gap = JobWarning(message: "пропуск 0:20–0:45")
+    let warned = Job(id: 1, title: "Лекция 1", state: "done", warnings: [gap])
+    #expect(jobCheckNote(warned) == "Готово, но проверьте: пропуск 0:20–0:45")
+    #expect(jobCheckNote(Job(id: 2, state: "done")) == nil)
+    #expect(jobCheckNote(Job(id: 3, state: "cleaning", warnings: [gap])) == nil)
+    let one = doneSummary([warned])
+    #expect(one?.title == "Расшифровка готова, но проверьте")
+    #expect(one?.body == "Лекция 1\nГотово, но проверьте: пропуск 0:20–0:45")
+    let many = doneSummary([warned, Job(id: 2, title: "Лекция 2", state: "done")])
+    #expect(many?.body.hasSuffix("Проверьте пропуски: Лекция 1") == true)
+  }
+
   @Test func doneSummaryIsOnePerBatch() {
     #expect(doneSummary([]) == nil)
     let one = doneSummary([Job(id: 1, title: "Лекция 1")])

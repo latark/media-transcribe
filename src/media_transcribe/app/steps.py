@@ -22,7 +22,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Protocol, cast
 
-from ..core import chunks, cooldown, engine, jobkey, language, quality, terms, transcript
+from ..core import chunks, cooldown, engine, jobkey, language, quality, refill, terms, transcript
 from ..core import errors as E
 from ..core.errors import MTError, OutOfMemory, RateLimited, StepInterrupted
 from ..core.jobs import JSON, Job
@@ -73,6 +73,9 @@ LABELS: dict[State, str] = {
 }
 
 
+REFILL_LABEL = "Дорасшифровываю пропуск"
+
+
 @dataclass(slots=True)
 class Run:
     """Выполняемый шаг: связь потока шага с циклом службы (реализует ports.StepContext)."""
@@ -85,6 +88,7 @@ class Run:
     label: str | None = None
     emitted: float = float("-inf")  # когда доля шага ушла подписчикам в последний раз (time.monotonic)
     stop: threading.Event = field(default_factory=threading.Event)
+    resource: str = ""  # на чьём ресурсе идёт, если не на обычном для шага (`RESOURCE`)
 
     def progress(self, fraction: float | None, label: str | None = None) -> None:
         f = None if fraction is None else min(max(fraction, 0.0), 1.0)
@@ -124,6 +128,22 @@ class PieceCtx:
         return self.run.cancelled()
 
 
+@dataclass(slots=True)
+class RefillCtx:
+    """Ход дорасшифровки пропуска: подпись своя, доля — по пропускам."""
+
+    run: Run
+    index: int
+    total: int
+
+    def progress(self, fraction: float | None, label: str | None = None) -> None:
+        many = f" {self.index + 1} из {self.total}" if self.total > 1 else ""
+        self.run.progress((self.index + (fraction or 0.0)) / self.total, f"{REFILL_LABEL}{many}")
+
+    def cancelled(self) -> bool:
+        return self.run.cancelled()
+
+
 @dataclass(frozen=True, slots=True)
 class Outcome:
     """Итог шага для службы: следующее состояние и то, что шаг узнал для базы (название, язык, папка результата)."""
@@ -133,6 +153,7 @@ class Outcome:
     result_dir: str | None = None
     lang: str | None = None
     rate_limited: bool = False  # YouTube отказал в субтитрах по частоте запросов: службе — перерыв `cooldown.SUBS`
+    again: bool = False  # шаг не окончен: его продолжение идёт на другом ресурсе (дорасшифровка пропуска)
 
 
 class StepHost(Protocol):
@@ -195,6 +216,8 @@ class Steps:
             S.CLEANING: self.cleaning,
         }
         extra = steps[step](job, d, run)
+        if extra is not None and extra.again:
+            return extra
         meta = F.read_json_or_empty(d / "meta.json")
         words = d / "words.json"
         subs_found = words.is_file() and F.read_json(words).get("engine") == "subtitles"
@@ -576,29 +599,48 @@ class Steps:
         if log:
             F.write_json(d / "words.json", {**data, "words": words})
 
-    def verifying(self, job: Job, d: Path, run: Run) -> None:
-        if not (d / "transcript.md").is_file():
+    def verifying(self, job: Job, d: Path, run: Run) -> Outcome | None:
+        """Замены терминов, проверка качества (`core/quality.py`) и `transcript.md`. Найден пропуск речи, а модель
+        на Mac есть — план в `refill.json` и выход с `again`: служба продолжит этот же шаг на ресурсе `ASR` (модель
+        на машине одна за раз), там пропуск дорасшифруется и проверка пройдёт по новым словам."""
+        planned = d / "refill.json"
+        if not (d / "transcript.md").is_file() and not planned.is_file():
             if (d / "krisp.json").is_file():
                 self.push_vocabulary(job, d)  # термины слайдов — следующим записям
             self.correct_terms(job, d)  # до проверки качества: она сверяет то, что уйдёт в результат
-        # Проверка качества (core/quality.py) — до уборки: в корзину Krisp встреча уходит только после неё.
-        words = F.read_json(d / "words.json")
+        # Проверка качества — до уборки: в корзину Krisp встреча уходит только после неё.
         if not (d / "quality.json").is_file():
             # Длительность и конец речи — из audio.json (ffprobe и silencedetect звука); его нет (субтитры, старое
             # задание) — длительность из сведений о записи, конец речи — конец звука.
             plan = F.read_json_or_empty(d / "audio.json")
             meta = F.read_json_or_empty(d / "meta.json")
             seconds = F.num(plan.get("duration")) or F.num(meta.get("duration"))
+            end = F.num(plan.get("speech_end"))
             parts = [
                 quality.Piece(float(p["start"]), float(p["end"]), float(p["speech_end"]))
                 for p in cast(list[JSON], plan.get("pieces") or [])
             ]
+            note = F.read_json_or_empty(planned)
+            if note and not note.get("done") and seconds:
+                note = self._refill(job, d, note, seconds, run)
+                F.write_json(planned, note)
+            words = F.read_json(d / "words.json")
             gaps = self._gaps(d, words, seconds, plan, run)
-            report = quality.check(words, seconds, F.num(plan.get("speech_end")), parts, gaps)
+            if not note and seconds and self._ready_models(job, d):
+                # Дорасшифровывается только подтверждённое детектором речи: на музыке модель выдумывала бы слова.
+                found = [g for g in quality.lost(gaps, seconds, end, parts) if g.speech is not None]
+                if found and (d / "audio.mp3").is_file():
+                    F.write_json(planned, {"gaps": [[g.start, g.end] for g in found]})
+                    return Outcome(S.VERIFYING, again=True)
+            report = quality.check(words, seconds, end, parts, gaps)
+            if note.get("refilled"):
+                report["refilled"] = note["refilled"]
             F.write_json(d / "quality.json", report)
         if not (d / "transcript.md").is_file():
             meta = F.read_json_or_empty(d / "meta.json")
+            words = F.read_json(d / "words.json")
             F.write_text(d / "transcript.md", transcript.markdown(words, F.job_lang(job, meta)))
+        return None
 
     def _gaps(self, d: Path, words: JSON, seconds: float | None, plan: JSON, run: Run) -> list[quality.Gap]:
         """Промежутки без слов со звуком и сколько в них речи (`core/quality.py`). Детектор речи запускается, только
@@ -614,6 +656,66 @@ class Steps:
             found = detector.speech(audio, suspects, work, run)
             shutil.rmtree(work, ignore_errors=True)
         return [quality.Gap(a, b, None if found is None else quality.heard((a, b), found)) for a, b in suspects]
+
+    def _ready_models(self, job: Job, d: Path) -> list[str]:
+        """Готовые модели на Mac, которые настройка `local_model` может дать заданию."""
+        local = self._ports.local
+        if local is None:
+            return []
+        lang = F.job_lang(job, F.read_json_or_empty(d / "meta.json"))
+        setting = engine.value(engine.MODEL_SETTING, self._host.engine_conf().model)
+        return [m for m in engine.candidates(setting, lang) if local.ready(m) is None]
+
+    def _refill(self, job: Job, d: Path, note: JSON, seconds: float, run: Run) -> JSON:
+        """Пропуски из плана `refill.json` — моделью на Mac (`core/refill.py`): кусок с полями, слова со сдвигом,
+        замены терминов, вклейка в `words.json`. Нет модели, мало памяти или модель упала — пропуск остаётся, и
+        проверка качества о нём предупредит; задание из-за дорасшифровки не падает. Возвращает план с итогом."""
+        done: JSON = {**note, "done": True, "refilled": []}
+        local, ready = self._ports.local, self._ready_models(job, d)
+        if local is None or not ready:
+            return {**done, "skipped": "модель на Mac не готова"}
+        lang = F.job_lang(job, F.read_json_or_empty(d / "meta.json"))
+        setting = engine.value(engine.MODEL_SETTING, self._host.engine_conf().model)
+        mem = local.memory()
+        model = engine.pick_model(setting, ready, mem, lang)
+        if model not in ready or (mem.available is not None and mem.available < engine.memory_need(model)):
+            return {**done, "skipped": "не хватает свободной памяти"}
+        data = F.read_json(d / "words.json")
+        words = cast(list[JSON], data.get("words") or [])
+        wanted = self.job_terms(job, d)
+        hotwords = self._model_terms(wanted, model)
+        gaps = [(float(a), float(b)) for a, b in cast(list[list[float]], note.get("gaps") or [])]
+        replaced: list[JSON] = []
+        for i, gap in enumerate(gaps):
+            lo, hi = refill.window(gap, seconds)
+            work = F.fresh_dir(d / "refill.part")
+            ctx = RefillCtx(run, i, len(gaps))
+            ctx.progress(None)
+            try:
+                self._ports.audio.cut(d / "audio.mp3", lo, hi, work / "gap.mp3", ctx)
+                got = local.transcribe(work / "gap.mp3", work, model, ctx, hotwords, lang)
+                found = cast(list[JSON], got.get("words") or [])
+                log: list[JSON] = []
+                if wanted:
+                    found, log = terms.correct(found, wanted)
+                words, added = refill.splice(words, found, gap, lo, model)
+            except (MTError, OSError, KeyError, TypeError, ValueError) as exc:
+                if run.cancelled():
+                    raise StepInterrupted("дорасшифровка: задание на паузе или отменено") from exc
+                done["skipped"] = str(exc)
+                continue
+            if added:
+                done["refilled"].append({"start": gap[0], "end": gap[1], "words": added, "model": model})
+                # время замены — от начала куска; замены в полях (не вклеенных словах) не пишем
+                replaced += [r for x in log if gap[0] <= (r := {**x, "at": round(x["at"] + lo, 3)})["at"] <= gap[1]]
+        shutil.rmtree(d / "refill.part", ignore_errors=True)
+        if done["refilled"]:
+            F.write_json(d / "words.json", {**data, "words": words})
+        if replaced:
+            meta = F.read_json_or_empty(d / "meta.json")
+            meta["replacements"] = [*cast(list[JSON], meta.get("replacements") or []), *replaced]
+            F.write_json(d / "meta.json", meta)
+        return done
 
     def cleaning(self, job: Job, d: Path, run: Run) -> Outcome:
         if (d / "krisp.json").is_file():

@@ -8,6 +8,7 @@ import itertools
 from typing import Any
 
 import pytest
+from test_quality_gaps import checked, lost_spans
 
 from media_transcribe.core import chunks, krisp_tree, quality, transcript
 from media_transcribe.core import errors as E
@@ -160,9 +161,9 @@ def lecture(minutes: float, wpm: float = 100.0, start: float = 0.0) -> list[dict
 def test_silence_at_end_does_not_fail_quality() -> None:
     """Час речи и 10 минут тишины в конце: по концу звука — пропуск 10 мин (dead), по концу речи — ок."""
     w = {"engine": "krisp", "words": lecture(60)}
-    with pytest.raises(MTError):
-        quality.check(w, 4200.0)  # без конца речи — как раньше
-    q = quality.check(w, 4200.0, speech_end=3600.0)
+    assert lost_spans(checked(w, 4200.0)) != []  # без конца речи — пропуск до конца звука
+    q = checked(w, 4200.0, speech_end=3600.0)
+    assert q["missing"] == []
     assert q["ok"] is True
     assert q["speech_end_seconds"] == 3600.0
 
@@ -195,12 +196,9 @@ def test_wpm_too_dense_speech_still_fails() -> None:
     assert e.value.code == E.QUALITY and "слов в минуту" in e.value.message
 
 
-def test_words_end_before_speech_end_fail() -> None:
+def test_words_end_before_speech_end_warn() -> None:
     w = {"engine": "krisp", "words": lecture(40)}  # слова до 40 мин, речь до 60
-    with pytest.raises(MTError) as e:
-        quality.check(w, 4200.0, speech_end=3600.0)
-    assert e.value.code == E.QUALITY
-    assert "раньше конца речи" in e.value.message
+    assert len(lost_spans(checked(w, 4200.0, speech_end=3600.0))) == 1
 
 
 def test_words_beyond_audio_fail() -> None:
@@ -226,17 +224,16 @@ def test_each_piece_checked() -> None:
     """Средний кусок Krisp расшифровал наполовину: общий конец слов в порядке, а кусок — нет."""
     words = [*lecture(3500 / 60), *lecture(1000 / 60, start=3500), *lecture(3000 / 60, start=7000)]
     w = {"engine": "krisp", "words": words}
-    assert quality.check(w, 10000.0, 10000.0)["ok"] is True  # без кусков дыру не видно
-    with pytest.raises(MTError) as e:
-        quality.check(w, 10000.0, 10000.0, three_pieces())
-    assert "кусок 2" in e.value.message
+    assert checked(w, 10000.0, 10000.0)["missing"] == []  # без кусков и детектора дыра в середине не видна
+    [(start, end)] = lost_spans(checked(w, 10000.0, 10000.0, three_pieces()))
+    assert 4499.0 < start < 4500.0 and end == 7000.0
 
 
-def test_piece_without_words_but_with_speech_fails() -> None:
+def test_piece_without_words_but_with_speech_warns() -> None:
     words = [*lecture(3500 / 60), *lecture(3000 / 60, start=7000)]
-    with pytest.raises(MTError) as e:
-        quality.check({"engine": "krisp", "words": words}, 10000.0, 10000.0, three_pieces())
-    assert "кусок 2: слов нет" in e.value.message
+    q = checked({"engine": "krisp", "words": words}, 10000.0, 10000.0, three_pieces())
+    assert q["pieces"][1] == {"n": 2, "words": 0}
+    assert len(q["missing"]) == 1
 
 
 def test_piece_words_beyond_piece_end_fail() -> None:
