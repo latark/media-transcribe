@@ -18,7 +18,8 @@ def result_view(d: Path, lang: str | None = None) -> JSON | None:
     и подписи спикеров из `words.json`. Папки нет — `None`. `lang` — язык подписей, иначе из `meta.json`.
     `engine` — чем получен текст (`krisp`, `parakeet`, `gigaam`, `subtitles`; из `words.json`), `engine_fallback` —
     почему расшифровано на Mac, а не в Krisp (`{"from", "reason", "message", ...}`; не было подмены — `null`),
-    `model_fallback` — почему Parakeet заменён на GigaAM посреди задания (`{"from", "reason", ...}`; иначе `null`)."""
+    `model_fallback` — почему Parakeet заменён на GigaAM посреди задания (`{"from", "reason", ...}`; иначе `null`),
+    `gaps` — промежутки без слов из `quality.json` (`[{"start", "end", "speech_seconds"}]`; нет — пустой список)."""
     if not d.is_dir():
         return None
     meta = _read(d / "meta.json")
@@ -29,6 +30,7 @@ def result_view(d: Path, lang: str | None = None) -> JSON | None:
     if (d / "words.json").is_file():
         words = _read(d / "words.json")
         speakers = dict(transcript.speaker_labels(words, lang or meta.get("lang") or meta.get("language")))
+    gaps = _read(d / "quality.json").get("gaps")
     source = meta.get("source")
     link = cast(JSON, source).get("url") if isinstance(source, dict) else None
     return {
@@ -48,6 +50,7 @@ def result_view(d: Path, lang: str | None = None) -> JSON | None:
         "engine": _text(words.get("engine")),
         "engine_fallback": fallback if isinstance(fallback := meta.get("engine_fallback"), dict) else None,
         "model_fallback": swap if isinstance(swap := meta.get("model_fallback"), dict) else None,
+        "gaps": [g for g in cast(list[object], gaps) if isinstance(g, dict)] if isinstance(gaps, list) else [],
     }
 
 

@@ -65,7 +65,8 @@
         },
         "engine": "subtitles",
         "engine_fallback": null,
-        "model_fallback": null
+        "model_fallback": null,
+        "gaps": []
       }
     }
   }

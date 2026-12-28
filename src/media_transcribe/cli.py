@@ -41,6 +41,7 @@ from .adapters.pot import Pot, setup_pot
 from .adapters.search_index import SearchIndex
 from .adapters.socket_client import Client, NotRunning
 from .adapters.socket_server import AlreadyRunning, serve
+from .adapters.speech import SileroSpeech
 from .adapters.store import SQLiteStore
 from .adapters.youtube_cookies import YoutubeCookies
 from .app.paths import Paths
@@ -167,7 +168,7 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 — по стр�
 
     show = sub.add_parser(
         "show",
-        help="задание или готовая запись: состояние, папка результата, файлы, длительность, язык, спикеры",
+        help="задание или готовая запись: состояние, папка результата, файлы, язык, спикеры, участки без слов",
         description="Цель — номер задания, ссылка или путь к файлу записи. Ничего не ставит и не меняет.",
         epilog="примеры:\n"
         "  media-transcribe show 42\n"
@@ -819,6 +820,10 @@ def format_show(res: JSON) -> str:
     if isinstance(swap, dict):
         f = cast(JSON, swap)
         lines.append(f"модель {f.get('from')} заменена на {f.get('to') or engine.GIGAAM}: {f.get('reason')}")
+    for gap in cast(list[JSON], out.get("gaps") or []):
+        heard = gap.get("speech_seconds")
+        what = "речь не проверена" if heard is None else f"речи {heard:.0f} с — не пропуск"
+        lines.append(f"без слов: {_hms(gap['start'])}–{_hms(gap['end'])} ({what})")
     speakers = cast(JSON, out.get("speakers") or {})
     lines.append("спикеры: " + (", ".join(f"{k}={v}" for k, v in speakers.items()) if speakers else "—"))
     return "\n".join(lines)
@@ -902,6 +907,7 @@ def real_ports(paths: Paths) -> Ports:
         krisp=ops,
         youtube=youtube,
         local=MacAsr(asr_root()),
+        speech=SileroSpeech(asr_root()),
     )
 
 
