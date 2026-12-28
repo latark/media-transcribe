@@ -28,7 +28,27 @@ pytestmark = [
 
 # Три секунды тишины, фраза, ещё тишина: тишину модель получать не должна, слова — со временем от начала записи.
 SPEECH = "[[slnc 3000]] Hello world. This is a short test of local speech recognition. [[slnc 2000]]"
+SPEECH_AT_ONCE = "Hello world. This is a short test of local speech recognition."
 SPEECH_RU = "[[slnc 3000]] Привет, мир. Это короткая проверка распознавания речи на компьютере. [[slnc 2000]]"
+
+
+def test_live_tinyasr_other_language_is_wordless(tmp_path: Path) -> None:
+    """Английская речь с самой первой секунды и языком задания `ru` (файл без `--lang`): процесс кончается успешно,
+    слов нет. На это опирается замена модели в службе (`app/steps.transcribing_local`). С тишиной перед фразой
+    (`SPEECH`, 3 с) та же модель слова находит — поэтому проба ниже этого случая не видит."""
+    root = Path(os.environ.get("MT_LIVE_ASR_ROOT") or Path.home() / ".local" / "share" / "media-transcribe")
+    asr = MacAsr(root)
+    why = asr.ready(engine.TINYASR)
+    if why:
+        pytest.skip(why)
+    if shutil.which("say") is None:
+        pytest.skip("нет say")
+    audio = tmp_path / "speech.aiff"
+    done = proc.call(["say", "-o", str(audio), "-v", "Samantha", SPEECH_AT_ONCE], timeout=60)
+    assert done.returncode == 0, done.stderr
+    work = tmp_path / "work"
+    work.mkdir()
+    assert asr.transcribe(audio, work, engine.TINYASR, QuietCtx(), (), "ru")["words"] == []
 
 
 @pytest.mark.parametrize("lang", ["ru", "en"])

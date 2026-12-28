@@ -249,6 +249,9 @@ class Steps:
             lang = language.choose(job.lang, info.language)
             F.write_json(meta, {"title": info.title, "duration": info.duration, "has_video": info.has_video,
                                 "language": info.language, "lang": lang,
+                                # язык файла никто не называл — `ru` взят по умолчанию (`_transcribe`)
+                                **({"lang_default": True} if job.url is None and job.lang is None
+                                   and language.normalize(info.language) is None else {}),
                                 "upload_date": info.upload_date, "channel": info.channel,
                                 **({"description": info.description} if info.description else {})})  # fmt: skip
         data = F.read_json(meta)
@@ -393,17 +396,19 @@ class Steps:
         lang = F.job_lang(job, F.read_json_or_empty(d / "meta.json"))
         F.write_json(d / "words.json", chunks.merge(parts, total, lang))
 
-    def transcribing_local(self, job: Job, d: Path, run: Run) -> None:
+    def transcribing_local(self, job: Job, d: Path, run: Run) -> Outcome | None:
         """Расшифровка на Mac: процесс модели в своём окружении (`ports.LocalAsr`). Модель выбирается здесь, один раз
         на задание (`engine.pick_model`, настройка `local_model`), и пишется в `meta.json`. Перед загрузкой модели шаг
         ждёт свободной памяти (`engine.memory_need`): на Mac с 16 ГБ модель рядом с браузером память исчерпала.
         У `auto` упавшая модель заменяется (`engine.fallback_model`, `model_fallback` в `meta.json`): Parakeet без
-        памяти — TinyASR, TinyASR с любой ошибкой или не готовая — GigaAM.
+        памяти — TinyASR, TinyASR с любой ошибкой, без единого слова или не готовая — GigaAM.
         Термины задания (`job_terms`) получает Parakeet, TinyASR — только названные людьми (`_model_terms`); что
-        применилось — `hotwords` в `meta.json`. Слайды к этому времени могут ещё резаться (`ALONGSIDE`): расшифровка
-        их не ждёт, исправление после неё — ждёт."""
+        применилось — `hotwords` в `meta.json`. У файла без названного языка TinyASR, не найдя ни слова, пробует
+        второй (`engine.retry_lang`); сработал он — это язык задания (`lang` и `lang_retry` в `meta.json`).
+        Слайды к этому времени могут ещё резаться (`ALONGSIDE`): расшифровка их не ждёт, исправление после неё —
+        ждёт."""
         if (d / "words.json").is_file():
-            return
+            return self._retried_lang(d)
         local = self._ports.local
         if local is None:
             raise MTError(E.LOCAL_NOT_READY, "в этой службе нет расшифровки на Mac — выберите движок krisp")
@@ -411,10 +416,9 @@ class Steps:
         meta, model, setting = self._local_model(local, d, lang, run)
         wanted = self.job_terms(job, d)
         meta = self._hotwords_meta(d, meta, wanted, model)
-        work = F.fresh_dir(d / "asr.part")
         while True:
             try:
-                got = local.transcribe(d / "audio.mp3", work, model, run, self._model_terms(wanted, model), lang)
+                got, heard = self._transcribe(local, d, model, run, self._model_terms(wanted, model), lang)
                 break
             except MTError as exc:
                 ready = [m for m in engine.candidates(setting, lang) if local.ready(m) is None]
@@ -426,13 +430,37 @@ class Steps:
                 model = other
                 meta = self._hotwords_meta(d, meta, wanted, model)
                 self._wait_memory(local, model, run)
-                work = F.fresh_dir(d / "asr.part")
+        if heard != lang:
+            meta = {**meta, "lang": heard, "lang_retry": {"from": lang, "to": heard}}
+            F.write_json(d / "meta.json", meta)
         raw = got.get("words")
         items = cast(list[JSON], raw) if isinstance(raw, list) else []
         plan = F.read_json_or_empty(d / "audio.json")
         seconds = F.num(plan.get("duration")) or F.num(got.get("duration")) or 0.0
-        F.write_json(d / "words.json", engine.local_words(items, model, lang, seconds))
-        shutil.rmtree(work, ignore_errors=True)
+        F.write_json(d / "words.json", engine.local_words(items, model, heard, seconds))
+        shutil.rmtree(d / "asr.part", ignore_errors=True)
+        return self._retried_lang(d)
+
+    def _transcribe(  # noqa: PLR0913, PLR0917 — то же, что получает процесс модели
+        self, local: LocalAsr, d: Path, model: str, run: Run, hints: list[str], lang: str
+    ) -> tuple[JSON, str]:
+        """Один заход модели: итог и язык, на котором он получен. TinyASR на речи чужого языка может не упасть, а
+        отдать пустой список: у языка по умолчанию — ещё заход на втором языке, а нет слов и там — отказ модели."""
+        other = engine.retry_lang(lang) if F.read_json_or_empty(d / "meta.json").get("lang_default") else None
+        for code in (lang, other):
+            if code is None:
+                break
+            work = F.fresh_dir(d / "asr.part")
+            got = local.transcribe(d / "audio.mp3", work, model, run, hints, code)
+            if model != engine.TINYASR or got.get("words"):
+                return got, code
+        raise MTError(E.QUALITY, engine.tinyasr_silent(lang))
+
+    @staticmethod
+    def _retried_lang(d: Path) -> Outcome | None:
+        """Язык задания сменился на расшифровке (`lang_retry`) — его узнаёт и база."""
+        swap = F.read_json_or_empty(d / "meta.json").get("lang_retry")
+        return Outcome(S.TRANSCRIBING_LOCAL, lang=str(cast(JSON, swap)["to"])) if isinstance(swap, dict) else None
 
     def _local_model(self, local: LocalAsr, d: Path, lang: str, run: Run) -> tuple[JSON, str, str]:
         """Модель задания: записанная в `meta.json` или выбранная сейчас по памяти (`_pick_model`). Возвращает

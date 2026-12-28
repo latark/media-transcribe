@@ -525,10 +525,12 @@ class Service:
                     raise AlreadyDone(view)
         job, existing = self.store.add(new, self.iso())
         # Заново: готовое задание уходит в cancelled (результат в папке вывода остаётся), ключ свободен.
-        # Незаконченное не трогаем. Переход done → cancelled — по таблице (`_apply`), запись — с ожидаемой версией.
+        # Так же по `again` — dead: оно само уже не продолжится. Остальное незаконченное не трогаем. Переход в
+        # cancelled — по таблице (`_apply`), запись — с ожидаемой версией.
         # С `check` готовое задание дошло сюда, только если его папки результата уже нет: делаем заново без флага.
         redo = opts.again or opts.check
-        if existing and redo and job.state is S.DONE and (gone := self._apply(job, S.CANCELLED)):
+        stale = job.state is S.DONE or (opts.again and job.state is S.DEAD)
+        if existing and redo and stale and (gone := self._apply(job, S.CANCELLED)):
             self._job_changed(gone)
             job, existing = self.store.add(new, self.iso())
         if not existing:

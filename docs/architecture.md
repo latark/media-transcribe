@@ -101,7 +101,7 @@ queued → probing → subtitles → fetching → audio → uploading → transc
 субтитры нашлись: fetching → frames → verifying (кадры — обычным шагом, Krisp не нужен)
 любое рабочее → paused | failed(attempt) → (повтор того же шага) | dead
 любое, кроме done → cancelled
-done → cancelled (переделка: add --again, add с check)
+done → cancelled (переделка: add --again, add с check); dead → cancelled так же по add --again
 ```
 
 Смена состояния в службе — одна функция `Service._apply`: проверка перехода по таблице (`transition()`) и запись с
@@ -248,7 +248,7 @@ ADR [0009](adr/0009-local-engine-default.md). Выбор — `core/engine.py` (�
 
 5. Замена упавшей модели (`engine.fallback_model`), только при `auto`: Parakeet упал от нехватки памяти
    (`OutOfMemory`: код 3 процесса, признаки в stderr или смерть от сигнала, `engine.out_of_memory`) — шаг
-   повторяется на лёгкой; TinyASR упала с любой ошибкой или перестала быть готовой — на GigaAM. В `meta.json` —
+   повторяется на лёгкой; TinyASR упала с любой ошибкой, не нашла ни слова или перестала быть готовой — на GigaAM. В `meta.json` —
    `model_fallback {from, to, reason, message, at}` (`from` — первая из упавших), уведомление `warning`. Явная
    модель — выбор владельца, задание падает с этой ошибкой.
 

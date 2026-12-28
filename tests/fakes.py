@@ -100,6 +100,8 @@ class Fakes:
         self.pressure: int | None = 1  # давление памяти: 1 — норма, 2 — предупреждение, 4 — критично
         self.local_words: list[JSON] | None = None  # слова процесса модели; нет — три синтетических
         self.local_models: list[str] = []
+        # модели (или пары «модель, язык»), которые кончаются успешно, но без единого слова
+        self.wordless: set[str | tuple[str, str]] = set()
         self.local_hotwords: list[list[str]] = []  # термины, с которыми звали модель, по вызовам
         self.local_langs: list[str] = []  # язык задания, с которым звали модель, по вызовам
         self.sleep = sleep
@@ -270,7 +272,7 @@ class FakeLocal:
         self.f.local_hotwords.append(list(hotwords))
         self.f.local_langs.append(lang)
         self.f.hit("local")
-        words = self.f.local_words
+        words = [] if self.f.wordless & {model, (model, lang)} else self.f.local_words
         if words is None:
             words = [
                 {"w": "раз", "s": 0.1, "e": 0.4},
