@@ -398,7 +398,7 @@ class Steps:
         на задание (`engine.pick_model`, настройка `local_model`), и пишется в `meta.json`. Перед загрузкой модели шаг
         ждёт свободной памяти (`engine.memory_need`): на Mac с 16 ГБ модель рядом с браузером память исчерпала.
         У `auto` упавшая модель заменяется (`engine.fallback_model`, `model_fallback` в `meta.json`): Parakeet без
-        памяти — TinyASR, TinyASR с любой ошибкой или не готовая — GigaAM.
+        памяти — TinyASR, TinyASR с любой ошибкой, без единого слова или не готовая — GigaAM.
         Термины задания (`job_terms`) получает Parakeet, TinyASR — только названные людьми (`_model_terms`); что
         применилось — `hotwords` в `meta.json`. Слайды к этому времени могут ещё резаться (`ALONGSIDE`): расшифровка
         их не ждёт, исправление после неё — ждёт."""
@@ -415,6 +415,7 @@ class Steps:
         while True:
             try:
                 got = local.transcribe(d / "audio.mp3", work, model, run, self._model_terms(wanted, model), lang)
+                self._refuse_wordless(job.id, model, lang, got)
                 break
             except MTError as exc:
                 ready = [m for m in engine.candidates(setting, lang) if local.ready(m) is None]
@@ -433,6 +434,12 @@ class Steps:
         seconds = F.num(plan.get("duration")) or F.num(got.get("duration")) or 0.0
         F.write_json(d / "words.json", engine.local_words(items, model, lang, seconds))
         shutil.rmtree(work, ignore_errors=True)
+
+    @staticmethod
+    def _refuse_wordless(job_id: int, model: str, lang: str, got: JSON) -> None:
+        """TinyASR на речи чужого языка может не упасть, а отдать пустой список: это такой же отказ модели."""
+        if model == engine.TINYASR and not got.get("words"):
+            raise MTError(E.QUALITY, engine.tinyasr_silent(job_id, lang))
 
     def _local_model(self, local: LocalAsr, d: Path, lang: str, run: Run) -> tuple[JSON, str, str]:
         """Модель задания: записанная в `meta.json` или выбранная сейчас по памяти (`_pick_model`). Возвращает

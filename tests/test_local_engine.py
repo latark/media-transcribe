@@ -693,6 +693,40 @@ def test_parakeet_oom_on_german_job_falls_back_to_multilingual(tmp_path: Path) -
     assert isinstance(swap, dict) and swap["to"] == "gigaam-multi"
 
 
+def test_wordless_tinyasr_falls_back_to_gigaam(tmp_path: Path) -> None:
+    """28.12.2026: английская запись из файла без `--lang` идёт как русская, TinyASR кончилась успешно с пустым
+    списком слов. У `auto` это отказ модели: задание дорасшифровывает GigaAM."""
+    env = local_env(tmp_path, krisp=False)
+    env.fakes.not_ready = {"parakeet": NOT_READY}
+    env.fakes.wordless = {"tinyasr"}
+    job = env.add()
+    env.drain()
+    assert_local(env, job.id, "gigaam")
+    assert env.fakes.local_models == ["tinyasr", "gigaam"]
+    swap = result(env, job.id, "meta.json")["model_fallback"]
+    assert isinstance(swap, dict) and (swap["from"], swap["to"]) == ("tinyasr", "gigaam")
+
+
+def test_wordless_manual_tinyasr_names_the_language(tmp_path: Path) -> None:
+    """TinyASR выбрана явно — без подмены: ошибка называет язык задания и как поставить запись заново."""
+    env = local_env(tmp_path, krisp=False)
+    setting(env, "local_model", "tinyasr")
+    env.fakes.wordless = {"tinyasr"}
+    job = env.add()
+    env.drain()
+    dead = env.job(job.id)
+    assert (dead.state, dead.step, dead.error_code) == (S.DEAD, S.TRANSCRIBING_LOCAL, E.QUALITY)
+    assert "«ru»" in str(dead.error_message) and f"cancel {job.id}" in str(dead.error_message)
+    assert env.fakes.local_models == ["tinyasr"]
+    # совет из ошибки работает: отменить и поставить с языком
+    asyncio.run(env.service.cancel(job.id, delete_files=True))
+    env.fakes.wordless = set()
+    again = env.add(lang="en")
+    env.drain()
+    assert_model(env, again.id, "tinyasr")
+    assert env.fakes.local_langs == ["ru", "en"]
+
+
 SAID = ("проект", "Мирокуп", "и", "квазоринг", "готовы")
 
 

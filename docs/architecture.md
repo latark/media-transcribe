@@ -248,7 +248,7 @@ ADR [0009](adr/0009-local-engine-default.md). Выбор — `core/engine.py` (�
 
 5. Замена упавшей модели (`engine.fallback_model`), только при `auto`: Parakeet упал от нехватки памяти
    (`OutOfMemory`: код 3 процесса, признаки в stderr или смерть от сигнала, `engine.out_of_memory`) — шаг
-   повторяется на лёгкой; TinyASR упала с любой ошибкой или перестала быть готовой — на GigaAM. В `meta.json` —
+   повторяется на лёгкой; TinyASR упала с любой ошибкой, не нашла ни слова или перестала быть готовой — на GigaAM. В `meta.json` —
    `model_fallback {from, to, reason, message, at}` (`from` — первая из упавших), уведомление `warning`. Явная
    модель — выбор владельца, задание падает с этой ошибкой.
 

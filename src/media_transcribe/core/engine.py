@@ -24,7 +24,8 @@
   владельца уровень скачет между 1 и 2 и в обычной работе) и памяти у Mac больше `SMALL_MAC`. Иначе лёгкая модель,
   без ожидания: TinyASR, а если она не готова или не знает языка задания (`auto`) — GigaAM этого языка (`light_for`).
   Готова только одна модель — она. Выбранная модель пишется в `meta.json`; меняется она только при сбое
-  (`fallback_model`, `model_fallback`): Parakeet не хватило памяти — повтор на лёгкой; TinyASR упала — на GigaAM.
+  (`fallback_model`, `model_fallback`): Parakeet не хватило памяти — повтор на лёгкой; TinyASR упала
+  или не нашла ни слова — на GigaAM.
 - Термины (`core/terms.py`): настройка `hotwords` — общий список, `add --hotword` — свои термины задания, к ним —
   добытые из названия, описания, слайдов и файла `glossary.yaml`. Parakeet расшифровывает отрезки, где термин мог
   прозвучать, ещё раз лучевым поиском с бустером слов (`core/local_asr.HOTWORD_BOOST`, замер — ADR 0009); TinyASR
@@ -278,9 +279,19 @@ def pick_model(setting: str, ready: Sequence[str], mem: Memory, lang: str = RU) 
     return PARAKEET if mem.available >= MEMORY_NEED[PARAKEET] + margin else light
 
 
+def tinyasr_silent(job_id: int, lang: str) -> str:
+    """Отказ «TinyASR не нашла ни слова»: на речи не того языка, что назван, она может промолчать, а у файла без
+    `--lang` назван `ru`."""
+    return (
+        f"TinyASR не нашла ни слова. Язык задания — «{lang}»: если в записи другой, поставьте заново — "
+        f"cancel {job_id}, затем add … --lang <код>. Или в записи нет речи"
+    )
+
+
 def fallback_model(setting: str, model: str, lang: str, ready: Sequence[str], *, oom: bool) -> str | None:
     """Чем повторить задание, когда модель `model` упала: только у `auto` (выбранная явно не подменяется).
-    Parakeet не хватило памяти (`oom`) — лёгкая модель (`light_for`); TinyASR упала по любой причине — GigaAM.
+    Parakeet не хватило памяти (`oom`) — лёгкая модель (`light_for`); TinyASR упала по любой причине
+    или не нашла ни слова — GigaAM.
     None — повторять нечем, ошибка остаётся."""
     if setting != MODEL_AUTO:
         return None
