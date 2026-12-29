@@ -498,6 +498,22 @@ def test_bridge_errors(world: World, code: str, fix_part: str) -> None:
     assert fix_part in str(c.fix)
 
 
+@pytest.mark.parametrize(("code", "calls"), [(E.NETWORK, 2), (E.INTERNAL, 2), (E.NOT_LOGGED_IN, 1)])
+def test_bridge_retries_transient_error_once(world: World, code: str, calls: int) -> None:
+    seen: list[str] = []
+
+    def flaky(op: str, args: dict[str, Any]) -> object:
+        seen.append(op)
+        if len(seen) == 1:
+            raise MTError(code, "мост krisp.list: нет ответа")
+        return _bridge_ok(op, args)
+
+    world.bridge = flaky
+    c = world.checks()["bridge_krisp"]
+    assert len(seen) == calls
+    assert c.status == (doctor.OK if calls == 2 else doctor.FAIL)
+
+
 def test_bridge_wrong_shape(world: World) -> None:
     world.bridge = lambda op, args: ["не объект"]
     c = world.checks()["bridge_krisp"]
