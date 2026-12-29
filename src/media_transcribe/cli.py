@@ -801,6 +801,15 @@ def _check_text(item: JSON) -> str | None:
     return "проверьте: " + ", ".join(found) if found else None
 
 
+def _kept_lines(job: JSON | None) -> list[str]:
+    """Сохранённый звук задания с предупреждениями (`kept_audio`) — строка `show`; не хранится — ничего."""
+    kept = (job or {}).get("kept_audio")
+    if not isinstance(kept, dict):
+        return []
+    k = cast(JSON, kept)
+    return [f"звук сохранён до {_date(k.get('until'))}: {k.get('path')}"]
+
+
 def format_show(res: JSON) -> str:
     """`show` для человека: id, состояние, название, дата, папка, файлы, длительность, язык, спикеры."""
     job = cast(JSON, res["job"]) if isinstance(res.get("job"), dict) else None
@@ -814,6 +823,7 @@ def format_show(res: JSON) -> str:
         if isinstance(job.get("error"), dict):
             e = cast(JSON, job["error"])
             lines.append(f"ошибка: {e.get('code')}: {e.get('message')}")
+    lines += _kept_lines(job)
     title = (out or {}).get("title") or (job or {}).get("title") or (reg or {}).get("title")
     lines.append(f"название: {title}")
     done = (reg or {}).get("done_at") or ((job or {}).get("updated") if (job or {}).get("state") == "done" else None)

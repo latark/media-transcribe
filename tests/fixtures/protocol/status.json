@@ -7,7 +7,7 @@
   "response": {
     "ok": true,
     "result": {
-      "contract": "1.8",
+      "contract": "1.9",
       "queue": {
         "paused": false,
         "pause_reasons": [],
@@ -52,6 +52,7 @@
           "pause_reason": null,
           "duplicate": null,
           "side": null,
+          "kept_audio": null,
           "engine": null,
           "model": null,
           "engine_fallback": null,

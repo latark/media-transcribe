@@ -16,7 +16,8 @@ Swift сверяется с тем же контрактом по ответу `
   1.6 — значения `tinyasr` у `local_model`, `model`, `engine`,
   `model_fallback` (ADR 0010); 1.7 — предупреждения о
   потерянной речи (`warnings` задания и `show`, `refilled`, ADR 0011); 1.8 — `add` с `again` ставит заново и
-  `dead`-задание.
+  `dead`-задание; 1.9 — `kept_audio` задания:
+  сохранённый звук задания с предупреждениями и срок хранения.
 """
 
 from typing import Final
@@ -26,7 +27,7 @@ MIN_VERSION: Final = 1
 CAPS: Final[tuple[str, ...]] = (
     "check", "decide", "again", "keep_media", "lang", "space_cached", "show", "engine", "hotwords",
 )  # fmt: skip
-CONTRACT: Final = "1.8"
+CONTRACT: Final = "1.9"
 
 
 def accepts(v: object) -> bool:

@@ -14,6 +14,7 @@ from ..core import jobkey
 from ..core.errors import MTError
 from ..core.jobs import JSON, Job
 from . import jobfiles as F
+from . import kept_audio
 
 
 def result_dir(out_root: Path, job: Job) -> Path:
@@ -29,8 +30,9 @@ def result_dir(out_root: Path, job: Job) -> Path:
         n += 1
 
 
-def publish(job: Job, d: Path, out: Path) -> None:
-    """Результат задания из его папки `d` в папку `out`; после — рабочие `media.*` и звук удаляются. `meta.json`
+def publish(job: Job, d: Path, out: Path, now: float, keep_until: str) -> None:
+    """Результат задания из его папки `d` в папку `out`; после — рабочие `media.*` и звук удаляются, а у задания с
+    предупреждениями `audio.mp3` остаётся до `keep_until` (`kept_audio`). `meta.json`
     с ключом — первым делом: папка занята этим заданием, повтор уборки после сбоя придёт в неё же, а не в «(2)»."""
     out.mkdir(parents=True, exist_ok=True)
     # Хеш оставленного файла — из прошлого прохода, пока файл не положен заново.
@@ -53,7 +55,9 @@ def publish(job: Job, d: Path, out: Path) -> None:
     if (d / "slides").is_dir():
         shutil.copytree(d / "slides", out / "slides", dirs_exist_ok=True)
     # Медиа больше не нужно: качество проверено, результат скопирован (решение 29.11).
-    for f in [*d.glob("media.*"), d / "audio.mp3", *d.glob("audio_*.mp3")]:
+    # Задание с предупреждениями: звук остаётся — по нему пропуск можно перепроверить (ADR 0011, дополнение).
+    audio = [] if kept_audio.keep(d, job.key, now, keep_until) else [d / "audio.mp3"]
+    for f in [*d.glob("media.*"), *audio, *d.glob("audio_*.mp3")]:
         if f.is_file():
             f.unlink()
 

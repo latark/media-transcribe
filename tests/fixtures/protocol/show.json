@@ -33,6 +33,7 @@
         "pause_reason": null,
         "duplicate": null,
         "side": null,
+        "kept_audio": null,
         "engine": null,
         "model": null,
         "engine_fallback": null,

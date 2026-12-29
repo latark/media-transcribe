@@ -51,7 +51,7 @@ from ..core.errors import MTError, RateLimited
 from ..core.jobs import JSON, Attempt, Job, JobChanges, NewJob, Options
 from ..core.states import ALONGSIDE, FINAL, FRAMES_JOIN, KRISP_STEPS, WORKING, State, transition
 from . import jobfiles as F
-from . import show_ops
+from . import kept_audio, show_ops
 from .krisp_ops import (
     DEAD_TRASH_AFTER,
     KRISP_LIMIT_SETTING,
@@ -403,6 +403,7 @@ class Service:
             "pause_reason": job.pause_reason if job.state is S.PAUSED else None,
             "duplicate": duplicate,
             "side": side_view,
+            "kept_audio": self._kept_audio(job),
             **self._job_engine(job),
         }
 
@@ -428,6 +429,10 @@ class Service:
         }
         self._engines[job.id] = (job.rev, view)
         return view
+
+    def _kept_audio(self, job: Job) -> JSON | None:
+        """Сохранённый звук задания с предупреждениями (`kept_audio`): у готового и у заменённого через `again`."""
+        return kept_audio.view(self.paths.job_dir(job.id), self._clock()) if job.state in FINAL else None
 
     def duration(self, job: Job) -> float | None:
         """Длительность записи, с: у готового задания из `audio.json`/`meta.json` его папки, иначе из `meta.json`
@@ -601,6 +606,12 @@ class Service:
         """Самоуборка встреч dead и cancelled (`krisp_ops.KrispOps.trash_stale`)."""
         return await self._krisp.trash_stale()
 
+    def purge_audio(self) -> None:
+        """Уборка звука, срок хранения которого вышел (`kept_audio.purge`): при старте службы и в цикле пробы."""
+        for job_id in kept_audio.purge(self.paths.jobs, self._clock()):
+            if job := self.store.get(job_id):
+                self.emit("job.updated", self.job_view(job))
+
     async def forget(self, job_id: int) -> None:
         """Убирает завершённое задание (done, cancelled, dead) из списка и базы. Папка результата остаётся.
         Рабочая папка задания (`jobs/<id>`) уходит, если в ней нет неубранных встреч Krisp; с ними — отказ.
@@ -753,12 +764,17 @@ class Service:
         return [str(h) for h in cast(list[object], raw)] if isinstance(raw, list) else []
 
     async def _prober(self) -> None:
-        """Проба раз в сутки и самоуборка встреч старых заданий, пока служба работает (без адаптера — только уборка)."""
+        """Проба раз в сутки, самоуборка встреч старых заданий и сохранённого звука, пока служба работает (без
+        адаптера — только уборка)."""
         self._loop = asyncio.get_running_loop()
         await self._guarded("проба", self._probe_once)
 
     async def _probe_once(self) -> None:
         """Один проход пробы вместе с ожиданием следующего."""
+        try:
+            self.purge_audio()
+        except Exception:  # уборка не держит пробу
+            _log_crash("уборка сохранённого звука")
         try:
             await self.trash_stale()  # самоуборка dead и cancelled: одно задание за проход (раз в `_IDLE_WAKE` и реже)
         except Exception:  # уборка не держит пробу: следующая попытка — в следующий проход
