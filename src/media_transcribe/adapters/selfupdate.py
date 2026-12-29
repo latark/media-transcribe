@@ -13,8 +13,10 @@ import fcntl
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
+import time
 import tomllib
 from collections.abc import Callable, Generator
 from dataclasses import dataclass, field, replace
@@ -35,6 +37,8 @@ from .socket_client import Client, NotRunning
 
 PAUSE = "update"
 STATE_FILE = "update.json"
+LOCK_FILE = "update.lock"
+LOCK_TRIES = 20
 APP_NAME = "Media Transcribe.app"
 WAIT = 3600.0  # сколько ждать конца идущего шага, с
 POLL = 2.0
@@ -66,9 +70,10 @@ def _run(cmd: list[str], timeout: float) -> subprocess.CompletedProcess[str]:
     return proc.call(cmd, timeout=timeout)
 
 
-def _stream(cmd: list[str], timeout: float, cwd: Path) -> int:
-    """Программа с выводом в терминал или в `update.log`; не кончилась за `timeout` — код 124."""
-    p = proc.spawn(cmd, stdin=subprocess.DEVNULL, stdout=sys.stderr, stderr=sys.stderr, cwd=cwd)
+def _stream(cmd: list[str], timeout: float, cwd: Path, fds: tuple[int, ...] = ()) -> int:
+    """Программа с выводом в терминал или в `update.log`; не кончилась за `timeout` — код 124. `fds` — открытые файлы,
+    которые она получает в наследство (замок обновления)."""
+    p = proc.spawn(cmd, stdin=subprocess.DEVNULL, stdout=sys.stderr, stderr=sys.stderr, cwd=cwd, pass_fds=fds)
     try:
         return p.wait(timeout)
     except subprocess.TimeoutExpired:
@@ -82,7 +87,22 @@ def _stream(cmd: list[str], timeout: float, cwd: Path) -> int:
 
 
 def _say(line: str) -> None:
-    print(line, file=sys.stderr, flush=True)
+    with contextlib.suppress(OSError):  # терминал закрыли — обновление идёт дальше
+        print(line, file=sys.stderr, flush=True)
+
+
+def _keep_output(paths: Paths) -> None:
+    """Терминал закрыли: вывод, свой и дочерних программ, дальше идёт в `update.log`."""
+    try:
+        sys.stderr.write("\n")
+        sys.stderr.flush()
+    except OSError:
+        log = paths.log.with_name("update.log")
+        with contextlib.suppress(OSError):
+            log.parent.mkdir(parents=True, exist_ok=True)
+            with log.open("a") as f:
+                os.dup2(f.fileno(), 1)
+                os.dup2(f.fileno(), 2)
 
 
 def _connect(path: Path) -> Link:
@@ -98,7 +118,7 @@ class Env:
     user: Path = field(default_factory=Path.home)
     say: Callable[[str], None] = _say
     run: Callable[[list[str], float], subprocess.CompletedProcess[str]] = _run
-    stream: Callable[[list[str], float, Path], int] = _stream  # команда, предел, рабочая папка
+    stream: Callable[[list[str], float, Path, tuple[int, ...]], int] = _stream  # команда, предел, папка, файлы
     connect: Callable[[Path], Link] = _connect
     latest: Callable[[], releases.Release | None] = remote.latest
     launchctl: launchagent.Launchctl | None = None
@@ -133,45 +153,90 @@ def _now() -> str:
     return datetime.now().astimezone().isoformat(timespec="seconds")
 
 
-def _alive(pid: int) -> bool:
+def _locked(paths: Paths) -> bool:
+    """Замок обновления кем-то занят — оно идёт. По pid не судим: после перезагрузки он бывает у чужого процесса."""
     try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
+        f = (paths.home / LOCK_FILE).open("r")
+    except OSError:
         return False
-    except PermissionError:
-        return True
-    return True
+    with f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except OSError:
+            return True
+    return False
+
+
+def _starting(state: JSON) -> bool:
+    """Служба записала «идёт» и запустила задачу launchd, а та ещё не взяла замок."""
+    if state.get("pid") is not None:
+        return False
+    try:
+        age = datetime.now().astimezone() - datetime.fromisoformat(str(state.get("started") or ""))
+    except ValueError:
+        return False
+    return age.total_seconds() <= STARTING
 
 
 def state_view(paths: Paths) -> JSON:
     """Итог последнего обновления для службы и приложения: `state` idle | running | done | failed | rolled_back."""
     state = read_state(paths)
-    status, message = state.get("status"), state.get("message")
-    if status == "running":
-        pid = state.get("pid")
-        if isinstance(pid, int):
-            dead = not _alive(pid)
-        else:
-            started = str(state.get("started") or "")
-            try:
-                age = (datetime.now().astimezone() - datetime.fromisoformat(started)).total_seconds()
-            except ValueError:
-                age = STARTING + 1
-            dead = age > STARTING
-        if dead:
-            status, message = "failed", "обновление прервано; повторите или смотрите update.log"
-    return {"state": status if isinstance(status, str) else "idle", "message": message}
+    if state.get("status") == "running" and not _locked(paths):
+        state = read_state(paths)  # пока смотрели на замок, обновление могло дописать итог и отпустить его
+        if state.get("status") == "running" and not _starting(state):
+            state |= {"status": "failed", "message": "обновление прервано; повторите или смотрите update.log"}
+    status = state.get("status")
+    return {"state": status if isinstance(status, str) else "idle", "message": state.get("message")}
 
 
 @contextlib.contextmanager
-def _lock(paths: Paths) -> Generator[None]:
+def _lock(paths: Paths) -> Generator[int]:
+    """Замок «идёт обновление»; отдаёт номер открытого файла — его наследует вторая половина."""
     paths.ensure_home()
-    with (paths.home / "update.lock").open("w") as f:
-        try:
-            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            raise MTError(E.BAD_REQUEST, "обновление уже идёт") from None
+    with (paths.home / LOCK_FILE).open("w") as f:
+        for attempt in range(LOCK_TRIES):  # `state_view` на миг берёт замок, чтобы проверить, занят ли он
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError:
+                if attempt == LOCK_TRIES - 1:
+                    raise MTError(E.BAD_REQUEST, "обновление уже идёт") from None
+                time.sleep(0.05)
+        yield f.fileno()
+
+
+@contextlib.contextmanager
+def _holding(paths: Paths, fd: int | None) -> Generator[None]:
+    """Замок второй половины: полученный от первой (держится, пока жив хоть один из двоих) или свой."""
+    if fd is None:
+        with _lock(paths):
+            yield
+        return
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        raise MTError(E.BAD_REQUEST, "обновление уже идёт") from None
+    yield
+
+
+_SIGNALS = (signal.SIGTERM, signal.SIGHUP)
+
+
+@contextlib.contextmanager
+def _interruptible() -> Generator[None]:
+    """SIGTERM и SIGHUP — как Ctrl-C: дочерние программы гасятся, код возвращается, неудача записывается."""
+
+    def interrupt(signum: int, frame: object) -> None:
+        for s in _SIGNALS:  # повторный сигнал не рвёт уборку
+            signal.signal(s, signal.SIG_IGN)
+        raise KeyboardInterrupt(signal.Signals(signum).name)
+
+    old = [(s, signal.signal(s, interrupt)) for s in _SIGNALS]
+    try:
         yield
+    finally:
+        for s, handler in old:
+            signal.signal(s, handler)
 
 
 # --- git ---
@@ -210,9 +275,11 @@ def _branch(env: Env, project: Path) -> str:
 
 
 def _clean(env: Env, project: Path) -> None:
-    changed = _need(_git(env, project, "status", "--porcelain", "--untracked-files=no"), "git status")
+    done = _git(env, project, "status", "--porcelain", "--untracked-files=no")
+    _need(done, "git status")
+    changed = (done.stdout or "").splitlines()  # без strip: первые два знака строки — состояние файла, бывают пробелами
     if changed:
-        names = ", ".join(line[3:] for line in changed.splitlines()[:5])
+        names = ", ".join(line[3:] for line in changed[:5])
         raise MTError(E.BAD_REQUEST, f"в {project} есть свои правки ({names}): сохраните их (git stash) и повторите")
 
 
@@ -227,7 +294,8 @@ def _ancestor(env: Env, project: Path, old: str, new: str) -> bool:
 
 
 def _sync(env: Env, project: Path) -> None:
-    code = env.stream([asr_setup.find_uv(), "--directory", str(project), "sync", "--frozen"], SYNC_TIMEOUT, project)
+    cmd = [asr_setup.find_uv(), "--directory", str(project), "sync", "--frozen"]
+    code = env.stream(cmd, SYNC_TIMEOUT, project, ())
     if code != 0:
         raise MTError(E.INTERNAL, f"uv sync: код {code} (вывод выше)")
 
@@ -309,16 +377,22 @@ def check(env: Env) -> JSON:
 
 # Что обновление помнит для отката: переносится из прошлого состояния, пока код не сменён.
 _POINT = ("from", "to", "db_backup", "db_schema")
+# `unfinished` — код или окружение менялись, а служба, приложение и модели ещё не приведены в соответствие.
+_KEPT = (*_POINT, "unfinished")
 
 
 def _begin(env: Env, *, rollback: bool) -> JSON:
     """Состояние «идёт» — сразу, до паузы очереди: по нему служба отличает живое обновление от прерванного."""
     old = read_state(env.paths)
-    state: JSON = {key: old[key] for key in _POINT if key in old}
+    state: JSON = {key: old[key] for key in _KEPT if key in old}
     state |= {"schema": 1, "status": "running", "pid": os.getpid(), "started": _now(), "pause": None}
     state |= {"rollback": rollback, "message": None}
     write_state(env.paths, state)
     return state
+
+
+def _why(exc: BaseException) -> str:
+    return (exc.message if isinstance(exc, MTError) else f"{type(exc).__name__}: {exc}")[:500]
 
 
 @contextlib.contextmanager
@@ -327,73 +401,133 @@ def _recorded(env: Env, state: JSON) -> Generator[None]:
     try:
         yield
     except BaseException as exc:
-        why = exc.message if isinstance(exc, MTError) else f"{type(exc).__name__}: {exc}"
-        write_state(env.paths, state | {"status": "failed", "message": why[:500], "finished": _now()})
+        write_state(env.paths, state | {"status": "failed", "message": _why(exc), "finished": _now()})
         resume(env, cast("str | None", state.get("pause")))
         raise
+
+
+def _service_current(env: Env) -> bool:
+    """Работающая служба — той же версии, что код (службы нет — сравнивать не с чем)."""
+    try:
+        link = env.connect(env.paths.socket)
+    except NotRunning:
+        return True
+    try:
+        return link.hello.get("server") in (None, __version__)
+    finally:
+        link.close()
+
+
+def _nothing_to_do(env: Env, last: JSON) -> None:
+    """Обновлять нечего: итог прошлого обновления остаётся. Старая неудача, после которой всё на месте, убирается, но
+    «готово» поверх неё не пишется."""
+    if last.get("status") not in ("done", "rolled_back"):
+        kept: JSON = {key: last[key] for key in _KEPT if key in last}
+        last = kept | {"schema": 1, "status": "idle", "message": None}
+    write_state(env.paths, last)
+
+
+def _point(env: Env, last: JSON, head: str, target: str, version: str) -> JSON:
+    """Точка отката: откуда и куда, копия базы очереди."""
+    old, new = cast(JSON, last.get("from") or {}), cast(JSON, last.get("to") or {})
+    point: JSON = {"from": {"version": __version__, "commit": head}, "to": {"version": version, "commit": target}}
+    backup = last.get("db_backup")
+    if old.get("commit") == head and new.get("commit") == target and isinstance(backup, str) and Path(backup).is_file():
+        # повтор той же прерванной попытки: копию, снятую до неё, не перезаписываем
+        return point | {"db_backup": backup, "db_schema": last.get("db_schema")}
+    if env.paths.db.is_file():
+        dest = env.paths.home / "backups" / f"queue-before-{version}.sqlite3"
+        store.backup(env.paths.db, dest)
+        point |= {"db_backup": str(dest), "db_schema": store.schema_of(dest)}
+    return point
+
+
+def _replace_point(state: JSON, new: JSON) -> None:
+    for key in _KEPT:
+        state.pop(key, None)
+    state |= new
+
+
+def _move(env: Env, project: Path, state: JSON, head: str, step: tuple[str, str, str]) -> None:
+    """Перевести код на `target` и поставить его зависимости. Точка отката пишется до перехода: прерванное в любой
+    миг повтор доделывает."""
+    target, version, branch = step
+    before: JSON = {key: state[key] for key in _KEPT if key in state}
+    _replace_point(state, _point(env, before, head, target, version) | {"unfinished": True})
+    write_state(env.paths, state)
+    try:
+        move = ("merge", "--ff-only", "--quiet", target) if branch else ("checkout", "--quiet", target)
+        _need(_git(env, project, *move), "git")
+        _sync(env, project)
+    except BaseException:  # новый код без своих зависимостей не оставляем — и после Ctrl-C или kill
+        if _head(env, project) != head:
+            back = ("reset", "--keep", "--quiet", head) if branch else ("checkout", "--quiet", head)
+            _need(_git(env, project, *back), "git (возврат)")
+            _sync(env, project)
+        _replace_point(state, before)
+        write_state(env.paths, state)
+        raise
+
+
+def _release(env: Env, project: Path, head: str, last: JSON, unfinished: bool) -> tuple[str, str, str] | None:
+    """Коммит, версия и ветка, на которые переходить; None — обновлять нечего."""
+    try:
+        found = env.latest()
+    except (OSError, ValueError) as exc:
+        raise MTError(E.NETWORK, f"не получилось узнать последнюю версию: {exc}") from None
+    if found is None:
+        raise MTError(E.NOT_FOUND, "опубликованных версий пока нет")
+    branch = _branch(env, project)
+    target = _target(env, project, found)
+    if _ancestor(env, project, target, head):
+        if not unfinished and _service_current(env):
+            env.say(f"Уже стоит {found.version} или новее. Переприменить стоящий код: update --local")
+            _nothing_to_do(env, last)
+            return None
+        env.say(f"Код уже {__version__}, довожу обновление до конца")
+        return head, __version__, branch
+    _clean(env, project)
+    if not _ancestor(env, project, head, target):
+        hint = f"в {project} свои коммиты, которых нет в {found.tag}: обновите вручную"
+        raise MTError(E.BAD_REQUEST, hint)
+    env.say(f"Обновляю {__version__} → {found.version}. Что изменилось: {found.url}")
+    return target, found.version, branch
 
 
 def apply(env: Env, *, local: bool = False, now: bool = False, wait: float = WAIT) -> JSON:
     """Обновить до последнего релиза; `local` — без скачивания, переприменить стоящий код (после своего git pull).
     Вернёт состояние: `status` current | done | failed."""
     project = clone_of(env)
-    with _lock(env.paths):
+    with _lock(env.paths) as lock, _interruptible():
+        last = read_state(env.paths)
         state = _begin(env, rollback=False)
         with _recorded(env, state):
             head = _head(env, project)
-            target, version, branch = head, __version__, ""
+            step: tuple[str, str, str] | None = (head, __version__, "")
             if not local:
-                try:
-                    found = env.latest()
-                except (OSError, ValueError) as exc:
-                    raise MTError(E.NETWORK, f"не получилось узнать последнюю версию: {exc}") from None
-                if found is None:
-                    raise MTError(E.NOT_FOUND, "опубликованных версий пока нет")
-                branch, version = _branch(env, project), found.version
-                target = _target(env, project, found)
-                if _ancestor(env, project, target, head):
-                    env.say(f"Уже стоит {version} или новее. Переприменить стоящий код: update --local")
-                    write_state(env.paths, state | {"status": "done", "finished": _now()})
-                    return {"status": "current", "from": {"version": __version__}, "to": {"version": version}}
-                _clean(env, project)
-                if not _ancestor(env, project, head, target):
-                    hint = f"в {project} свои коммиты, которых нет в {found.tag}: обновите вручную"
-                    raise MTError(E.BAD_REQUEST, hint)
-                env.say(f"Обновляю {__version__} → {version}. Что изменилось: {found.url}")
+                step = _release(env, project, head, last, bool(state.get("unfinished")))
+            if step is None:
+                return {"status": "current", "from": {"version": __version__}, "to": {"version": __version__}}
             state["pause"] = drain(env, now=now, wait=wait)
             write_state(env.paths, state)
-            if target != head:
-                point: JSON = {
-                    "from": {"version": __version__, "commit": head},
-                    "to": {"version": version, "commit": target},
-                }
-                if env.paths.db.is_file():
-                    dest = env.paths.home / "backups" / f"queue-before-{version}.sqlite3"
-                    store.backup(env.paths.db, dest)
-                    point |= {"db_backup": str(dest), "db_schema": store.schema_of(dest)}
-                move = ("merge", "--ff-only", "--quiet", target) if branch else ("checkout", "--quiet", target)
-                _need(_git(env, project, *move), "git")
-                try:
-                    _sync(env, project)
-                except MTError:  # новый код без своих зависимостей не оставляем
-                    back = ("reset", "--keep", "--quiet", head) if branch else ("checkout", "--quiet", head)
-                    _need(_git(env, project, *back), "git (возврат)")
-                    _sync(env, project)
-                    raise
-                for key in _POINT:
-                    state.pop(key, None)
-                state |= point
-                write_state(env.paths, state)
+            if step[0] != head:
+                _move(env, project, state, head, step)
             else:
+                state["unfinished"] = True
+                write_state(env.paths, state)
                 _sync(env, project)
-            return _second_half(env, project)
+            return _second_half(env, project, lock)
 
 
-def _second_half(env: Env, project: Path) -> JSON:
+def _second_half(env: Env, project: Path, lock: int) -> JSON:
     python = project / ".venv" / "bin" / "python"
     # -P и своя рабочая папка: модули не берутся из папки, откуда позвали update (CWE-427)
-    cmd = [str(python), "-P", "-m", "media_transcribe", "update", "--finish"]
-    code = env.stream(cmd, BUILD_TIMEOUT * 2, project)
+    cmd = [str(python), "-P", "-m", "media_transcribe", "update", "--finish", "--lock-fd", str(lock)]
+    hangup = signal.signal(signal.SIGHUP, signal.SIG_IGN)  # терминал закрыли — вторая половина доходит до конца
+    try:
+        code = env.stream(cmd, BUILD_TIMEOUT * 2, project, (lock,))
+    finally:
+        signal.signal(signal.SIGHUP, hangup)
     state = read_state(env.paths)
     if state.get("status") == "running":  # вторая половина не дошла до конца
         state |= {"status": "failed", "message": f"update --finish: код {code}", "finished": _now()}
@@ -402,16 +536,39 @@ def _second_half(env: Env, project: Path) -> JSON:
     return state
 
 
+def _can_finish(env: Env, project: Path, old: JSON) -> None:
+    """Старый код без `update --finish` не поставил бы службу обратно — на такой не откатываем."""
+    path = "src/media_transcribe/adapters/selfupdate.py"
+    if _git(env, project, "cat-file", "-e", f"{old['commit']}:{path}").returncode != 0:
+        hint = f"версия {old.get('version')} ещё не умеет update: откат на неё оставил бы службу выключенной"
+        raise MTError(E.UNSUPPORTED, f"{hint}. Вернуть вручную: git checkout и make bootstrap")
+
+
+def _undo_rollback(env: Env, project: Path, commit: str, branch: str, stopped: bool) -> None:
+    """Откат не дошёл до конца: вернуть новый код и остановленную службу."""
+    try:
+        if _head(env, project) != commit:
+            back = ("reset", "--keep", "--quiet", commit) if branch else ("checkout", "--quiet", commit)
+            _need(_git(env, project, *back), "git (возврат)")
+            _sync(env, project)
+    finally:
+        if stopped:
+            _service(env, project)
+
+
 def rollback(env: Env, *, yes: bool = False, now: bool = False, wait: float = WAIT) -> JSON:
     """Вернуть версию, которая стояла до последнего обновления; базу новой схемы — из копии (с `yes`)."""
     project = clone_of(env)
-    with _lock(env.paths):
+    with _lock(env.paths) as lock, _interruptible():
         last = read_state(env.paths)
         old, new = cast(JSON, last.get("from") or {}), cast(JSON, last.get("to") or {})
         if not old.get("commit") or old.get("commit") == new.get("commit"):
             raise MTError(E.NOT_FOUND, "откатывать нечего: обновлений на этом Mac не было")
-        if _head(env, project) != new["commit"]:
+        head = _head(env, project)
+        halfway = head == old["commit"] and bool(last.get("unfinished"))  # откат прервали после смены кода
+        if head != new.get("commit") and not halfway:
             raise MTError(E.BAD_REQUEST, f"код в {project} не тот, что поставило обновление: откатите вручную (git)")
+        _can_finish(env, project, old)
         _clean(env, project)
         branch = _branch(env, project)
         backup_path = last.get("db_backup")
@@ -427,21 +584,28 @@ def rollback(env: Env, *, yes: bool = False, now: bool = False, wait: float = WA
         state = _begin(env, rollback=True)
         with _recorded(env, state):
             state["pause"] = drain(env, now=now, wait=wait)
+            unfinished = bool(state.get("unfinished"))
+            state["unfinished"] = True
             write_state(env.paths, state)
-            if restore:
-                _stop_for_restore(env, project)
-            back = ("reset", "--keep", "--quiet") if branch else ("checkout", "--quiet")
-            _need(_git(env, project, *back, str(old["commit"])), "git")
-            _sync(env, project)
-            if restore:
-                store.backup(env.paths.db, env.paths.home / "backups" / "queue-rolled-back.sqlite3")
-                store.backup(Path(cast(str, backup_path)), env.paths.db)
-                env.say("База очереди возвращена из копии, снятой перед обновлением")
-            for key in _POINT:
-                state.pop(key, None)
-            state |= {"from": new, "to": old}
+            stopped = False
+            try:
+                if restore:
+                    stopped = True
+                    _stop_for_restore(env, project)
+                back = ("reset", "--keep", "--quiet") if branch else ("checkout", "--quiet")
+                _need(_git(env, project, *back, str(old["commit"])), "git")
+                _sync(env, project)
+                if restore:
+                    store.backup(env.paths.db, env.paths.home / "backups" / "queue-rolled-back.sqlite3")
+                    store.backup(Path(cast(str, backup_path)), env.paths.db)
+                    env.say("База очереди возвращена из копии, снятой перед обновлением")
+            except BaseException:
+                _undo_rollback(env, project, str(new["commit"]), branch, stopped)
+                state["unfinished"] = unfinished
+                raise
+            _replace_point(state, {"from": new, "to": old, "unfinished": True})
             write_state(env.paths, state)
-            return _second_half(env, project)
+            return _second_half(env, project, lock)
 
 
 def _stop_for_restore(env: Env, project: Path) -> None:
@@ -457,10 +621,31 @@ def _stop_for_restore(env: Env, project: Path) -> None:
 # --- вторая половина (новый код) ---
 
 
-def finish(env: Env) -> JSON:
+def finish(env: Env, lock_fd: int | None = None) -> JSON:
     """Привести всё остальное в соответствие стоящему коду. Шаг не вышел — остальные идут дальше."""
     project = clone_of(env)
-    state = read_state(env.paths)
+    with _holding(env.paths, lock_fd), _interruptible():
+        state = read_state(env.paths) | {"status": "running", "pid": os.getpid(), "unfinished": True}
+        write_state(env.paths, state)
+        try:
+            failed = _steps(env, project)
+            if not resume(env, cast("str | None", state.get("pause"))):
+                failed.append("очередь осталась на паузе: служба не отвечает (media-transcribe resume)")
+            if env.doctor is not None:
+                for line in env.doctor():
+                    env.say(line)
+        except BaseException as exc:
+            write_state(env.paths, state | {"status": "failed", "message": _why(exc), "finished": _now()})
+            raise
+        status = "failed" if failed else "rolled_back" if state.get("rollback") else "done"
+        state |= {"status": status, "message": "; ".join(failed)[:500] or None, "finished": _now()}
+        state["unfinished"] = bool(failed)
+        write_state(env.paths, state)
+        return state
+
+
+def _steps(env: Env, project: Path) -> list[str]:
+    """Всё, что зависит от стоящего кода; вернёт, что не вышло."""
     failed: list[str] = []
     steps: list[tuple[str, Callable[[Env, Path], None]]] = [
         ("программы Homebrew", _brew),
@@ -470,25 +655,17 @@ def finish(env: Env) -> JSON:
         ("приложение", _app),
     ]
     for name, step in steps:
+        _keep_output(env.paths)
         try:
             step(env, project)
         except Exception as exc:  # один шаг не отменяет остальные
-            why = exc.message if isinstance(exc, MTError) else f"{type(exc).__name__}: {exc}"
-            failed.append(f"{name}: {why}")
-            env.say(f"не ок: {name}: {why}")
-    if not resume(env, cast("str | None", state.get("pause"))):
-        failed.append("очередь осталась на паузе: служба не отвечает (media-transcribe resume)")
-    if env.doctor is not None:
-        for line in env.doctor():
-            env.say(line)
-    status = "failed" if failed else "rolled_back" if state.get("rollback") else "done"
-    state |= {"status": status, "message": "; ".join(failed)[:500] or None, "finished": _now()}
-    write_state(env.paths, state)
-    return state
+            failed.append(f"{name}: {_why(exc)}")
+            env.say(f"не ок: {name}: {_why(exc)}")
+    return failed
 
 
 def _checked(env: Env, cmd: list[str], timeout: float, cwd: Path) -> None:
-    code = env.stream(cmd, timeout, cwd)
+    code = env.stream(cmd, timeout, cwd, ())
     if code != 0:
         raise MTError(E.INTERNAL, f"код {code} (вывод выше)")
 

@@ -256,7 +256,8 @@ def test_json_for_every_command(home: Path, capsys: pytest.CaptureFixture[str]) 
     with Background(home, fakes, workers=True):
         code, data = run_json(["add", URL, "--frames", "none"], capsys)
         assert code == 0 and data["status"] == "queued" and data["job"]["id"] == 1 and data["existing"] is False
-        assert main(["add", URL, "--frames", "none", "--wait"]) == 0  # дожидаемся готового
+        # дожидаемся готового; служба могла успеть раньше второго `add` — тогда «уже готово»
+        assert main(["add", URL, "--frames", "none", "--wait"]) in (0, EXIT_ALREADY)
         capsys.readouterr()
         code, data = run_json(["status"], capsys)
         assert code == 0 and {"queue", "jobs"} <= set(data)

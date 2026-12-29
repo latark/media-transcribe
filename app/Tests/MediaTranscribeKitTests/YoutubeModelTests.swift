@@ -99,7 +99,8 @@ struct YouTubeLoginModelTests {
     let model = AppModel(client: makeClient(server))
     model.start()
     defer { model.stop() }
-    #expect(await waitUntil { model.connection == .connected })
+    // Снимок очереди из bootstrap, придя позже события, затёр бы его.
+    #expect(await waitUntil { model.connection == .connected && model.queue != nil })
     server.push(
       #"{"event":"queue.updated","data":{"paused":false,"pause_reasons":[],"running":0,"queued":0,"#
         + #""krisp":{"ok":true,"last_probe":null},"youtube":{"logged_in":null,"reason":null,"busy":"launching"}}}"#

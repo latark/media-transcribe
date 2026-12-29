@@ -18,6 +18,10 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # для проверки, что тег лежит на main
+      - name: тег лежит на main
+        run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main
       - name: тег совпадает с версией, в CHANGELOG есть раздел
         run: |
           version="${GITHUB_REF_NAME#v}"

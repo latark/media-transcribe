@@ -4,9 +4,14 @@
 import asyncio
 import contextlib
 import json
+import os
 import plistlib
+import signal
 import sqlite3
 import subprocess
+import sys
+import threading
+import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -112,9 +117,9 @@ def git(folder: Path, *args: str) -> str:
 class Link:
     """Служба по ту сторону сокета: запоминает операции; `running` убывает с каждым `status`."""
 
-    def __init__(self, *, running: int = 0, caps: tuple[str, ...] = ("update",)) -> None:
+    def __init__(self, *, running: int = 0, caps: tuple[str, ...] = ("update",), server: str = __version__) -> None:
         self.running = running
-        self.hello: dict[str, Any] = {"caps": list(caps)}
+        self.hello: dict[str, Any] = {"caps": list(caps), "server": server}
         self.reasons: set[str] = set()
         self.ops: list[str] = []
 
@@ -150,7 +155,7 @@ class World:
     tool_dir: Path | None = None
     now: float = 0.0
 
-    def stream(self, cmd: list[str], timeout: float, cwd: Path) -> int:
+    def stream(self, cmd: list[str], timeout: float, cwd: Path, fds: tuple[int, ...] = ()) -> int:
         self.commands.append(cmd)
         self.cwds.append(cwd)
         line = " ".join(cmd)
@@ -159,7 +164,8 @@ class World:
                 del self.codes[part]
                 return code
         if "--finish" in cmd:
-            selfupdate.finish(self.env())
+            assert fds == (int(cmd[-1]),) and cmd[-2] == "--lock-fd"
+            selfupdate.finish(self.env(), int(cmd[-1]))
         return 0
 
     def run(self, cmd: list[str], timeout: float) -> Done[str]:
@@ -210,6 +216,9 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> World:
     origin.mkdir()
     git(origin, "init", "-q", "-b", "main")
     (origin / "VERSION").write_text(__version__)
+    code = origin / "src/media_transcribe/adapters/selfupdate.py"
+    code.parent.mkdir(parents=True)
+    code.write_text("# стоящая версия умеет update")
     git(origin, "add", "-A")
     git(origin, "commit", "-qm", "start")
     git(tmp_path, "clone", "-q", str(origin), str(clone))
@@ -247,7 +256,7 @@ def test_update_waits_for_step_moves_code_and_resumes(world: World) -> None:
     assert world.link.ops[-1] == "resume update" and not world.link.reasons
     lines = [" ".join(c) for c in world.commands]
     assert lines[0] == f"/bin/uv --directory {world.clone} sync --frozen"
-    assert lines[1] == f"{world.clone}/.venv/bin/python -P -m media_transcribe update --finish"
+    assert lines[1].startswith(f"{world.clone}/.venv/bin/python -P -m media_transcribe update --finish --lock-fd ")
     assert set(world.cwds) == {world.clone}  # запуски обновления не наследуют чужую рабочую папку
     assert f"/bin/uv tool install --force --editable {world.clone}" in lines
     assert lines[-1].endswith("tools/bootstrap.sh --app-only")
@@ -393,10 +402,13 @@ def test_models_are_refreshed_only_if_installed_and_stale(world: World, monkeypa
     assert asked and "parakeet" in asked[0]
 
 
-def test_interrupted_update_is_seen_as_failed(world: World) -> None:
-    selfupdate.write_state(world.paths, {"status": "running", "pid": 2**22 + 12345})
+def test_running_is_judged_by_the_lock_not_by_pid(world: World) -> None:
+    selfupdate.write_state(world.paths, {"status": "running", "pid": os.getpid()})  # pid занят другим процессом
     assert selfupdate.state_view(world.paths)["state"] == "failed"
-    selfupdate.write_state(world.paths, {"status": "running", "pid": None, "started": "2000-01-01T00:00:00+00:00"})
+    with selfupdate._lock(world.paths):  # pyright: ignore[reportPrivateUsage]
+        assert selfupdate.state_view(world.paths)["state"] == "running"
+    started = "2000-01-01T00:00:00+00:00"
+    selfupdate.write_state(world.paths, {"status": "running", "pid": None, "started": started})
     assert selfupdate.state_view(world.paths)["state"] == "failed"
 
 
@@ -427,6 +439,212 @@ def test_button_starts_one_shot_launch_agent(tmp_path: Path, monkeypatch: pytest
 def test_stream_runs_in_given_folder(tmp_path: Path) -> None:
     code = selfupdate._stream(["/bin/sh", "-c", "pwd > here"], 30, tmp_path)  # pyright: ignore[reportPrivateUsage]
     assert code == 0 and Path((tmp_path / "here").read_text().strip()).resolve() == tmp_path.resolve()
+
+
+# --- прерванное и недоведённое ---
+
+
+def _head(world: World) -> str:
+    return git(world.clone, "rev-parse", "HEAD")
+
+
+@pytest.mark.parametrize("by_hand", [False, True])
+def test_retry_after_failed_second_half_finishes_the_job(world: World, by_hand: bool) -> None:
+    target = world.publish("0.99.0")
+    world.codes = {"--finish": 1}
+    if by_hand:  # человек сам сделал git pull, служба осталась старой
+        git(world.clone, "pull", "-q")
+        world.link = Link(server="0.0.1")
+        world.codes = {}
+    else:
+        assert selfupdate.apply(world.env())["status"] == "failed"
+    done = len(world.commands)
+
+    state = selfupdate.apply(world.env())
+
+    assert state["status"] == "done" and not state["unfinished"] and _head(world) == target
+    lines = [" ".join(c) for c in world.commands[done:]]
+    assert "sync --frozen" in lines[0] and "update --finish" in lines[1]
+    if not by_hand:
+        assert state["to"]["commit"] == target and Path(state["db_backup"]).is_file()
+    if world.link is not None:
+        world.link.hello["server"] = __version__
+    assert selfupdate.apply(world.env())["status"] == "current"
+
+
+def test_current_never_writes_done_over_a_failure(world: World) -> None:
+    world.publish("0.99.0")
+    selfupdate.apply(world.env())
+    selfupdate.write_state(world.paths, selfupdate.read_state(world.paths) | {"status": "failed", "message": "сеть"})
+    assert selfupdate.apply(world.env())["status"] == "current"
+    assert selfupdate.state_view(world.paths) == {"state": "idle", "message": None}
+    assert "to" in selfupdate.read_state(world.paths)
+
+
+@pytest.mark.parametrize("stop", [KeyboardInterrupt, OSError, signal.SIGTERM, signal.SIGHUP])
+def test_interrupted_sync_returns_code_and_retry_updates(world: World, stop: type[BaseException] | int) -> None:
+    start = _head(world)
+    target = world.publish("0.99.0")
+    seen: list[dict[str, Any]] = []
+
+    def stream(cmd: list[str], timeout: float, cwd: Path, fds: tuple[int, ...]) -> int:
+        if not seen:
+            seen.append(selfupdate.read_state(world.paths))
+            if isinstance(stop, int):
+                os.kill(os.getpid(), stop)
+            else:
+                raise stop
+        return world.stream(cmd, timeout, cwd, fds)
+
+    before = signal.getsignal(signal.SIGTERM)
+    with pytest.raises(stop if isinstance(stop, type) else KeyboardInterrupt):
+        selfupdate.apply(replace(world.env(), stream=stream))
+    assert signal.getsignal(signal.SIGTERM) == before
+    assert seen[0]["to"]["commit"] == target and seen[0]["unfinished"]  # записано до перехода git
+    assert _head(world) == start
+    assert selfupdate.state_view(world.paths)["state"] == "failed"
+    assert selfupdate.apply(world.env())["status"] == "done" and _head(world) == target
+
+
+def test_killed_after_code_moved_is_finished_by_retry(world: World) -> None:
+    start = _head(world)
+    target = world.publish("0.99.0")
+    selfupdate.apply(world.env())
+    state = selfupdate.read_state(world.paths)
+    selfupdate.write_state(world.paths, state | {"status": "running", "pid": 1, "unfinished": True})  # kill -9
+    done = len(world.commands)
+    assert selfupdate.apply(world.env())["status"] == "done"
+    assert any("--finish" in c for c in world.commands[done:])
+    assert selfupdate.read_state(world.paths)["from"]["commit"] == start and _head(world) == target
+
+
+@pytest.mark.parametrize("where", ["sync", "backup", "still-running"])
+def test_failed_rollback_brings_new_code_and_service_back(
+    world: World, monkeypatch: pytest.MonkeyPatch, where: str
+) -> None:
+    start = _head(world)
+    target = world.publish("0.99.0")
+    _plist(world, world.clone, "/x")
+    selfupdate.apply(world.env())
+    with sqlite3.connect(world.paths.db) as db:
+        db.execute(f"PRAGMA user_version={store.SCHEMA_VERSION + 1}")
+    db.close()
+    ctl = Launchctl()
+    real = store.backup
+    env = replace(world.env(), launchctl=ctl)
+    if where == "sync":
+        world.codes = {"sync --frozen": 1}
+    elif where == "backup":
+
+        def broken(source: Path, dest: Path) -> None:
+            raise OSError("диск полон")
+
+        monkeypatch.setattr(store, "backup", broken)
+    else:
+        world.link = Link()  # после bootout служба всё ещё отвечает
+    installs = len(world.installed)
+
+    with pytest.raises((MTError, OSError)):
+        selfupdate.rollback(env, yes=True)
+
+    assert _head(world) == target and len(world.installed) == installs + 1
+    assert store.schema_of(world.paths.db) == store.SCHEMA_VERSION + 1
+    monkeypatch.setattr(store, "backup", real)
+    world.link = None
+    assert selfupdate.rollback(env, yes=True)["status"] == "rolled_back" and _head(world) == start
+
+
+def test_rollback_killed_after_code_moved_can_be_repeated(world: World) -> None:
+    start = _head(world)
+    world.publish("0.99.0")
+    selfupdate.apply(world.env())
+    git(world.clone, "reset", "-q", "--keep", start)
+    with pytest.raises(MTError, match="не тот"):  # обновление доведено: это уже чужая правка истории
+        selfupdate.rollback(world.env())
+    selfupdate.write_state(world.paths, selfupdate.read_state(world.paths) | {"unfinished": True})
+    assert selfupdate.rollback(world.env())["status"] == "rolled_back" and _head(world) == start
+
+
+def test_rollback_refuses_version_without_update(world: World) -> None:
+    git(world.origin, "rm", "-q", "-r", "src")
+    git(world.origin, "commit", "-qm", "старая версия")
+    git(world.clone, "pull", "-q")
+    old = _head(world)
+    (world.origin / "src/media_transcribe/adapters").mkdir(parents=True)
+    (world.origin / "src/media_transcribe/adapters/selfupdate.py").write_text("x")
+    target = world.publish("0.99.0")
+    selfupdate.apply(world.env())
+    with pytest.raises(MTError, match="ещё не умеет update"):
+        selfupdate.rollback(world.env())
+    assert _head(world) == target != old
+
+
+def test_second_half_owns_the_lock_and_survives_closed_terminal(world: World) -> None:
+    world.publish("0.99.0")
+    seen: list[object] = []
+    before = signal.getsignal(signal.SIGHUP)
+
+    def stream(cmd: list[str], timeout: float, cwd: Path, fds: tuple[int, ...]) -> int:
+        if "--finish" in cmd:
+            seen.append(signal.getsignal(signal.SIGHUP))
+            os.kill(os.getpid(), signal.SIGHUP)
+
+            def doctor() -> list[str]:
+                seen.append(selfupdate.read_state(world.paths)["pid"])
+                seen.append(selfupdate.state_view(world.paths)["state"])
+                with pytest.raises(MTError, match="уже идёт"):
+                    selfupdate.apply(world.env())
+                return []
+
+            selfupdate.finish(replace(world.env(), doctor=doctor), fds[0])
+            return 0
+        return world.stream(cmd, timeout, cwd, fds)
+
+    assert selfupdate.apply(replace(world.env(), stream=stream))["status"] == "done"
+    assert seen == [signal.SIG_IGN, os.getpid(), "running"]
+    assert signal.getsignal(signal.SIGHUP) == before
+
+
+def test_second_half_passes_the_lock_to_a_real_process(world: World, tmp_path: Path) -> None:
+    check = "import fcntl, sys; fcntl.flock(int(sys.argv[1]), fcntl.LOCK_EX | fcntl.LOCK_NB)"
+    with selfupdate._lock(world.paths) as fd:  # pyright: ignore[reportPrivateUsage]
+        cmd = [sys.executable, "-c", check, str(fd)]
+        assert selfupdate._stream(cmd, 30, tmp_path, (fd,)) == 0  # pyright: ignore[reportPrivateUsage]
+
+
+def test_interrupting_second_half_stops_its_children(world: World, tmp_path: Path) -> None:
+    mark = tmp_path / "pid"
+    script = tmp_path / "finish.py"
+    script.write_text(
+        "import sys\nfrom pathlib import Path\nfrom media_transcribe.adapters import selfupdate\n"
+        "with selfupdate._interruptible():\n"
+        "    selfupdate._stream(['/bin/sh', '-c', f'echo $$ > {sys.argv[1]}; exec sleep 60'], 90, Path.cwd())\n"
+    )
+
+    def interrupt() -> None:
+        while not (mark.is_file() and mark.read_text().strip()):
+            time.sleep(0.05)
+        os.kill(os.getpid(), signal.SIGTERM)  # первую половину сняли
+
+    thread = threading.Thread(target=interrupt, daemon=True)
+    with pytest.raises(KeyboardInterrupt), selfupdate._interruptible():  # pyright: ignore[reportPrivateUsage]
+        thread.start()
+        selfupdate._stream([sys.executable, str(script), str(mark)], 90, tmp_path)  # pyright: ignore[reportPrivateUsage]
+    grandchild = int(mark.read_text())
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        try:
+            os.kill(grandchild, 0)
+        except ProcessLookupError:
+            return
+        time.sleep(0.05)
+    pytest.fail("внук пережил прерванное обновление")
+
+
+def test_dirty_names_are_not_cut(world: World) -> None:
+    (world.clone / "VERSION").write_text("x")
+    with pytest.raises(MTError, match=r"\(VERSION\)"):
+        selfupdate._clean(world.env(), world.clone)  # pyright: ignore[reportPrivateUsage]
 
 
 # --- служба ---

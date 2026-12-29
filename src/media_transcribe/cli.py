@@ -319,6 +319,7 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 — по стр�
     how.add_argument("--local", action="store_true",
                      help="ничего не скачивать: переприменить стоящий код (после своего git pull)")  # fmt: skip
     how.add_argument("--finish", action="store_true", help=argparse.SUPPRESS)  # вторая половина, новым кодом
+    up.add_argument("--lock-fd", type=int, help=argparse.SUPPRESS)  # замок первой половины
     up.add_argument(
         "--now", action="store_true", help="не ждать конца идущего шага: после перезапуска службы он начнётся заново"
     )
@@ -433,7 +434,7 @@ def run_update(args: argparse.Namespace, env: selfupdate.Env) -> int:
             return 0
         wait = args.wait * 60
         if args.finish:
-            state = selfupdate.finish(env)
+            state = selfupdate.finish(env, args.lock_fd)
         elif args.rollback:
             state = selfupdate.rollback(env, yes=args.yes, now=args.now, wait=wait)
         else:
