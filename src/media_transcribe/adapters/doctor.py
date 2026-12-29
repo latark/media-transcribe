@@ -65,9 +65,10 @@ WARN: Final = "warn"
 FAIL: Final = "fail"
 OFF: Final = "off"  # «не подключено»: необязательной части нет — не сбой, код выхода не меняет
 
-PROGRAM_TIMEOUT = 15.0  # с: `-version`, `--list-langs`, `say -v ?`, `security`, `codesign`, `git`
+PROGRAM_TIMEOUT = 15.0  # с: `-version`, `--list-langs`, `security`, `codesign`, `git`
+SAY_TIMEOUT = 45.0  # с: `say -v ?` при холодном старте молчит дольше 15 с
 SOCKET_TIMEOUT = 10.0  # с: hello и status службы
-BRIDGE_TIMEOUT = 20.0  # с: `krisp.list` через мост (мост сам отвечает до ~10 с)
+BRIDGE_TIMEOUT = 60.0  # с: `krisp.list` через мост (Krisp отвечает и 12–28 с)
 CERT_NAME = "media-transcribe dev"
 APP_NAME = "Media Transcribe.app"
 REQUIREMENT_FILE = "app-requirement.txt"  # эталон требования к подписи в корне службы (пишет bundle.sh)
@@ -385,12 +386,24 @@ def _bridge_krisp(env: Env, krisp_off: bool) -> Outcome:
     if off is not None:
         return off[0], f"{off[1]}; без него Krisp не работает, расшифровка идёт на Mac", off[2]
     try:
-        res = env.bridge_call("krisp.list", {"page": 1, "limit": 1})
+        res = _krisp_list(env)
     except MTError as err:
         return FAIL, f"{err.code}: {err.message}", _BRIDGE_FIX.get(err.code, f"{BRIDGE_CLI} status")
     if not isinstance(res, dict) or "rows" not in res:
         return FAIL, "мост krisp.list: ответ не той формы", _BRIDGE_FIX[E.SHAPE]
     return OK, "мост отвечает, вход в Krisp есть", None
+
+
+def _krisp_list(env: Env) -> object:
+    """Один повтор на временный сбой: запрос к Krisp расширение само обрывает через 20 с (приходит `INTERNAL`),
+    а следующий обычно проходит."""
+    args: JSON = {"page": 1, "limit": 1}
+    try:
+        return env.bridge_call("krisp.list", args)
+    except MTError as err:
+        if err.code not in {E.NETWORK, E.INTERNAL}:
+            raise
+    return env.bridge_call("krisp.list", args)
 
 
 def _queue(env: Env, status: JSON | None, status_error: str, key: str) -> JSON | Outcome:
@@ -491,7 +504,7 @@ def _krisp_probe(env: Env, status: JSON | None, status_error: str, krisp_off: bo
 
 
 def _milena(env: Env) -> Outcome:
-    done = env.run(["/usr/bin/say", "-v", "?"], PROGRAM_TIMEOUT)
+    done = env.run(["/usr/bin/say", "-v", "?"], SAY_TIMEOUT)
     if any(line.split(" ", 1)[0] == "Milena" for line in (done.stdout or "").splitlines()):
         return OK, "голос Milena установлен", None
     fix = "Системные настройки → Универсальный доступ → Устный контент → Системный голос → Управление голосами → Milena"
