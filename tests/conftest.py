@@ -29,6 +29,12 @@ def home(monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
 
 
 @pytest.fixture(autouse=True)
+def no_update_check(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Служба в тестах не спрашивает GitHub о новой версии."""
+    monkeypatch.setenv("MT_UPDATE_CHECK", "0")
+
+
+@pytest.fixture(autouse=True)
 def no_real_chrome(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """Тесты не читают настоящую папку Chrome (macOS спрашивает доступ у владельца): корень — пустая папка."""
     monkeypatch.setenv("MT_CHROME_ROOT", str(tmp_path / "no-chrome"))

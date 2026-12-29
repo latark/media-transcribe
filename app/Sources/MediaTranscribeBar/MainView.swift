@@ -101,7 +101,7 @@ struct MainView: View {
       VStack(alignment: .leading, spacing: 4) {
         Text("Версии приложения и службы не совпадают").font(.headline)
         if !message.isEmpty { Text(message).font(.caption).foregroundStyle(.secondary) }
-        Text("Службу обновляет команда: media-transcribe install. Приложение — новая сборка.")
+        Text("Обновить службу и приложение: media-transcribe update")
           .font(.caption)
           .help(message)
       }
@@ -141,6 +141,28 @@ struct MainView: View {
         }
         Button("Скрыть", systemImage: "xmark") { model.dismissAlreadyDone() }
           .labelStyle(.iconOnly)
+      }
+      .font(.caption)
+      .buttonStyle(.borderless)
+    }
+    if model.supports(ServiceCap.update), let update = model.queue?.update,
+      let text = updateText(update)
+    {
+      HStack(alignment: .firstTextBaseline, spacing: 8) {
+        Label(text, systemImage: update.failed ? "exclamationmark.triangle" : "arrow.down.circle")
+          .lineLimit(nil)
+          .fixedSize(horizontal: false, vertical: true)
+          .help(update.failed ? update.message ?? text : "Стоит версия \(update.current)")
+        Spacer(minLength: 4)
+        if update.running {
+          ProgressView().controlSize(.small)
+        } else {
+          if let url = update.url.flatMap(URL.init(string:)), update.available {
+            Link("Что нового", destination: url)
+          }
+          Button(update.failed ? "Повторить" : "Обновить") { Task { await model.startUpdate() } }
+            .help("Идущая расшифровка сначала закончится")
+        }
       }
       .font(.caption)
       .buttonStyle(.borderless)

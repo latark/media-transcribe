@@ -308,7 +308,7 @@ def steps(rec: Recorder) -> list[str]:
 def rec(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, small: dict[str, dict[str, bytes]]) -> Recorder:
     r = Recorder(tmp_path / "hub", small)
     monkeypatch.setattr(asr_setup, "_visible", r)
-    monkeypatch.setattr(asr_setup, "_uv", lambda: "/bin/uv")
+    monkeypatch.setattr(asr_setup, "find_uv", lambda: "/bin/uv")
     monkeypatch.setattr(rules, "TINYASR_CLI_SHA256", None)  # TinyASR в наборе по умолчанию — tests/test_tinyasr.py
     return r
 
@@ -483,7 +483,7 @@ def test_uv_missing(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setattr(asr_setup.shutil, "which", lambda name: None)  # pyright: ignore[reportUnknownLambdaType, reportUnknownArgumentType]
     monkeypatch.setattr(asr_setup, "UV_PLACES", (tmp_path / "uv",))
     with pytest.raises(MTError) as err:
-        asr_setup._uv()  # pyright: ignore[reportPrivateUsage]
+        asr_setup.find_uv()
     assert "uv" in err.value.message
 
 

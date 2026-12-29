@@ -1,0 +1,20 @@
+{
+  "name": "update_check",
+  "request": {
+    "op": "update_check",
+    "args": {}
+  },
+  "response": {
+    "ok": true,
+    "result": {
+      "current": "0.2.0",
+      "latest": "0.3.0",
+      "available": true,
+      "url": "https://github.com/latark/media-transcribe/releases/tag/v0.3.0",
+      "checked": "2026-12-29T10:00:00+00:00",
+      "error": null,
+      "state": "idle",
+      "message": null
+    }
+  }
+}

@@ -80,9 +80,11 @@ public nonisolated enum ServiceCap {
   public static let engine = "engine"
   /// Термины для Parakeet (контракт 1.3): настройка `hotwords`, `hotwords` в `add` и задании.
   public static let hotwords = "hotwords"
+  /// Обновление (контракт 1.10): `queue.update`, операции `update_check` и `update`.
+  public static let update = "update"
   /// Все возможности, которые приложение знает.
   public static let all = [
-    check, decide, again, keepMedia, lang, spaceCached, show, engine, hotwords,
+    check, decide, again, keepMedia, lang, spaceCached, show, engine, hotwords, update,
   ]
 }
 

@@ -9,12 +9,12 @@
 
 ```
 usage: media-transcribe [-h]
-                        {add,status,show,pause,resume,cancel,forget,decide,retry,speakers,krisp,settings,doctor,setup,search,serve,install,uninstall} ...
+                        {add,status,show,pause,resume,cancel,forget,decide,retry,speakers,krisp,settings,doctor,setup,search,update,serve,install,uninstall} ...
 
 Ссылка или файл → расшифровка и кадры
 
 positional arguments:
-  {add,status,show,pause,resume,cancel,forget,decide,retry,speakers,krisp,settings,doctor,setup,search,serve,install,uninstall}
+  {add,status,show,pause,resume,cancel,forget,decide,retry,speakers,krisp,settings,doctor,setup,search,update,serve,install,uninstall}
     add                 поставить ссылку или файл в очередь
     status              очередь и последние задания
     show                задание или готовая запись: состояние, папка результата, файлы, язык,
@@ -33,6 +33,7 @@ positional arguments:
     setup               поставить расшифровку на Mac: окружение Python и модели (один раз, нужна
                         сеть)
     search              поиск по готовым расшифровкам: запись, файл, минута и текст вокруг
+    update              обновить программу до последней версии
     serve               служба (её запускает launchd)
     install             поставить LaunchAgent
     uninstall           убрать LaunchAgent; с --purge — и всё остальное, с --dry-run — показать,
@@ -284,11 +285,12 @@ local_model (auto — по свободной памяти и языку зад�
 через запятую, например Kubernetes,Claude Code: имена, названия, английские слова; Parakeet и
 TinyASR учитывают их при расшифровке, после любого движка похожие по звучанию слова исправляются),
 krisp_vocabulary (on — слова терминов уходят в словарь Krisp; off — по умолчанию: действие словаря
-на загруженные файлы не подтверждено). Пусто — вернуть умолчание.
+на загруженные файлы не подтверждено). update_check (on — по умолчанию: служба раз в сутки
+спрашивает GitHub о новой версии; off — нет). Пусто — вернуть умолчание.
 
 positional arguments:
   key         extra_hosts | krisp_limit_bytes | engine | krisp_failure | local_model | hotwords |
-              krisp_vocabulary
+              krisp_vocabulary | update_check
   value       новое значение; пустая строка — вернуть умолчание
 
 options:
@@ -363,6 +365,29 @@ options:
 media-transcribe search harness
 # по началу слова: агент, агенты, агентов
 media-transcribe search 'агент* память' --json
+```
+
+## media-transcribe update
+
+```
+usage: media-transcribe update [-h] [--check | --rollback | --local] [--now] [--wait МИНУТ]
+                               [--yes] [--json]
+
+Ставит последний релиз в папку клона и приводит в соответствие всё остальное: зависимости, службу,
+приложение в строке меню, команду uv tool, модели на Mac. Идущий шаг расшифровки служба сначала
+доделывает, очередь после обновления продолжается. Перед сменой схемы базы очереди снимается её
+копия.
+
+options:
+  -h, --help    show this help message and exit
+  --check       только узнать, есть ли новая версия; ничего не менять
+  --rollback    вернуть версию, стоявшую до последнего обновления
+  --local       ничего не скачивать: переприменить стоящий код (после своего git pull)
+  --now         не ждать конца идущего шага: после перезапуска службы он начнётся заново
+  --wait МИНУТ  сколько ждать конца идущего шага (по умолчанию 60); дольше — код выхода 6
+  --yes         с --rollback: согласие вернуть и прежнюю базу очереди, если новая версия её
+                сменила
+  --json        машиночитаемый ответ: один JSON-объект в stdout
 ```
 
 ## media-transcribe serve

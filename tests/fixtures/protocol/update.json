@@ -1,0 +1,11 @@
+{
+  "name": "update",
+  "request": {
+    "op": "update",
+    "args": {}
+  },
+  "response": {
+    "ok": true,
+    "result": {}
+  }
+}

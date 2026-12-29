@@ -31,7 +31,8 @@
         "Claude Code"
       ],
       "krisp_vocabulary": "off",
-      "local_hint": ""
+      "local_hint": "",
+      "update_check": true
     }
   }
 }

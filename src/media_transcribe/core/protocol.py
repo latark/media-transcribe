@@ -17,7 +17,8 @@ Swift сверяется с тем же контрактом по ответу `
   `model_fallback` (ADR 0010); 1.7 — предупреждения о
   потерянной речи (`warnings` задания и `show`, `refilled`, ADR 0011); 1.8 — `add` с `again` ставит заново и
   `dead`-задание; 1.9 — `kept_audio` задания:
-  сохранённый звук задания с предупреждениями и срок хранения.
+  сохранённый звук задания с предупреждениями и срок хранения; 1.10 — обновление (ADR 0012): `queue.update`,
+  операции `update_check` и `update`, настройка `update_check`, причина паузы `update`.
 """
 
 from typing import Final
@@ -25,9 +26,9 @@ from typing import Final
 VERSION: Final = 1
 MIN_VERSION: Final = 1
 CAPS: Final[tuple[str, ...]] = (
-    "check", "decide", "again", "keep_media", "lang", "space_cached", "show", "engine", "hotwords",
+    "check", "decide", "again", "keep_media", "lang", "space_cached", "show", "engine", "hotwords", "update",
 )  # fmt: skip
-CONTRACT: Final = "1.9"
+CONTRACT: Final = "1.10"
 
 
 def accepts(v: object) -> bool:

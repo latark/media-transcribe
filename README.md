@@ -63,7 +63,7 @@ media-transcribe show <номер|ссылка|файл> --json     # result.tra
 media-transcribe add <ссылка> --engine local --json  # движок только для этого задания
 ```
 
-`contract` — версия формы ответов (сейчас `1.2`): поля только добавляются, вторая цифра растёт. `result.engine` —
+`contract` — версия формы ответов (сейчас `1.10`): поля только добавляются, вторая цифра растёт. `result.engine` —
 чем получен текст (`subtitles`, `parakeet`, `tinyasr`, `gigaam`, `krisp`), `result.engine_fallback` — почему на Mac, а не в
 Krisp, `result.model_fallback` — какая модель заменена посреди задания и почему. Модель на Mac по
 умолчанию выбирается по свободной памяти (`local_model auto`). Через сокет службы — [протокол](docs/reference/protocol.md). Krisp программе не нужен.
@@ -75,6 +75,7 @@ Krisp, `result.model_fallback` — какая модель заменена по
 
 - [docs/usage.md](docs/usage.md) — как пользоваться: ссылки и файлы, язык, кадры, дубли, спикеры, пауза, агенты,
   коды выхода;
+- Обновление — `media-transcribe update` (или кнопка в приложении);
 - [docs/install.md](docs/install.md) — установка, обновление, удаление (`uninstall --dry-run`, `--purge`), «если что-то не так»;
 - [docs/reference/cli.md](docs/reference/cli.md) — справка по всем командам (создаётся из кода);
 - [docs/improvements.md](docs/improvements.md) — что можно улучшить;

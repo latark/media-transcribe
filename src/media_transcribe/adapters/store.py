@@ -143,11 +143,26 @@ _JOB_FIELDS = JobFields.__required_keys__ | JobFields.__optional_keys__
 _ACTIVE = tuple(str(s) for s in (State.QUEUED, State.FAILED, *STEPS))
 
 
+def backup(source: Path, dest: Path) -> None:
+    """Целая копия базы средствами SQLite (учитывает WAL); прежнее содержимое `dest` заменяется."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with contextlib.closing(sqlite3.connect(source)) as src, contextlib.closing(sqlite3.connect(dest)) as dst:
+        src.backup(dst)
+    dest.chmod(0o600)
+
+
+def schema_of(path: Path) -> int:
+    """Номер схемы базы, не открывая её как очередь (без миграций)."""
+    with contextlib.closing(sqlite3.connect(path)) as db:
+        return int(db.execute("PRAGMA user_version").fetchone()[0])
+
+
 class SQLiteStore:
     """Реализация `app.ports.Store`. Соединение одно и живёт в потоке службы (цикл asyncio)."""
 
     def __init__(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
+        self._path = path
         self._db = sqlite3.connect(path, isolation_level=None, timeout=5.0)
         self._db.row_factory = sqlite3.Row
         try:
@@ -171,12 +186,19 @@ class SQLiteStore:
     def schema_version(self) -> int:
         return int(self._db.execute("PRAGMA user_version").fetchone()[0])
 
+    def _backup_before_migration(self, version: int) -> None:
+        """Копия базы прежней схемы рядом с ней (`queue.sqlite3.v<номер>.bak`): прежняя версия программы новую
+        базу не откроет, а из копии откат возможен. Копия не вышла — миграция не начинается."""
+        if 0 < version < SCHEMA_VERSION:
+            backup(self._path, self._path.with_name(f"{self._path.name}.v{version}.bak"))
+
     def _migrate(self) -> None:
         version = self.schema_version()
         if version > SCHEMA_VERSION:
             raise RuntimeError(f"база новее программы: схема {version}, программа знает {SCHEMA_VERSION}")
         if version == SCHEMA_VERSION:
             return
+        self._backup_before_migration(version)
         # Пересоздание таблицы требует выключенных внешних ключей; переключить их внутри транзакции нельзя.
         self._db.execute("PRAGMA foreign_keys=OFF")
         try:

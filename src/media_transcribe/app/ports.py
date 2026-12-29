@@ -15,6 +15,7 @@ from typing import Protocol, Unpack
 
 from ..core.engine import Memory
 from ..core.jobs import JSON, Attempt, Job, JobChanges, JobFields, NewJob, Options, RegistryEntry
+from ..core.releases import Release
 from ..core.states import State
 
 # Модель очереди живёт в core (`core/jobs.py`); здесь — для тех, кто берёт её вместе с портами.
@@ -195,6 +196,24 @@ class YoutubeOps(Protocol):
         ...
 
 
+class Updates(Protocol):
+    """Новые версии программы (ADR 0012)."""
+
+    auto: bool  # суточная проверка разрешена окружением (`MT_UPDATE_CHECK=0` выключает)
+
+    def latest(self) -> Release | None:
+        """Последний опубликованный релиз или None; сеть и неверный ответ — `OSError`/`ValueError`."""
+        ...
+
+    def state(self) -> JSON:
+        """`{"state": "idle"|"running"|"done"|"failed"|"rolled_back", "message"}` последнего обновления."""
+        ...
+
+    def start(self) -> None:
+        """Запустить обновление отдельным процессом; не вышло — `MTError`."""
+        ...
+
+
 class ProfileLauncher(Protocol):
     """Запуск профиля Chrome, к которому мост привязал модуль youtube, без окна (ADR 0006)."""
 
@@ -215,6 +234,7 @@ class Ports:
     local: LocalAsr | None = None  # нет — расшифровка только в Krisp (как до ADR 0009)
     vocabulary: Vocabulary | None = None  # нет — в словарь Krisp ничего не уходит
     speech: Speech | None = None  # нет — промежутки без слов не проверяются (остаются пометкой в quality.json)
+    updates: Updates | None = None  # нет — новая версия не проверяется, `update_check` и `update` — UNSUPPORTED
 
 
 class Store(Protocol):

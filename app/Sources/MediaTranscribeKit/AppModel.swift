@@ -162,7 +162,10 @@ public final class AppModel {
     case .queueUpdated(let queue): apply(queue: queue)
     case .alert(let alert):
       let title = alert.job.flatMap { id in jobs.first { $0.id == id }?.title }
-      alertFeed.add(alert, jobTitle: title, visibleJobIDs: Set(visibleJobs.map(\.id)))
+      // О новой версии окно говорит своей строкой с кнопкой «Обновить» — в ленте тревог она не нужна.
+      if alert.code != "UPDATE" {
+        alertFeed.add(alert, jobTitle: title, visibleJobIDs: Set(visibleJobs.map(\.id)))
+      }
       onAlert?(alert)
     case .unknown: break
     }
@@ -404,6 +407,11 @@ public final class AppModel {
     await saveSetting(key, .string(value))
   }
 
+  /// Проверять ли новые версии раз в сутки (`update_check`).
+  public func saveUpdateCheck(_ on: Bool) async -> String? {
+    await saveSetting("update_check", .bool(on))
+  }
+
   private func saveSetting(_ key: String, _ value: JSONValue) async -> String? {
     do {
       _ = try await client.request("settings_set", ["key": .string(key), "value": value])
@@ -454,6 +462,13 @@ public final class AppModel {
     } catch {
       report(error)
     }
+  }
+
+  /// Кнопка «Обновить»: служба запускает `media-transcribe update` отдельной задачей; приложение в конце
+  /// перезапустится.
+  public func startUpdate() async {
+    guard supports(ServiceCap.update) else { return }
+    await simple("update", .object([:]))
   }
 
   /// Кнопка «Скрыть» у тревоги в окне меню.

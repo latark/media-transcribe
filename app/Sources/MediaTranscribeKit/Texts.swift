@@ -38,8 +38,8 @@ public nonisolated func humanError(code: String, message: String = "") -> String
   case "NOT_ALLOWED": return "Эта площадка или действие не разрешены"
   case "NOT_FOUND": return "Не найдено: задание или файл уже удалены"
   case "DUPLICATE": return "Эта запись уже есть в списке"
-  case "UNSUPPORTED": return "Служба не умеет этого. Обновите её: media-transcribe install"
-  case "VERSION": return "Приложение и служба разных версий. Обновите: media-transcribe install"
+  case "UNSUPPORTED": return "Служба не умеет этого. Обновите: media-transcribe update"
+  case "VERSION": return "Приложение и служба разных версий. Обновите: media-transcribe update"
   case "INTERNAL": return "Внутренняя ошибка службы. Нажмите «Попробовать снова»"
   case "NOT_LOGGED_IN", "SHAPE", "KRISP_NO_SPACE", "DISK_FULL", "NO_BRIDGE", "AMBIGUOUS_PROFILE",
     "PROFILE_NOT_RUNNING", "WRONG_PROFILE":
@@ -118,6 +118,7 @@ public nonisolated func pauseReasonText(_ reason: String) -> String {
   case "power":
     "Расшифровка на паузе: включён режим энергосбережения. Продолжится, когда он выключится"
   case "thermal": "Расшифровка на паузе: Mac сильно нагрелся. Продолжится, когда остынет"
+  case "update": "Расшифровка на паузе: обновляется программа. Продолжится сама"
   default:
     "Расшифровка на паузе: "
       + (systemProblem(reason) ?? "служба остановила её из-за ошибки. Подробности — в подсказке")
@@ -126,7 +127,18 @@ public nonisolated func pauseReasonText(_ reason: String) -> String {
 
 /// Сырая причина паузы для подсказки; для понятных причин не нужна.
 public nonisolated func pauseReasonDetail(_ reason: String) -> String? {
-  ["user", "power", "thermal"].contains(reason) || systemProblem(reason) != nil ? nil : reason
+  ["user", "power", "thermal", "update"].contains(reason) || systemProblem(reason) != nil
+    ? nil : reason
+}
+
+// MARK: - Обновление
+
+/// Строка об обновлении в окне: `nil` — говорить не о чем.
+public nonisolated func updateText(_ update: UpdateStatus) -> String? {
+  if update.running { return "Обновляю программу… приложение перезапустится" }
+  if update.failed { return "Обновление не получилось" }
+  guard update.available, let latest = update.latest else { return nil }
+  return "Вышла версия \(latest)"
 }
 
 // MARK: - Задания

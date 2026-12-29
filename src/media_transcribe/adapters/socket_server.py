@@ -370,6 +370,14 @@ async def _youtube_login(c: _Conn, a: JSON) -> JSON:
     return await c.service.youtube_login()
 
 
+async def _update_check(c: _Conn, a: JSON) -> JSON:
+    return await c.service.update_check()
+
+
+async def _update(c: _Conn, a: JSON) -> JSON:
+    return await c.service.update_start()
+
+
 async def _settings_set(c: _Conn, a: JSON) -> JSON:
     key = _opt_str(a, "key")
     if key is None:
@@ -405,4 +413,6 @@ _HANDLERS: dict[str, Handler] = {
     "youtube_login": _youtube_login,
     "settings_set": _settings_set,
     "settings_get": _settings_get,
+    "update_check": _update_check,
+    "update": _update,
 }
