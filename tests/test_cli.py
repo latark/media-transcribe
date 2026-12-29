@@ -134,7 +134,7 @@ def test_plist(home: Path) -> None:
     paths = Paths.from_env()
     data = plistlib.loads(launchagent.plist_bytes(paths, python="/opt/py/bin/python3"))
     assert data["Label"] == "com.latark.media-transcribe"
-    assert data["ProgramArguments"] == ["/opt/py/bin/python3", "-m", "media_transcribe", "serve"]
+    assert data["ProgramArguments"] == ["/opt/py/bin/python3", "-P", "-m", "media_transcribe", "serve"]
     assert data["ProcessType"] == "Standard"
     assert data["LowPriorityIO"] is True
     assert data["Nice"] == 10
@@ -154,7 +154,7 @@ def test_plist_defaults_python_and_logs(monkeypatch: pytest.MonkeyPatch) -> None
         monkeypatch.delenv(name, raising=False)
     paths = Paths.from_env()
     data = plistlib.loads(launchagent.plist_bytes(paths))
-    assert data["ProgramArguments"] == [sys.executable, "-m", "media_transcribe", "serve"]
+    assert data["ProgramArguments"] == [sys.executable, "-P", "-m", "media_transcribe", "serve"]
     assert Path(data["StandardOutPath"]) == Path.home() / "Library/Logs/media-transcribe/service.log"
     assert Path(data["WorkingDirectory"]) == Path.home() / "Library/Application Support/media-transcribe"
     assert Paths.from_env({"MT_LOGS": "/l"}).log == Path("/l/service.log")

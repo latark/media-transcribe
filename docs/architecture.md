@@ -689,7 +689,7 @@ Python) — записи остаются, а программы живут да
 ([install.md](install.md#если-что-то-не-так)).
 
 Запуск службы — LaunchAgent (`media-transcribe install`, `adapters/launchagent.py`):
-`ProgramArguments = [<python>, "-m", "media_transcribe", "serve"]`, где python — тот, кем запущен `install`
+`ProgramArguments = [<python>, "-P", "-m", "media_transcribe", "serve"]` (`-P` — модули не берутся из рабочей папки), где python — тот, кем запущен `install`
 (`uv run media-transcribe install` в папке проекта → `.venv/bin/python` проекта); `WorkingDirectory` — корень
 службы; `EnvironmentVariables` — `PATH` с Homebrew, `MT_HOME`, `MT_OUT`, `PYTHONUNBUFFERED=1`. Переустановка:
 `bootout` прежней службы возвращается до выхода её процесса, и `bootstrap` в это время падает с кодом 5, поэтому

@@ -66,9 +66,9 @@ def _run(cmd: list[str], timeout: float) -> subprocess.CompletedProcess[str]:
     return proc.call(cmd, timeout=timeout)
 
 
-def _stream(cmd: list[str], timeout: float) -> int:
+def _stream(cmd: list[str], timeout: float, cwd: Path) -> int:
     """Программа с выводом в терминал или в `update.log`; не кончилась за `timeout` — код 124."""
-    p = proc.spawn(cmd, stdin=subprocess.DEVNULL, stdout=sys.stderr, stderr=sys.stderr)
+    p = proc.spawn(cmd, stdin=subprocess.DEVNULL, stdout=sys.stderr, stderr=sys.stderr, cwd=cwd)
     try:
         return p.wait(timeout)
     except subprocess.TimeoutExpired:
@@ -98,7 +98,7 @@ class Env:
     user: Path = field(default_factory=Path.home)
     say: Callable[[str], None] = _say
     run: Callable[[list[str], float], subprocess.CompletedProcess[str]] = _run
-    stream: Callable[[list[str], float], int] = _stream
+    stream: Callable[[list[str], float, Path], int] = _stream  # команда, предел, рабочая папка
     connect: Callable[[Path], Link] = _connect
     latest: Callable[[], releases.Release | None] = remote.latest
     launchctl: launchagent.Launchctl | None = None
@@ -227,7 +227,7 @@ def _ancestor(env: Env, project: Path, old: str, new: str) -> bool:
 
 
 def _sync(env: Env, project: Path) -> None:
-    code = env.stream([asr_setup.find_uv(), "--directory", str(project), "sync", "--frozen"], SYNC_TIMEOUT)
+    code = env.stream([asr_setup.find_uv(), "--directory", str(project), "sync", "--frozen"], SYNC_TIMEOUT, project)
     if code != 0:
         raise MTError(E.INTERNAL, f"uv sync: код {code} (вывод выше)")
 
@@ -391,7 +391,9 @@ def apply(env: Env, *, local: bool = False, now: bool = False, wait: float = WAI
 
 def _second_half(env: Env, project: Path) -> JSON:
     python = project / ".venv" / "bin" / "python"
-    code = env.stream([str(python), "-m", "media_transcribe", "update", "--finish"], BUILD_TIMEOUT * 2)
+    # -P и своя рабочая папка: модули не берутся из папки, откуда позвали update (CWE-427)
+    cmd = [str(python), "-P", "-m", "media_transcribe", "update", "--finish"]
+    code = env.stream(cmd, BUILD_TIMEOUT * 2, project)
     state = read_state(env.paths)
     if state.get("status") == "running":  # вторая половина не дошла до конца
         state |= {"status": "failed", "message": f"update --finish: код {code}", "finished": _now()}
@@ -485,8 +487,8 @@ def finish(env: Env) -> JSON:
     return state
 
 
-def _checked(env: Env, cmd: list[str], timeout: float) -> None:
-    code = env.stream(cmd, timeout)
+def _checked(env: Env, cmd: list[str], timeout: float, cwd: Path) -> None:
+    code = env.stream(cmd, timeout, cwd)
     if code != 0:
         raise MTError(E.INTERNAL, f"код {code} (вывод выше)")
 
@@ -497,7 +499,7 @@ def _brew(env: Env, project: Path) -> None:
         return
     flags = ["--no-upgrade", f"--file={brewfile}"]
     if env.run([brew, "bundle", "check", *flags], GIT_TIMEOUT).returncode != 0:
-        _checked(env, [brew, "bundle", *flags], BUILD_TIMEOUT)
+        _checked(env, [brew, "bundle", *flags], BUILD_TIMEOUT, project)
 
 
 def _tool(env: Env, project: Path) -> None:
@@ -510,7 +512,7 @@ def _tool(env: Env, project: Path) -> None:
     data = tomllib.loads(receipt.read_text(encoding="utf-8"))
     reqs = cast(list[dict[str, Any]], data.get("tool", {}).get("requirements", []))
     if any(r.get("editable") == str(project) for r in reqs):
-        _checked(env, [uv, "tool", "install", "--force", "--editable", str(project)], SYNC_TIMEOUT)
+        _checked(env, [uv, "tool", "install", "--force", "--editable", str(project)], SYNC_TIMEOUT, project)
 
 
 def _models(env: Env, project: Path) -> None:
@@ -543,7 +545,8 @@ def _service(env: Env, project: Path) -> None:
 def _app(env: Env, project: Path) -> None:
     if (env.user / "Applications" / APP_NAME).is_dir():
         env.say("Обновляю приложение в строке меню")
-        _checked(env, ["/bin/bash", str(project / "tools" / "bootstrap.sh"), "--app-only"], BUILD_TIMEOUT)
+        script = str(project / "tools" / "bootstrap.sh")
+        _checked(env, ["/bin/bash", script, "--app-only"], BUILD_TIMEOUT, project)
 
 
 # --- для службы (порт `app.ports.Updates`) ---

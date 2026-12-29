@@ -84,10 +84,10 @@ def track(root: Path | None, marker: str | None = None) -> None:
     LEDGER.root, LEDGER.marker = root, marker
 
 
-def spawn(cmd: list[str], *, stdin: Any, stdout: Any, stderr: Any) -> Proc:
+def spawn(cmd: list[str], *, stdin: Any, stdout: Any, stderr: Any, cwd: Path | None = None) -> Proc:
     """Программа в своей группе процессов и запись о ней в журнал групп."""
     started = time.time()
-    p = subprocess.Popen(cmd, stdin=stdin, stdout=stdout, stderr=stderr, start_new_session=True)
+    p = subprocess.Popen(cmd, stdin=stdin, stdout=stdout, stderr=stderr, cwd=cwd, start_new_session=True)
     root = LEDGER.root
     if root is not None:
         rec = {"pgid": p.pid, "owner": os.getpid(), "argv": cmd, "started": started, "marker": LEDGER.marker}

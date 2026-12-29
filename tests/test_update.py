@@ -143,14 +143,16 @@ class World:
     link: Link | None = None
     release: releases.Release | None = None
     commands: list[list[str]] = field(default_factory=list[list[str]])
+    cwds: list[Path] = field(default_factory=list[Path])
     said: list[str] = field(default_factory=list[str])
     installed: list[Paths] = field(default_factory=list[Paths])
     codes: dict[str, int] = field(default_factory=dict[str, int])  # подстрока команды → код выхода
     tool_dir: Path | None = None
     now: float = 0.0
 
-    def stream(self, cmd: list[str], timeout: float) -> int:
+    def stream(self, cmd: list[str], timeout: float, cwd: Path) -> int:
         self.commands.append(cmd)
+        self.cwds.append(cwd)
         line = " ".join(cmd)
         for part, code in list(self.codes.items()):
             if part in line:
@@ -245,7 +247,8 @@ def test_update_waits_for_step_moves_code_and_resumes(world: World) -> None:
     assert world.link.ops[-1] == "resume update" and not world.link.reasons
     lines = [" ".join(c) for c in world.commands]
     assert lines[0] == f"/bin/uv --directory {world.clone} sync --frozen"
-    assert lines[1] == f"{world.clone}/.venv/bin/python -m media_transcribe update --finish"
+    assert lines[1] == f"{world.clone}/.venv/bin/python -P -m media_transcribe update --finish"
+    assert set(world.cwds) == {world.clone}  # запуски обновления не наследуют чужую рабочую папку
     assert f"/bin/uv tool install --force --editable {world.clone}" in lines
     assert lines[-1].endswith("tools/bootstrap.sh --app-only")
     assert [p.out_root for p in world.installed] == [Path("/somewhere/else")]
@@ -411,13 +414,19 @@ def test_button_starts_one_shot_launch_agent(tmp_path: Path, monkeypatch: pytest
     updates.start()
     data = plistlib.loads((paths.home / "update.plist").read_bytes())
     assert data["Label"] == launchagent.UPDATE_LABEL != launchagent.LABEL
-    assert data["ProgramArguments"][1:] == ["-m", "media_transcribe", "update"]
+    assert data["ProgramArguments"][1:] == ["-P", "-m", "media_transcribe", "update"]
+    assert data["WorkingDirectory"] == str(paths.home)
     assert data["EnvironmentVariables"]["MT_HOME"] == str(paths.home)
     assert data["EnvironmentVariables"]["PATH"].startswith("/opt/uv/bin:")
     assert ctl.calls == ["bootout", "print", "bootstrap"]
     assert updates.state()["state"] == "running"
     with pytest.raises(MTError, match="уже идёт"):
         updates.start()
+
+
+def test_stream_runs_in_given_folder(tmp_path: Path) -> None:
+    code = selfupdate._stream(["/bin/sh", "-c", "pwd > here"], 30, tmp_path)  # pyright: ignore[reportPrivateUsage]
+    assert code == 0 and Path((tmp_path / "here").read_text().strip()).resolve() == tmp_path.resolve()
 
 
 # --- служба ---

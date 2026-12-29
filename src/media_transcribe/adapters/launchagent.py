@@ -5,7 +5,7 @@
 Перезапуск только после падения или выхода с ошибкой: `KeepAlive={Crashed: true, SuccessfulExit: false}`.
 Ключи launchd чувствительны к регистру, неизвестные он молча игнорирует — поэтому ключи проверяет тест.
 
-Запуск — `<python> -m media_transcribe serve`, где python — `service_python()`: `.venv/bin/python` проекта, если
+Запуск — `<python> -P -m media_transcribe serve`, где python — `service_python()`: `.venv/bin/python` проекта, если
 пакет загружен из папки проекта (`uv run` или editable-копия `uv tool install -e`, которую ставят агентам в PATH),
 иначе тот, кем запущен `install` (`sys.executable`). Так служба не уезжает на python копии инструмента.
 Рабочая папка — корень службы. stdout и stderr — `~/Library/Logs/media-transcribe/service.log`: папку launchd
@@ -57,7 +57,8 @@ def plist_path(home: Path | None = None) -> Path:
 def plist_data(paths: Paths, python: str | None = None) -> dict[str, object]:
     return {
         "Label": LABEL,
-        "ProgramArguments": [python or sys.executable, "-m", "media_transcribe", "serve"],
+        # -P: не брать модули из рабочей папки (CWE-427)
+        "ProgramArguments": [python or sys.executable, "-P", "-m", "media_transcribe", "serve"],
         "RunAtLoad": True,
         "KeepAlive": {"Crashed": True, "SuccessfulExit": False},
         "ProcessType": "Standard",
@@ -166,7 +167,7 @@ def stop_service(*, launchctl: Launchctl | None = None, sleep: Sleep = time.slee
 def start_update(
     paths: Paths, python: str, env: Mapping[str, str], *, launchctl: Launchctl | None = None, sleep: Sleep = time.sleep
 ) -> Path:
-    """Разовая задача launchd `python -m media_transcribe update`; вывод — `update.log` рядом с журналом службы."""
+    """Разовая задача launchd `python -P -m media_transcribe update`; вывод — `update.log` рядом с журналом службы."""
     run = launchctl or _launchctl
     paths.ensure_home()
     paths.log.parent.mkdir(parents=True, exist_ok=True)
@@ -174,7 +175,7 @@ def start_update(
     dest = paths.home / "update.plist"
     data = {
         "Label": UPDATE_LABEL,
-        "ProgramArguments": [python, "-m", "media_transcribe", "update"],
+        "ProgramArguments": [python, "-P", "-m", "media_transcribe", "update"],
         "RunAtLoad": True,
         "WorkingDirectory": str(paths.home),
         "StandardOutPath": log,
