@@ -1,0 +1,34 @@
+# Релиз программы (ADR 0012): тег `vX.Y.Z` → те же проверки, что в check.yml, и релиз GitHub с разделом из
+# CHANGELOG.md. По этому релизу установки узнают о новой версии (`media-transcribe update`). Файлов в релизе нет:
+# код берётся из git по тегу, приложение собирается на Mac пользователя.
+name: release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: read
+jobs:
+  check:
+    uses: ./.github/workflows/check.yml
+  release:
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # для проверки, что тег лежит на main
+      - name: тег лежит на main
+        run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+      - name: тег совпадает с версией, в CHANGELOG есть раздел
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          grep -qx "__version__ = \"$version\"" src/media_transcribe/__init__.py
+          awk -v head="## $version " 'index($0, head) == 1 {on = 1; next} on && /^## / {exit} on' CHANGELOG.md > notes.md
+          grep -q . notes.md
+      - name: релиз
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" --verify-tag --latest --title "$GITHUB_REF_NAME" --notes-file notes.md

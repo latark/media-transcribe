@@ -110,3 +110,12 @@ def test_foreign_skill_link_not_replaced(tmp_path: Path) -> None:
     done = _bootstrap(tmp_path, "--no-app")
     assert link.readlink() == other
     assert "ссылка на другое место" in done.stderr
+
+
+def test_app_only_branch_ends_before_other_steps() -> None:
+    """`--app-only` (его зовёт `update`): только сертификат и приложение. Запуском не проверяется — это сборка Swift."""
+    text = SCRIPT.read_text(encoding="utf-8")
+    branch = text[text.index('if [[ "${APP_ONLY}" == "1" ]]; then') :]
+    body = branch[: branch.index("\nfi\n")]
+    assert body.split()[-4:] == ["step_cert", "step_app", "exit", '"${FAILED}"']
+    assert text.index(body) < text.index("\nstep_brew\n")

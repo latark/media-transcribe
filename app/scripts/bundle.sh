@@ -16,7 +16,8 @@ NAME="MediaTranscribeBar"  # исполняемый файл и процесс (
 # а не имя файла (macOS берёт перевод имени, лишь когда имя файла совпадает с названием).
 BUNDLE_FILE="Media Transcribe"
 BUNDLE_ID="com.latark.media-transcribe.bar"
-VERSION="${MT_BAR_VERSION:-0.1.0}"
+# Версия приложения — та же, что у пакета (`__version__`).
+VERSION="${MT_BAR_VERSION:-$(sed -n 's/^__version__ = "\(.*\)"/\1/p' "$APP_DIR/../src/media_transcribe/__init__.py")}"
 # Монотонный номер сборки: macOS сравнивает его при обновлении. Вне git (архив исходников) — 1.
 BUILD="${MT_BAR_BUILD:-$(git -C "$APP_DIR" rev-list --count HEAD 2>/dev/null || echo 1)}"
 SIGN_IDENTITY="${MT_BAR_SIGN_IDENTITY:-media-transcribe dev}"

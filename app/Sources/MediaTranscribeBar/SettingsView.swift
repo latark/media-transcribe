@@ -117,6 +117,15 @@ struct SettingsView: View {
       Text(serviceVersionText(model.serviceVersion))
         .font(.caption)
         .foregroundStyle(.secondary)
+      if let on = model.serviceSettings?.updateCheck {
+        Toggle(
+          "Проверять новые версии раз в сутки",
+          isOn: Binding(
+            get: { on },
+            set: { value in Task { _ = await model.saveUpdateCheck(value) } })
+        )
+        .disabled(!connected)
+      }
       sitesBlock
       VStack(alignment: .leading, spacing: 4) {
         HStack {

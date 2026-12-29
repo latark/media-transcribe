@@ -5,7 +5,8 @@
 # не нужно) или «не ок» (причина в строке; остальные шаги идут дальше, код выхода 1 в конце).
 # Руками остаются ключ Krisp и мост (browser-bridge): в конце печатается, что сделать, со ссылками на docs/install.md.
 # Не трогает: ключ Krisp, ~/Documents/media-transcribe, чужие файлы навыка.
-# Запуск: tools/bootstrap.sh [--no-app]   (откуда угодно; --no-app — без Swift: нет Xcode Command Line Tools)
+# Запуск: tools/bootstrap.sh [--no-app | --app-only]   (откуда угодно; --no-app — без Swift: нет Xcode Command Line
+# Tools; --app-only — только сертификат и приложение: так его пересобирает `media-transcribe update`)
 # Пересобрать приложение, даже если сборка с этим номером уже стоит: MT_BOOTSTRAP_REBUILD=1 tools/bootstrap.sh
 set -euo pipefail
 
@@ -18,16 +19,19 @@ SKILL_SRC="${ROOT}/skills/media-transcribe"
 SKILL_LINK="${HOME}/.claude/skills/media-transcribe"
 CERT_NAME="media-transcribe dev"
 WITH_APP=1
+APP_ONLY=0
 FAILED=0
 
 usage() {
-  echo "Использование: tools/bootstrap.sh [--no-app]"
-  echo "  --no-app   не собирать приложение в строке меню (нет Xcode Command Line Tools)"
+  echo "Использование: tools/bootstrap.sh [--no-app | --app-only]"
+  echo "  --no-app     не собирать приложение в строке меню (нет Xcode Command Line Tools)"
+  echo "  --app-only   только сертификат подписи и приложение"
 }
 
 for arg in "$@"; do
   case "${arg}" in
     --no-app) WITH_APP=0 ;;
+    --app-only) APP_ONLY=1 ;;
     -h | --help)
       usage
       exit 0
@@ -188,6 +192,11 @@ manual_steps() {
   echo "    проба Krisp после ключа и моста: uv run media-transcribe krisp probe --create (docs/install.md#9-проба-krisp)"
 }
 
+if [[ "${APP_ONLY}" == "1" ]]; then
+  step_cert
+  step_app
+  exit "${FAILED}"
+fi
 step_brew
 step_sync
 step_service

@@ -68,6 +68,7 @@ from .ports import Ports, Store
 from .registry_ops import DUPLICATE_LABEL, DUPLICATE_REASON, AlreadyDone, Registry, already_view, day, waits_decision
 from .steps import ASR, FFMPEG, LABELS, RESOURCE, RESOURCES, Outcome, Steps
 from .steps import Run as _Run
+from .update_ops import UPDATE_CHECK_SETTING, UPDATE_KEY, UPDATE_PAUSE, UpdateOps
 from .youtube_ops import YOUTUBE_EVERY, YOUTUBE_KEY, YoutubeOps
 
 __all__ = [
@@ -86,6 +87,9 @@ __all__ = [
     "PROBE_CLEARS",
     "RESOURCES",
     "SUBS_MODES",
+    "UPDATE_CHECK_SETTING",
+    "UPDATE_KEY",
+    "UPDATE_PAUSE",
     "YOUTUBE_EVERY",
     "YOUTUBE_KEY",
     "AlreadyDone",
@@ -96,8 +100,9 @@ __all__ = [
 
 S = State
 
-# Причины паузы очереди — множество: эти три ставят клиенты, системная ошибка ставит свой код (SHAPE, …).
-CLIENT_PAUSE_REASONS = frozenset({"user", "power", "thermal"})
+# Причины паузы очереди — множество: эти четыре ставят клиенты, системная ошибка ставит свой код (SHAPE, …).
+# `update` ставит `media-transcribe update`: новые шаги не начинаются, идущий доделывается.
+CLIENT_PAUSE_REASONS = frozenset({"user", "power", "thermal", UPDATE_PAUSE})
 # Энергосбережение и нагрев: эти причины не только не дают начать шаг, но и останавливают идущие тяжёлые шаги
 # (ресурс ffmpeg: звук, кадры; расшифровка на Mac) — так же, как ручная пауза задания, без засчёта попытки.
 # Ожидание Krisp и сеть идут.
@@ -115,7 +120,9 @@ EXTRA_HOSTS_SETTING = "extra_hosts"
 ENGINE_SETTINGS = frozenset(
     {engine.ENGINE_SETTING, engine.FAILURE_SETTING, engine.MODEL_SETTING, engine.VOCABULARY_SETTING}
 )
-CLIENT_SETTINGS = frozenset({EXTRA_HOSTS_SETTING, KRISP_LIMIT_SETTING, engine.HOTWORDS_SETTING, *ENGINE_SETTINGS})
+CLIENT_SETTINGS = frozenset(
+    {EXTRA_HOSTS_SETTING, KRISP_LIMIT_SETTING, UPDATE_CHECK_SETTING, engine.HOTWORDS_SETTING, *ENGINE_SETTINGS}
+)
 _KRISP_DOWN_KEY = "krisp_down"  # queue_state: Krisp отказал — до какого времени `auto` его не выбирает
 # Исполнитель ресурса и проба не умирают от сбоя (база, файлы, ошибка в коде службы): запись в журнал и пауза
 # `CRASH_PAUSE`; `CRASH_LIMIT` сбоев подряд — служба выходит с кодом 1, launchd её перезапустит (ServiceBroken).
@@ -173,6 +180,7 @@ class Service:
         self._steps = Steps(self, krisp_chunk)
         self._krisp = KrispOps(self)
         self._youtube = YoutubeOps(self)
+        self._updates = UpdateOps(self)
         self._registry = Registry(self)
 
     # --- перерыв в обращениях к YouTube (core/cooldown.py) ---
@@ -456,6 +464,7 @@ class Service:
             "krisp": krisp if isinstance(krisp, dict) else {"ok": True, "last_probe": None},
             "engine": self._engine_view(),
             "youtube": self._youtube.view(),
+            "update": self._updates.view(),
             "out_dir": str(self.paths.out_root),
         }
 
@@ -711,6 +720,17 @@ class Service:
     def _youtube_due(self) -> float:
         return self._youtube.due()
 
+    async def update_check(self) -> JSON:
+        """Операция `update_check` (`update_ops.UpdateOps.check`)."""
+        return await self._updates.check()
+
+    async def update_start(self) -> JSON:
+        """Операция `update` (`update_ops.UpdateOps.start`)."""
+        return await self._updates.start()
+
+    async def _watch_update(self) -> None:
+        await asyncio.sleep(self._updates.watch_once())
+
     def settings_get(self) -> JSON:
         """Операция `settings_get`: настройки из белого списка. `krisp_limit_bytes` — действующий предел
         (по умолчанию тариф Core), `extra_hosts` — список доменов, `known_sites` — известные площадки
@@ -725,6 +745,7 @@ class Service:
             engine.HOTWORDS_SETTING: list(self._engine_load().hotwords),
             engine.VOCABULARY_SETTING: self._engine_load().vocabulary,
             "local_hint": self._local_hint(),
+            UPDATE_CHECK_SETTING: self._updates.enabled(),
             "known_sites": [
                 {"site": site, "title": jobkey.SITE_TITLES[site], "domains": list(domains)}
                 for site, domains in jobkey.SITES.items()
@@ -738,6 +759,10 @@ class Service:
             raise MTError(E.BAD_REQUEST, f"настройка {key} не меняется через settings_set")
         if key == EXTRA_HOSTS_SETTING:
             self.store.set_setting(key, hosts_value(value) or None)
+        elif key == UPDATE_CHECK_SETTING:
+            if value is not None and not isinstance(value, bool):
+                raise MTError(E.BAD_REQUEST, f"{key} — true, false или null")
+            self.store.set_setting(key, value)
         elif key == KRISP_LIMIT_SETTING:
             self.store.set_setting(key, limit_value(value))
             self.queue_changed()
@@ -782,6 +807,9 @@ class Service:
         if self._youtube.available and self._youtube_due() <= 0:
             with contextlib.suppress(Exception):  # `youtube_login` сам превращает сбой моста в `null` и причину
                 await self.youtube_login()
+        if self._updates.due() == 0:
+            with contextlib.suppress(Exception):  # сбой сети уже в `queue.update.error`
+                await self._updates.check()
         if not self._krisp.available:
             await asyncio.sleep(_IDLE_WAKE)
             return
@@ -841,6 +869,8 @@ class Service:
         # Один исполнитель на ресурс — это и есть «одно тяжёлое действие за раз» на каждом ресурсе.
         workers = [asyncio.create_task(self._worker(r)) for r in RESOURCES]
         workers.append(asyncio.create_task(self._prober()))
+        if self._updates.available:
+            workers.append(asyncio.create_task(self._guarded("обновление", self._watch_update)))
         stopped = asyncio.create_task(stop.wait())
         try:
             await asyncio.wait([stopped, *workers], return_when=asyncio.FIRST_COMPLETED)

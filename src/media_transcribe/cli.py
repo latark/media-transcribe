@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import Any, NoReturn, cast
 
 from . import __version__
-from .adapters import asr_setup, doctor, fetchers, krisp_probe, krisp_steps, launchagent, purge, updates
+from .adapters import asr_setup, doctor, fetchers, krisp_probe, krisp_steps, launchagent, purge, selfupdate, updates
 from .adapters.audio import FfmpegAudio
 from .adapters.bridge import Bridge
 from .adapters.chrome_profile import ChromeProfileLauncher
@@ -241,12 +241,14 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 — по стр�
         "слова; Parakeet и TinyASR учитывают их при расшифровке, после любого движка похожие по звучанию слова "
         "исправляются), krisp_vocabulary (on — слова терминов уходят в словарь Krisp; off — по умолчанию: в пробе "
         "29.12.2026 словарь на загруженные файлы не подействовал). "
+        "update_check (on — по умолчанию: служба раз в сутки спрашивает GitHub о новой версии; off — нет). "
         "Пусто — вернуть умолчание.",
     )
     st_cmd.add_argument(
         "key",
         nargs="?",
-        help="extra_hosts | krisp_limit_bytes | engine | krisp_failure | local_model | hotwords | krisp_vocabulary",
+        help="extra_hosts | krisp_limit_bytes | engine | krisp_failure | local_model | hotwords | krisp_vocabulary "
+        "| update_check",
     )
     st_cmd.add_argument("value", nargs="?", help="новое значение; пустая строка — вернуть умолчание")
     _json_flag(st_cmd)
@@ -304,6 +306,31 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 — по стр�
     )
     _json_flag(se)
 
+    up = sub.add_parser(
+        "update",
+        help="обновить программу до последней версии",
+        description="Ставит последний релиз в папку клона и приводит в соответствие всё остальное: зависимости, "
+        "службу, приложение в строке меню, команду uv tool, модели на Mac. Идущий шаг расшифровки служба сначала "
+        "доделывает, очередь после обновления продолжается. Перед сменой схемы базы очереди снимается её копия.",
+    )
+    how = up.add_mutually_exclusive_group()
+    how.add_argument("--check", action="store_true", help="только узнать, есть ли новая версия; ничего не менять")
+    how.add_argument("--rollback", action="store_true", help="вернуть версию, стоявшую до последнего обновления")
+    how.add_argument("--local", action="store_true",
+                     help="ничего не скачивать: переприменить стоящий код (после своего git pull)")  # fmt: skip
+    how.add_argument("--finish", action="store_true", help=argparse.SUPPRESS)  # вторая половина, новым кодом
+    up.add_argument("--lock-fd", type=int, help=argparse.SUPPRESS)  # замок первой половины
+    up.add_argument(
+        "--now", action="store_true", help="не ждать конца идущего шага: после перезапуска службы он начнётся заново"
+    )
+    wait_help = "сколько ждать конца идущего шага (по умолчанию %(default).0f); дольше — код выхода 6"
+    up.add_argument("--wait", type=float, default=selfupdate.WAIT / 60, metavar="МИНУТ", help=wait_help)
+    up.add_argument(
+        "--yes",
+        action="store_true",
+        help="с --rollback: согласие вернуть и прежнюю базу очереди, если новая версия её сменила",
+    )
+    _json_flag(up)
     sub.add_parser("serve", help="служба (её запускает launchd)")
     sub.add_parser("install", help="поставить LaunchAgent")
     un = sub.add_parser(
@@ -338,12 +365,12 @@ def main(argv: list[str] | None = None) -> int:  # noqa: PLR0911, PLR0912 — п
         return purge.run_purge(paths, dry_run=args.dry_run, yes=args.yes)
     if cmd in ("install", "uninstall"):
         return _launch(cmd, paths)
-    if cmd == "doctor" and args.updates:
-        return run_updates(args)
     if cmd == "doctor":
-        return run_doctor(args, doctor.Env(paths))
+        return run_updates(args) if args.updates else run_doctor(args, doctor.Env(paths))
     if cmd == "setup":
         return run_setup(args)
+    if cmd == "update":
+        return run_update(args, selfupdate.Env(paths, doctor=lambda: _doctor_problems(paths)))
     if cmd == "search":
         return run_search(args, paths)
     if cmd == "add" and args.timeout is not None and not args.wait:
@@ -389,6 +416,58 @@ def run_doctor(args: argparse.Namespace, env: doctor.Env) -> int:
         data["error"] = H.error_object(H.DOCTOR_FAIL, f"проверки с итогом fail: {', '.join(failed)}")
     _emit(args, data, doctor.format_checks(checks), ok=not failed)
     return EXIT_DOCTOR_FAIL if failed else 0
+
+
+def _doctor_problems(paths: Paths) -> list[str]:
+    """`doctor` в конце обновления: только то, что требует внимания."""
+    checks = doctor.run_checks(doctor.Env(paths))
+    bad = [c for c in checks if c.status in (doctor.WARN, doctor.FAIL)]
+    return doctor.format_checks(bad).splitlines()[:-1] if bad else ["doctor: всё в порядке"]
+
+
+def run_update(args: argparse.Namespace, env: selfupdate.Env) -> int:
+    """`update` (ADR 0012): узнать версию, обновить, вернуть прежнюю; `--finish` — вторая половина новым кодом."""
+    try:
+        if args.check:
+            found = selfupdate.check(env)
+            _emit(args, {"update": found}, format_check(found))
+            return 0
+        wait = args.wait * 60
+        if args.finish:
+            state = selfupdate.finish(env, args.lock_fd)
+        elif args.rollback:
+            state = selfupdate.rollback(env, yes=args.yes, now=args.now, wait=wait)
+        else:
+            state = selfupdate.apply(env, local=args.local, now=args.now, wait=wait)
+    except selfupdate.StillRunning as err:
+        return _fail(args, H.TIMEOUT, err.message, EXIT_WAIT_TIMEOUT)
+    except MTError as err:
+        return _fail(args, err.code, err.message, EXIT_ERROR, f"ошибка: {err.message}")
+    if state.get("status") == "failed":
+        message = str(state.get("message"))
+        return _fail(args, H.UPDATE_FAILED, message, EXIT_ERROR, f"обновление не доведено: {message}")
+    if not args.finish:  # вторая половина пишет только ход: итог печатает первая
+        _emit(args, {"update": state}, format_update(state))
+    return 0
+
+
+def format_check(found: JSON) -> str:
+    if found["latest"] is None:
+        return f"стоит {found['current']}; опубликованных версий пока нет"
+    if not found["available"]:
+        return f"стоит {found['current']} — это последняя версия"
+    return (
+        f"вышла версия {found['latest']} (стоит {found['current']}): {found['url']}\nобновить: media-transcribe update"
+    )
+
+
+def format_update(state: JSON) -> str:
+    to = cast(JSON, state.get("to") or {}).get("version")
+    if state.get("status") == "current":
+        return "обновлять нечего"
+    if state.get("status") == "rolled_back":
+        return f"вернул версию {to}"
+    return f"готово: стоит версия {to}" if to else "готово"
 
 
 def run_updates(args: argparse.Namespace, fetch: updates.Fetch = updates.fetch_json) -> int:
@@ -659,7 +738,7 @@ def _settings(client: Client, args: argparse.Namespace) -> int:
     return 0
 
 
-def settings_value(key: str, raw: str) -> object:
+def settings_value(key: str, raw: str) -> object:  # noqa: PLR0911 — по ветке на ключ
     """Значение из командной строки → значение `settings_set`: пусто — вернуть умолчание."""
     text = raw.strip()
     if key == "extra_hosts":
@@ -668,6 +747,8 @@ def settings_value(key: str, raw: str) -> object:
         return engine.hotwords_value(text.split(",")) or None
     if key in engine.CHOICES:
         return engine.check(key, text)
+    if key == "update_check":
+        return _on_off(key, text)
     if key == "krisp_limit_bytes":
         if text in ("", "0"):
             return None
@@ -675,6 +756,12 @@ def settings_value(key: str, raw: str) -> object:
             raise MTError(E.BAD_REQUEST, "krisp_limit_bytes — число байт, например 10737418240")
         return int(text)
     return text or None
+
+
+def _on_off(key: str, text: str) -> bool | None:
+    if text not in ("", "on", "off"):
+        raise MTError(E.BAD_REQUEST, f"{key} — on или off")
+    return None if text == "" else text == "on"
 
 
 def format_settings(res: JSON) -> str:
@@ -690,6 +777,7 @@ def format_settings(res: JSON) -> str:
         *(f"{key}\t{res[key]}{' (по умолчанию)' if res[key] == engine.DEFAULTS[key] else ''}"
           for key in engine.CHOICES if isinstance(res.get(key), str)),
         *([f"hotwords\t{', '.join(cast(list[str], res['hotwords'])) or '—'}"] if "hotwords" in res else []),
+        *([f"update_check\t{'on' if res['update_check'] else 'off'}"] if "update_check" in res else []),
         *([f"расшифровка на Mac\t{res['local_hint']}"] if res.get("local_hint") else []),
     ])  # fmt: skip
 
@@ -778,6 +866,11 @@ def format_status(res: JSON) -> str:
         down = f"; Krisp недоступен до {_date(eng['krisp_down_until'])}" if eng.get("krisp_down_until") else ""
         lines.append(f"движок: {eng.get('mode')}, при отказе Krisp — {eng.get('krisp_failure')}, "
                      f"модель {eng.get('model')}{down}")  # fmt: skip
+    update = cast(JSON, q["update"]) if isinstance(q.get("update"), dict) else {}
+    if update.get("state") == "running":
+        lines.append("идёт обновление программы")
+    elif update.get("available"):
+        lines.append(f"вышла версия {update.get('latest')}: media-transcribe update")
     for job in cast(list[JSON], res.get("jobs") or []):
         progress = job.get("step_progress")
         pct = f" {round(progress * 100)}%" if isinstance(progress, int | float) else ""
@@ -947,6 +1040,7 @@ def real_ports(paths: Paths) -> Ports:
         youtube=youtube,
         local=MacAsr(asr_root()),
         speech=SileroSpeech(asr_root()),
+        updates=selfupdate.ServiceUpdates(paths),
     )
 
 

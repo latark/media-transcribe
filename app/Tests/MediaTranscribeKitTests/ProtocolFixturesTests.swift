@@ -53,6 +53,7 @@ struct ProtocolFixturesTests {
     let known: Set = [
       ServiceCap.check, ServiceCap.decide, ServiceCap.again, ServiceCap.keepMedia, ServiceCap.lang,
       ServiceCap.spaceCached, ServiceCap.show, ServiceCap.engine, ServiceCap.hotwords,
+      ServiceCap.update,
     ]
     #expect(Set(hello.caps) == known)
   }
@@ -101,8 +102,12 @@ struct ProtocolFixturesTests {
       settings.krispFailure == KrispFailure.local && settings.localModel == LocalModel.auto)
     #expect(settings.localHint.isEmpty)
     #expect(settings.hasHotwords && settings.hotwords == ["Kubernetes", "Claude Code"])
+    #expect(settings.updateCheck == true)
+    let update: UpdateStatus = try Contract.result("update_check").decoded()
+    #expect(update.available && update.latest == "0.3.0" && !update.running)
     for name in [
       "pause", "resume", "cancel", "retry", "decide", "forget", "settings_set", "subscribe",
+      "update",
     ] {
       #expect(try Contract.result(name) == .object([:]), "\(name)")
     }

@@ -74,7 +74,7 @@ deno --version | head -1           # deno …
 brew install uv                    # или https://docs.astral.sh/uv/ ; проверка: uv --version
 git clone https://github.com/latark/media-transcribe && cd media-transcribe
 uv sync
-uv run media-transcribe --version  # 0.1.0
+uv run media-transcribe --version  # 0.2.0
 ```
 
 `uv sync` сам ставит Python 3.14 (файл `.python-version`) и зависимости в `.venv/` проекта (в том числе yt-dlp).
@@ -263,7 +263,7 @@ uv run media-transcribe krisp space              # Krisp: занято X ГБ и
 
 ```bash
 uv tool install -e .               # ссылка на исходники: правки кода видны сразу
-media-transcribe --version         # 0.1.0
+media-transcribe --version         # 0.2.0
 which media-transcribe             # ~/.local/bin/media-transcribe
 ```
 
@@ -295,23 +295,32 @@ media-transcribe doctor            # в конце «итог: ok N, warn M, fai
 ## Обновление
 
 ```bash
-git pull
-uv sync
-uv run media-transcribe install      # перезапускает службу на новом коде
-uv run media-transcribe status
+media-transcribe update             # до последней версии
+media-transcribe update --check     # только узнать, есть ли новая
+media-transcribe update --rollback  # вернуть версию, что стояла до обновления
 ```
 
-Что ещё и когда:
+То же делает кнопка «Обновить» в приложении: оно само скажет, что вышла новая версия (служба спрашивает GitHub раз
+в сутки; `media-transcribe settings update_check off` — не спрашивать). Задания не теряются: очередь доделывает
+идущий шаг (до часа; `--now` — не ждать, шаг начнётся заново), встаёт на паузу и после обновления идёт дальше.
+Перезапускаются служба и приложение, заодно обновляются программы из `Brewfile`, команда `uv tool` и уже
+поставленные модели. В конце — `doctor`.
 
-- **Приложение** — когда менялась папка `app/` или протокол ([reference/protocol.md](reference/protocol.md)); признак —
-  экран «Версии не совпадают». Выйдите из приложения, затем `app/scripts/bundle.sh`,
-  `ditto "app/build/Media Transcribe.app" ~/Applications/"Media Transcribe.app"`, `open ~/Applications/"Media Transcribe.app"`.
-  С тем же сертификатом разрешения сохраняются (проверено 11.12.2026: уведомления и автозапуск после пересборки). Строку `designated`
-  с эталоном сверяет сам `bundle.sh` — нет «ВНИМАНИЕ» в его выводе, значит совпала; после установки —
-  `media-transcribe doctor`, строка «подпись приложения».
-- **Команда для агентов** — копия `-e` обновляется сама (это ссылка на исходники); копия `--from` —
-  `uv tool upgrade media-transcribe`.
-- **Мост** — своим `git pull` и кнопкой «Обновить» у расширения в `chrome://extensions`.
+- **Нужна копия из `git clone`** без своих правок, на `main` или на теге. Правили код сами и хотите применить —
+  `media-transcribe update --local` (ничего не скачивает).
+- **Стоит версия 0.1.0** (там команды `update` ещё нет) — один раз из папки проекта:
+  `git pull && uv sync && uv run media-transcribe update --local`.
+- **Не вышло или прервали** — вывод команды, при обновлении кнопкой и после закрытия терминала —
+  `~/Library/Logs/media-transcribe/update.log`. Повторить можно сколько угодно раз: `update` доделывает начатое, даже
+  если код уже новый. Так же он догоняет службу после своего `git pull`.
+- **Откат** возвращает прежний код. Если новая версия сменила базу очереди, спросит согласия (`--yes`): база вернётся
+  из копии, снятой перед обновлением (`~/Library/Application Support/media-transcribe/backups/`), задания после
+  обновления из неё пропадут, расшифровки на диске останутся. Не вышел на полпути — вернётся новая версия со
+  службой; откат можно повторить. Код уже прежний, а служба или приложение не встали — повторный
+  `--rollback` доводит откат, не возвращая новую версию. На версию без команды `update` (0.1.0) так не откатиться — только вручную через
+  git.
+- **Мост** (browser-bridge) обновляется отдельно: `git pull` в его папке и «Обновить» у расширения в
+  `chrome://extensions`.
 
 ## Удаление
 
@@ -412,6 +421,7 @@ uv run media-transcribe status
 | `power` | включён режим энергосбережения; приложение остановило тяжёлые шаги (звук, кадры) | снимется само, когда режим выключат; вручную — `media-transcribe resume` |
 | `thermal` | Mac перегрет (`thermalState` serious и выше) | остыть; снимется само |
 | `user` | вы поставили паузу | `media-transcribe resume` |
+| `update` | идёт обновление | подождать; прервали — служба снимет паузу сама |
 | `NOT_LOGGED_IN` | Krisp не вошёл в профиле Chrome с мостом, либо Связка ключей заперта или ждёт ответа на окно доступа (30 с) | войти в Krisp (app.krisp.ai) или открыть Связку и разрешить доступ; затем `resume` |
 | `SHAPE` | Krisp или мост ответили не в той форме (сайт Krisp изменился, мост старый) | обновить мост (шаг 5); `krisp probe`; не прошла — завести задачу с `service.log` |
 | `NO_BRIDGE`, `PROFILE_NOT_RUNNING`, `WRONG_PROFILE`, `AMBIGUOUS_PROFILE` | Chrome закрыт, расширение не загружено, открыт не тот профиль, мост в нескольких профилях без привязки | открыть Chrome; `bridge status`; `bridge bind <модуль> <почта>` |

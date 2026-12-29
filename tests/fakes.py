@@ -9,6 +9,7 @@ from pathlib import Path
 
 from media_transcribe.app.ports import JSON, KrispOps, Ports, Probe, Silences, StepContext
 from media_transcribe.core.engine import Memory
+from media_transcribe.core.releases import Release
 
 RESOURCE = {
     "probe": "net",
@@ -314,3 +315,27 @@ class QuietCtx:
 
     def cancelled(self) -> bool:
         return self.stop
+
+
+class FakeUpdates:
+    """Порт `Updates`: релиз и состояние обновления задаёт тест, `start` только считает вызовы."""
+
+    def __init__(self, latest: str | None = "0.99.0") -> None:
+        self.auto = True
+        self.release = None if latest is None else Release(latest, f"v{latest}", f"https://github.com/x/y/v{latest}")
+        self.fail: Exception | None = None
+        self.status: JSON = {"state": "idle", "message": None}
+        self.asked = 0
+        self.started = 0
+
+    def latest(self) -> Release | None:
+        self.asked += 1
+        if self.fail is not None:
+            raise self.fail
+        return self.release
+
+    def state(self) -> JSON:
+        return dict(self.status)
+
+    def start(self) -> None:
+        self.started += 1

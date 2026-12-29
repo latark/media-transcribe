@@ -5,7 +5,7 @@
 Перезапуск только после падения или выхода с ошибкой: `KeepAlive={Crashed: true, SuccessfulExit: false}`.
 Ключи launchd чувствительны к регистру, неизвестные он молча игнорирует — поэтому ключи проверяет тест.
 
-Запуск — `<python> -m media_transcribe serve`, где python — `service_python()`: `.venv/bin/python` проекта, если
+Запуск — `<python> -P -m media_transcribe serve`, где python — `service_python()`: `.venv/bin/python` проекта, если
 пакет загружен из папки проекта (`uv run` или editable-копия `uv tool install -e`, которую ставят агентам в PATH),
 иначе тот, кем запущен `install` (`sys.executable`). Так служба не уезжает на python копии инструмента.
 Рабочая папка — корень службы. stdout и stderr — `~/Library/Logs/media-transcribe/service.log`: папку launchd
@@ -24,13 +24,15 @@ import plistlib
 import subprocess
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 
 from ..app.paths import Paths
 from . import proc
 
 LABEL = "com.latark.media-transcribe"
+# Разовая задача обновления из приложения: отдельная от службы и приложения — обновление перезапускает оба.
+UPDATE_LABEL = "com.latark.media-transcribe.update"
 # ffmpeg и yt-dlp из Homebrew: у launchd свой короткий PATH.
 SERVICE_PATH = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 GONE_WAIT = 30.0  # сколько ждать выхода прежней службы после bootout, с
@@ -55,7 +57,8 @@ def plist_path(home: Path | None = None) -> Path:
 def plist_data(paths: Paths, python: str | None = None) -> dict[str, object]:
     return {
         "Label": LABEL,
-        "ProgramArguments": [python or sys.executable, "-m", "media_transcribe", "serve"],
+        # -P: не брать модули из рабочей папки (CWE-427)
+        "ProgramArguments": [python or sys.executable, "-P", "-m", "media_transcribe", "serve"],
         "RunAtLoad": True,
         "KeepAlive": {"Crashed": True, "SuccessfulExit": False},
         "ProcessType": "Standard",
@@ -116,10 +119,10 @@ def install(
     raise AssertionError("недостижимо")
 
 
-def wait_gone(run: Launchctl, sleep: Sleep = time.sleep, clock: Clock = time.monotonic) -> bool:
+def wait_gone(run: Launchctl, sleep: Sleep = time.sleep, clock: Clock = time.monotonic, label: str = LABEL) -> bool:
     """Ждёт, пока `launchctl print` перестанет находить службу, но не дольше `GONE_WAIT`. True — службы нет."""
     deadline = clock() + GONE_WAIT
-    while run(["print", _target()]).returncode == 0:
+    while run(["print", _target(label)]).returncode == 0:
         if clock() >= deadline:
             return False  # не дождались — bootstrap повторится сам при коде 5
         sleep(GONE_POLL)
@@ -140,8 +143,57 @@ def _domain() -> str:
     return f"gui/{os.getuid()}"
 
 
-def _target() -> str:
-    return f"{_domain()}/{LABEL}"
+def installed_from(paths: Paths, project: Path, home: Path | None = None) -> Mapping[str, str] | None:
+    """Служба этого пользователя поставлена из этой папки проекта и с этим корнем: только такую обновление
+    перезапускает (чужую копию, например проверочную, — никогда). Вернёт окружение из её plist или None."""
+    try:
+        data = plistlib.loads(plist_path(home).read_bytes())
+        python = Path(data["ProgramArguments"][0])
+        env = {str(k): str(v) for k, v in data["EnvironmentVariables"].items()}
+        mt_home = Path(env["MT_HOME"])
+    except OSError, plistlib.InvalidFileException, AttributeError, KeyError, IndexError, TypeError, ValueError:
+        return None
+    # python из `.venv` — ссылка на общий интерпретатор: сравниваются пути как записаны, без разворота ссылок
+    return env if mt_home == paths.home and python.is_relative_to(project) else None
+
+
+def stop_service(*, launchctl: Launchctl | None = None, sleep: Sleep = time.sleep) -> None:
+    """Выгрузить службу и дождаться выхода; plist остаётся (вернёт `install`)."""
+    run = launchctl or _launchctl
+    run(["bootout", _target()])
+    wait_gone(run, sleep)
+
+
+def start_update(
+    paths: Paths, python: str, env: Mapping[str, str], *, launchctl: Launchctl | None = None, sleep: Sleep = time.sleep
+) -> Path:
+    """Разовая задача launchd `python -P -m media_transcribe update`; вывод — `update.log` рядом с журналом службы."""
+    run = launchctl or _launchctl
+    paths.ensure_home()
+    paths.log.parent.mkdir(parents=True, exist_ok=True)
+    log = str(paths.log.with_name("update.log"))
+    dest = paths.home / "update.plist"
+    data = {
+        "Label": UPDATE_LABEL,
+        "ProgramArguments": [python, "-P", "-m", "media_transcribe", "update"],
+        "RunAtLoad": True,
+        "WorkingDirectory": str(paths.home),
+        "StandardOutPath": log,
+        "StandardErrorPath": log,
+        "EnvironmentVariables": {**env, "PYTHONUNBUFFERED": "1"},
+    }
+    dest.write_bytes(plistlib.dumps(data, sort_keys=False))
+    run(["bootout", _target(UPDATE_LABEL)])  # прошлая, уже кончившаяся задача остаётся загруженной
+    wait_gone(run, sleep, label=UPDATE_LABEL)
+    done = run(["bootstrap", _domain(), str(dest)])
+    if done.returncode != 0:
+        tail = (done.stderr or done.stdout).strip()[-300:]
+        raise LaunchError(f"launchctl bootstrap: код {done.returncode}: {tail or 'без вывода'}")
+    return dest
+
+
+def _target(label: str = LABEL) -> str:
+    return f"{_domain()}/{label}"
 
 
 def _launchctl(args: list[str]) -> subprocess.CompletedProcess[str]:

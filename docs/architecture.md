@@ -26,6 +26,7 @@
 | 0009 | По умолчанию расшифровка на Mac локальной моделью (Parakeet v3; запасные — 0010), Krisp — необязательная разгрузка; движок (`auto`/`local`/`krisp`), реакция на сбой Krisp и модель — настройки. Раздел «Движок расшифровки». |
 | 0010 | Запасная модель на Mac — TinyASR (обвязка `tinyasr-cli/`, GPL-3.0, отдельным процессом), GigaAM v4 — резерв; для других языков при `auto` речи — Multilingual v2. |
 | 0011 | Подозрение на потерю речи — предупреждение и дорасшифровка пропуска локальной моделью, а не `dead`; `QUALITY` — только явный брак. Раздел «Проверка качества». |
+| 0012 | Обновление — `media-transcribe update` из git-клона до тега релиза; служба раз в сутки узнаёт о новой версии, в приложении — кнопка. Раздел «Обновление». |
 
 ## Слои
 
@@ -688,7 +689,7 @@ Python) — записи остаются, а программы живут да
 ([install.md](install.md#если-что-то-не-так)).
 
 Запуск службы — LaunchAgent (`media-transcribe install`, `adapters/launchagent.py`):
-`ProgramArguments = [<python>, "-m", "media_transcribe", "serve"]`, где python — тот, кем запущен `install`
+`ProgramArguments = [<python>, "-P", "-m", "media_transcribe", "serve"]` (`-P` — модули не берутся из рабочей папки), где python — тот, кем запущен `install`
 (`uv run media-transcribe install` в папке проекта → `.venv/bin/python` проекта); `WorkingDirectory` — корень
 службы; `EnvironmentVariables` — `PATH` с Homebrew, `MT_HOME`, `MT_OUT`, `PYTHONUNBUFFERED=1`. Переустановка:
 `bootout` прежней службы возвращается до выхода её процесса, и `bootstrap` в это время падает с кодом 5, поэтому
@@ -711,6 +712,16 @@ stderr) — `~/Library/Logs/media-transcribe/service.log`, папку созда
 код выхода он не меняет; `--json` у всех, что печатают, и код выхода при нём тот же. `add --wait`
 подписывается на события сокета до постановки (`subscribe`, затем `add`, затем один снимок `status` — как в
 `protocol.md`, п. 3) и больше ничего не опрашивает. `show` — операция протокола `show` (возможность `show` в `caps`).
+
+## Обновление
+
+ADR 0012. `adapters/selfupdate.py` — команда `update`: две половины (старый код: релиз, пауза очереди `update`,
+копия базы, `git` на тег, `uv sync`; новый код, `update --finish`: `brew bundle`, `uv tool`, модели, служба,
+приложение, `doctor`), состояние между ними — `<MT_HOME>/update.json`, замок — `update.lock`. `core/releases.py` —
+сравнение версий и выбор релиза, `adapters/releases.py` — запрос к GitHub (`MT_UPDATE_URL` подменяет адрес),
+`app/update_ops.py` — суточная проверка службы и `queue.update`. Кнопка в приложении — операция `update`: служба
+ставит разовую задачу launchd `com.latark.media-transcribe.update` (свой plist в `MT_HOME`), потому что сама
+перезапустится посреди обновления. `MT_UPDATE_CHECK=0` — без плановых проверок (тесты).
 
 ## Программы-клиенты
 

@@ -182,7 +182,7 @@ class Programs:
 def programs(monkeypatch: pytest.MonkeyPatch) -> Programs:
     run = Programs()
     monkeypatch.setattr(asr_setup, "_visible", run)
-    monkeypatch.setattr(asr_setup, "_uv", lambda: "/bin/uv")
+    monkeypatch.setattr(asr_setup, "find_uv", lambda: "/bin/uv")
     monkeypatch.setattr(tinyasr.shutil, "which", _cargo)
     return run
 

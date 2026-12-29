@@ -38,6 +38,8 @@ public nonisolated struct ServiceSettings: Codable, Sendable, Equatable {
   public var hotwords: [String]
   /// Служба знает термины (контракт 1.3); у старой поля нет, и поле в окне не показывается.
   public var hasHotwords = true
+  /// Спрашивать ли о новой версии раз в сутки (контракт 1.10); `nil` — служба этого не умеет.
+  public var updateCheck: Bool?
 
   enum CodingKeys: String, CodingKey {
     case extraHosts = "extra_hosts"
@@ -49,6 +51,7 @@ public nonisolated struct ServiceSettings: Codable, Sendable, Equatable {
     case localModel = "local_model"
     case localHint = "local_hint"
     case hotwords
+    case updateCheck = "update_check"
   }
 
   public init(
@@ -83,6 +86,7 @@ public nonisolated struct ServiceSettings: Codable, Sendable, Equatable {
     localHint = try c.decodeIfPresent(String.self, forKey: .localHint) ?? ""
     hasHotwords = c.contains(.hotwords)
     hotwords = try c.decodeIfPresent([String].self, forKey: .hotwords) ?? []
+    updateCheck = try c.decodeIfPresent(Bool.self, forKey: .updateCheck)
   }
 }
 

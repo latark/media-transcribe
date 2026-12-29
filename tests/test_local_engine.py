@@ -490,7 +490,7 @@ def test_settings_roundtrip_and_views(tmp_path: Path) -> None:
         setting(env, "local_model", "whisper")
     assert err.value.code == E.BAD_REQUEST
     assert Env(tmp_path / "bare").service.settings_get()["local_hint"] == "в этой службе нет расшифровки на Mac"
-    assert env.service.status()["contract"] == "1.9"
+    assert env.service.status()["contract"] == "1.10"
 
 
 def test_engine_survives_service_restart(tmp_path: Path) -> None:

@@ -256,7 +256,8 @@ def test_json_for_every_command(home: Path, capsys: pytest.CaptureFixture[str]) 
     with Background(home, fakes, workers=True):
         code, data = run_json(["add", URL, "--frames", "none"], capsys)
         assert code == 0 and data["status"] == "queued" and data["job"]["id"] == 1 and data["existing"] is False
-        assert main(["add", URL, "--frames", "none", "--wait"]) == 0  # дожидаемся готового
+        # дожидаемся готового; служба могла успеть раньше второго `add` — тогда «уже готово»
+        assert main(["add", URL, "--frames", "none", "--wait"]) in (0, EXIT_ALREADY)
         capsys.readouterr()
         code, data = run_json(["status"], capsys)
         assert code == 0 and {"queue", "jobs"} <= set(data)
@@ -394,7 +395,7 @@ def test_add_engine_local_and_show_engine(home: Path, capsys: pytest.CaptureFixt
             ["add", URL, "--frames", "none", "--engine", "local", "--hotword", "Kubernetes", "--hotword", " MCP ",
              "--wait", "--timeout", "30"], capsys,
         )  # fmt: skip
-        assert code == 0 and data["contract"] == "1.9" and data["schema"] == 1
+        assert code == 0 and data["contract"] == "1.10" and data["schema"] == 1
         assert data["job"]["hotwords"] == ["Kubernetes", "MCP"] and fakes.local_hotwords == [["Kubernetes", "MCP"]]
         assert (data["job"]["engine"], data["job"]["model"], data["job"]["engine_fallback"]) == (
             "local", "parakeet", None)  # fmt: skip
@@ -405,7 +406,7 @@ def test_add_engine_local_and_show_engine(home: Path, capsys: pytest.CaptureFixt
         code, shown = run_json(["show", "1"], capsys)
         assert code == 0 and shown["result"]["engine"] == "parakeet" and shown["result"]["engine_fallback"] is None
         code, status = run_json(["status"], capsys)
-        assert status["contract"] == "1.9" and status["queue"]["engine"]["mode"] == "auto"
+        assert status["contract"] == "1.10" and status["queue"]["engine"]["mode"] == "auto"
         assert main(["status"]) == 0
         assert "движок: auto, при отказе Krisp — local, модель auto" in capsys.readouterr().out
 
@@ -428,7 +429,7 @@ def test_add_engine_bad_choice_is_usage(capsys: pytest.CaptureFixture[str]) -> N
         main(["add", URL, "--engine", "whisper", "--json"])
     assert e.value.code == EXIT_USAGE
     data = json.loads(capsys.readouterr().out)
-    assert data["error"]["code"] == "USAGE" and data["contract"] == "1.9"
+    assert data["error"]["code"] == "USAGE" and data["contract"] == "1.10"
 
 
 def test_setup_command(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
@@ -449,7 +450,7 @@ def test_setup_command(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFi
     monkeypatch.setattr(asr_setup, "setup", fake)
     monkeypatch.setattr(cli, "setup_pot", fake_pot)
     code, data = run_json(["setup"], capsys)
-    assert (code, data["models"], data["contract"]) == (0, [{"model": "parakeet"}, {"model": "gigaam"}], "1.9")
+    assert (code, data["models"], data["contract"]) == (0, [{"model": "parakeet"}, {"model": "gigaam"}], "1.10")
     assert "pot" not in data and pots == []
     assert main(["setup", "--model", "gigaam"]) == EXIT_ERROR
     assert "setup: нужно 4 ГБ на диске" in capsys.readouterr().err

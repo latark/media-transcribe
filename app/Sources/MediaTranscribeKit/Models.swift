@@ -303,6 +303,34 @@ public nonisolated struct YouTubeStatus: Codable, Sendable, Equatable {
   }
 }
 
+/// `queue.update`: стоящая версия, последняя вышедшая и ход обновления (`media-transcribe update`).
+public nonisolated struct UpdateStatus: Codable, Sendable, Equatable {
+  public var current: String
+  public var latest: String?
+  public var available: Bool
+  /// Страница релиза: что изменилось.
+  public var url: String?
+  /// `idle` | `running` | `done` | `failed` | `rolled_back`.
+  public var state: String?
+  /// Почему обновление не вышло.
+  public var message: String?
+
+  public init(
+    current: String, latest: String? = nil, available: Bool = false, url: String? = nil,
+    state: String? = "idle", message: String? = nil
+  ) {
+    self.current = current
+    self.latest = latest
+    self.available = available
+    self.url = url
+    self.state = state
+    self.message = message
+  }
+
+  public var running: Bool { state == "running" }
+  public var failed: Bool { state == "failed" }
+}
+
 public nonisolated struct Queue: Codable, Sendable, Equatable {
   public var paused: Bool
   public var pauseReasons: [String]
@@ -312,9 +340,11 @@ public nonisolated struct Queue: Codable, Sendable, Equatable {
   public var youtube: YouTubeStatus
   /// Папка с результатами; у старой службы нет.
   public var outDir: String?
+  /// Обновления; у службы без возможности `update` нет.
+  public var update: UpdateStatus?
 
   enum CodingKeys: String, CodingKey {
-    case paused, running, queued, krisp, youtube
+    case paused, running, queued, krisp, youtube, update
     case pauseReasons = "pause_reasons"
     case outDir = "out_dir"
   }
@@ -322,9 +352,10 @@ public nonisolated struct Queue: Codable, Sendable, Equatable {
   public init(
     paused: Bool = false, pauseReasons: [String] = [], running: Int = 0, queued: Int = 0,
     krisp: KrispStatus = KrispStatus(ok: true), youtube: YouTubeStatus = YouTubeStatus(),
-    outDir: String? = nil
+    outDir: String? = nil, update: UpdateStatus? = nil
   ) {
     self.outDir = outDir
+    self.update = update
     self.paused = paused
     self.pauseReasons = pauseReasons
     self.running = running

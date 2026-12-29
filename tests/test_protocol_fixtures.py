@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any, cast
 
 import pytest
-from fakes import Fakes
+from fakes import Fakes, FakeUpdates
 from test_socket import Conn, Msg, connect, running
 
 from media_transcribe import __version__
@@ -151,7 +151,7 @@ def test_shape_matcher_notices_drift() -> None:
 def test_service_answers_in_fixture_shape(short_root: Path) -> None:  # noqa: PLR0915 — один сценарий по всем операциям
     fakes = Fakes(krisp=_Krisp())
     fakes.fail["probe"] = [MTError(E.UNAVAILABLE, "недоступно")]  # первое задание — dead: нужен пример retry
-    ports = replace(fakes.ports, youtube=_Youtube())
+    ports = replace(fakes.ports, youtube=_Youtube(), updates=FakeUpdates())
 
     async def call(c: Conn, name: str, job_id: int = 0, args: Msg | None = None) -> Msg:
         example = load(name)
@@ -196,6 +196,8 @@ def test_service_answers_in_fixture_shape(short_root: Path) -> None:  # noqa: PL
             await call(c, "krisp_space")
             await call(c, "krisp_probe")
             await call(c, "youtube_login")
+            await call(c, "update_check")
+            await call(c, "update")
             await call(c, "settings_set")
             await call(c, "settings_get")
 
@@ -216,7 +218,10 @@ def test_service_answers_in_fixture_shape(short_root: Path) -> None:  # noqa: PL
             name = ev["event"]
             if name in wanted and name not in seen:
                 assert set(ev) == {"event", "data"}
-                assert shape_problems(wanted[name]["data"], ev["data"], name) == []
+                want = wanted[name]["data"]
+                if name == "alert" and "job" not in ev["data"]:  # `job` у alert необязателен
+                    want = {k: v for k, v in want.items() if k != "job"}
+                assert shape_problems(want, ev["data"], name) == []
                 seen.add(name)
 
     async def check_errors(paths: Any) -> None:

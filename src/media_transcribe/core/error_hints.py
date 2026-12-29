@@ -1,7 +1,7 @@
 """Подсказки к ошибкам для `--json` (docs/usage.md, «Для агентов»): код → следующий шаг и можно ли повторить.
 
 Таблица `HINTS` — единственное место: CLI кладёт из неё поля `hint` и `retryable` в `error`. Коды двух родов:
-CLI (`USAGE`, `NOT_RUNNING`, `TIMEOUT`, `CONNECTION`, `WAIT_TIMEOUT`, `JOB_*`, `DOCTOR_FAIL`) и службы (`core/errors.py`, протокол).
+CLI (`USAGE`, `NOT_RUNNING`, `TIMEOUT`, `CONNECTION`, `WAIT_TIMEOUT`, `JOB_*`, `DOCTOR_FAIL`, `UPDATE_FAILED`) и службы (`core/errors.py`, протокол).
 Страж `tests/test_error_hints.py` сверяет таблицу с кодами, которые есть в `src`: новый код без строки — красный тест.
 `retryable` — «та же команда без изменений может сработать»: `True` у сети, срока ожидания и временных сбоев.
 Неизвестный код — `hint: null`, `retryable: false`. Ядро без ввода-вывода.
@@ -26,6 +26,7 @@ JOB_DEAD: Final = "JOB_DEAD"
 JOB_CANCELLED: Final = "JOB_CANCELLED"
 JOB_NEEDS_DECISION: Final = "JOB_NEEDS_DECISION"
 DOCTOR_FAIL: Final = "DOCTOR_FAIL"
+UPDATE_FAILED: Final = "UPDATE_FAILED"
 
 
 class Hint(NamedTuple):
@@ -44,9 +45,11 @@ HINTS: Final[dict[str, Hint]] = {
     JOB_DEAD: Hint("Причина постоянная: media-transcribe show <номер>, устраните её и media-transcribe retry <номер>.", False),
     JOB_CANCELLED: Hint("Задание отменено; поставить заново: media-transcribe add <ссылка|файл> --again.", False),
     DOCTOR_FAIL: Hint("Покажите владельцу проверки с итогом fail и их команды fix; сами их не выполняйте.", False),
+    UPDATE_FAILED: Hint("Причина — в message; подробности выше или в ~/Library/Logs/media-transcribe/update.log. "
+                        "Вернуть прежнюю версию: media-transcribe update --rollback.", False),
     JOB_NEEDS_DECISION: Hint("Похожая запись уже есть: media-transcribe decide <номер> continue|cancel.", False),
     # --- служба (core/errors.py, docs/reference/protocol.md) ---
-    E.VERSION: Hint("Служба и клиент разных версий: обновите отстающего и выполните media-transcribe install.", False),
+    E.VERSION: Hint("Служба и клиент разных версий: выполните media-transcribe update (или update --local).", False),
     E.BAD_REQUEST: Hint("Проверьте аргументы и ссылку: media-transcribe <команда> --help.", False),
     E.NOT_FOUND: Hint("Проверьте номер задания, ссылку или путь к файлу: media-transcribe status.", False),
     E.DUPLICATE: Hint("Такая запись уже есть: media-transcribe show <ссылка|файл>; заново — add --again.", False),

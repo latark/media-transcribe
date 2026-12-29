@@ -9,7 +9,7 @@
 `tests/test_protocol_fixtures.py` проверяет по ним службу, `app/Tests/.../ProtocolFixturesTests.swift` — приложение.
 Меняется протокол — меняются таблица ниже и фикстура вместе.
 
-Версия формы ответов для сторонних программ — `contract` (`core/protocol.CONTRACT`, сейчас `1.9`): она есть в
+Версия формы ответов для сторонних программ — `contract` (`core/protocol.CONTRACT`, сейчас `1.10`): она есть в
 `status` и в каждом `--json` CLI рядом со `schema`. Меняется вторая цифра — поля только добавились; первая — поле
 убрано или поменяло смысл. `1.1` (25.12.2026, ADR 0009) добавила движок расшифровки: `engine` в `add`, `Job`,
 `Queue`, `Result` и настройках. `1.2` (25.12.2026): `local_model` — ещё и `auto` (по умолчанию, выбор по
@@ -26,6 +26,8 @@
 Задание с потерянной речью теперь `done` с `warnings`, а не `dead`.
 `1.8` (28.12.2026): `add` с `again` ставит заново и `dead`-задание, а не только `done`.
 `1.9` (29.12.2026, ADR 0011): `kept_audio` в `Job` — звук задания с `warnings` хранится 30 дней.
+`1.10` (29.12.2026, ADR 0012): обновления — `queue.update`, операции `update_check` и `update`, настройка
+`update_check`, причина паузы `update`; `caps` `update`.
 
 ## Запросы клиента
 
@@ -34,11 +36,11 @@
 
 | op | args | result |
 |---|---|---|
-| `hello` | `{"v": 1, "client": "bar\|cli"}` | `{"v": 1, "min_v": 1, "caps": ["check", "decide", "again", "keep_media", "lang", "space_cached", "show", "engine", "hotwords"], "server": "<версия пакета>"}` (п. 1); `engine` — служба знает движки расшифровки (ADR 0009) |
+| `hello` | `{"v": 1, "client": "bar\|cli"}` | `{"v": 1, "min_v": 1, "caps": ["check", "decide", "again", "keep_media", "lang", "space_cached", "show", "engine", "hotwords", "update"], "server": "<версия пакета>"}` (п. 1); `engine` — служба знает движки расшифровки (ADR 0009) |
 | `add` | `{"target", "frames"?, "every"?, "subs"?, "title"?, "out"?, "now"?, "lang"?, "keep_media"?, "again"?, "check"?, "engine"?, "hotwords"?}` — `engine`: `auto`, `local` или `krisp` только для этого задания (иначе `BAD_REQUEST`; без него — настройка `engine`); `hotwords` — список терминов этого задания (строки до 64 знаков, не больше 100; другое — `BAD_REQUEST`), идут первыми, к ним добавляются общие из настройки | `{"job": Job, "existing": bool}`; с `check: true` и записью в реестре — `{"already": Registry}` без задания (см. «Реестр и дубли») |
-| `status` | `{}` | `{"contract": "1.3", "queue": Queue, "jobs": [Job]}` (последние 50) |
+| `status` | `{}` | `{"contract": "1.10", "queue": Queue, "jobs": [Job]}` (последние 50) |
 | `show` | `{"job": id}` или `{"target": "<ссылка или полный путь к файлу>"}` — ровно одно из двух | `{"key": str, "job": Job\|null, "registry": Registry\|null, "result": Result\|null}`. Только чтение, в сеть не ходит. По `target` ключ считается как у `add` (ссылка — нормализуется, файл — sha256), задание — живое с этим ключом или последнее из 50 недавних; запись реестра — по тому же ключу (она переживает `forget`). `result` — что лежит сейчас в папке результата (`job.out_dir`, иначе `registry.out_dir`); папки нет — `null`. Нет ни задания, ни записи — `NOT_FOUND`; ни одного, оба или пустой `target` — `BAD_REQUEST`; площадка не в белом списке — `NOT_ALLOWED`. Возможность `show` в `caps` |
-| `pause` | `{"job"?: id, "reason"?: "user\|power\|thermal"}` | `{}` (без `job` — вся очередь) |
+| `pause` | `{"job"?: id, "reason"?: "user\|power\|thermal\|update"}` | `{}` (без `job` — вся очередь) |
 | `resume` | `{"job"?: id, "reason"?}` | `{}` |
 | `cancel` | `{"job": id, "delete_files": bool}` | `{}` |
 | `retry` | `{"job": id}` | `{}` |
@@ -49,8 +51,10 @@
 | `krisp_space` | `{"fresh"?: bool}` | `{"used_bytes": int, "meetings": int, "limit_bytes"?: int, "checked": iso}` (п. 12). Из кэша службы любой давности (`checked` — когда замерено): сама служба ходит в Krisp раз в 2 часа (решение владельца 10.12) и после пробы, корзины, выгрузки; `fresh: true` — замер сейчас (мост отвечает до ~10 с, клиенту — до 60 с). Кэша ещё нет — один замер на всех, кто спросил одновременно. Возможность `space_cached` в `caps` |
 | `krisp_probe` | `{"meeting"?: "<32 hex>"}` | `queue.krisp` после пробы (п. 13) |
 | `youtube_login` | `{}` | `{"logged_in": bool\|null, "reason": str\|null}` — `youtube.login` моста сразу, кэш `queue.youtube` обновляется. Сбой моста — не ошибка: `logged_in: null` и `reason` (профиль youtube не запущен — служба сама открывает его без окна и ждёт до 20 с; не вышло — причина вроде «Профиль youtube открыт, но мост не увидел его за 20 с», «Не удалось открыть Chrome в профиле youtube: …», «Профиль youtube не открылся, следующая попытка через N мин»; без адаптера запуска `PROFILE_NOT_RUNNING` — «Откройте Chrome в профиле youtube»; `AMBIGUOUS_PROFILE`/`WRONG_PROFILE` — «Мост: модуль youtube не привязан к профилю»; `NO_BRIDGE` — «Chrome не запущен или мост не установлен»). Нет входа — `false` и «YouTube: нет входа — войдите в Chrome в профиле youtube». Адаптера нет — `UNSUPPORTED`. Операции `chrome_profiles` больше нет (`UNSUPPORTED`): профиль выбирает мост |
-| `settings_get` | `{}` | `{"extra_hosts": [str], "krisp_limit_bytes": int (действующий), "krisp_limit_default_bytes": int, "known_sites": [{"site": str, "title": str, "domains": [str]}], "engine": "auto\|local\|krisp", "krisp_failure": "local\|pause", "local_model": "auto\|parakeet\|tinyasr\|gigaam", "local_hint": str, "hotwords": [str], "krisp_vocabulary": "off\|on"}`; `known_sites` — известные площадки белого списка в его порядке (только чтение; поле добавлено без смены версии, клиент без него обходится); `local_hint` — пусто, если расшифровка на Mac готова, иначе что сделать («выполните media-transcribe setup») |
-| `settings_set` | `{"key", "value"}` — ключи белого списка: `extra_hosts` (список доменов вида `example.org`: нижний регистр, повторы и пустое убираются; не домен — `BAD_REQUEST`; `null` или `[]` — убрать), `krisp_limit_bytes` (целое больше нуля; `null` — умолчание, тариф Core 10 ГБ; смена уходит в `queue.updated`), `engine` (`auto` — по умолчанию, `local`, `krisp`), `krisp_failure` (`local` — по умолчанию, `pause`), `local_model` (`auto` — по умолчанию, `parakeet`, `tinyasr`, `gigaam`), `hotwords` (общие термины: список строк до 64 знаков, не больше 100; пробелы схлопываются, пустые и повторы без учёта регистра убираются; `null` или `[]` — убрать), `krisp_vocabulary` (`off` — по умолчанию, `on`); у `engine`, `krisp_failure`, `local_model` `null` — умолчание, другое значение — `BAD_REQUEST`; новое значение действует с ближайшего задания, которое ещё не выбрало движок | `{}` |
+| `settings_get` | `{}` | `{"extra_hosts": [str], "krisp_limit_bytes": int (действующий), "krisp_limit_default_bytes": int, "known_sites": [{"site": str, "title": str, "domains": [str]}], "engine": "auto\|local\|krisp", "krisp_failure": "local\|pause", "local_model": "auto\|parakeet\|tinyasr\|gigaam", "local_hint": str, "hotwords": [str], "krisp_vocabulary": "off\|on", "update_check": bool}`; `known_sites` — известные площадки белого списка в его порядке (только чтение; поле добавлено без смены версии, клиент без него обходится); `local_hint` — пусто, если расшифровка на Mac готова, иначе что сделать («выполните media-transcribe setup») |
+| `settings_set` | `{"key", "value"}` — ключи белого списка: `extra_hosts` (список доменов вида `example.org`: нижний регистр, повторы и пустое убираются; не домен — `BAD_REQUEST`; `null` или `[]` — убрать), `krisp_limit_bytes` (целое больше нуля; `null` — умолчание, тариф Core 10 ГБ; смена уходит в `queue.updated`), `engine` (`auto` — по умолчанию, `local`, `krisp`), `krisp_failure` (`local` — по умолчанию, `pause`), `local_model` (`auto` — по умолчанию, `parakeet`, `tinyasr`, `gigaam`), `hotwords` (общие термины: список строк до 64 знаков, не больше 100; пробелы схлопываются, пустые и повторы без учёта регистра убираются; `null` или `[]` — убрать), `krisp_vocabulary` (`off` — по умолчанию, `on`), `update_check` (спрашивать ли GitHub о новой версии раз в сутки: `true` — по умолчанию, `false`; `null` — умолчание); у `engine`, `krisp_failure`, `local_model` `null` — умолчание, другое значение — `BAD_REQUEST`; новое значение действует с ближайшего задания, которое ещё не выбрало движок | `{}` |
+| `update_check` | `{}` | `Update` — спросить о новой версии сейчас; сбой сети — не ошибка операции, а `error` в ответе |
+| `update` | `{}` | `{}` — запустить `media-transcribe update` отдельной задачей launchd; ход — в `queue.update`. Уже идёт или копия не из git-клона — ошибка |
 | `subscribe` | `{}` | `{}` — дальше идут события |
 
 ## События (после `subscribe`)
@@ -103,7 +107,11 @@ Queue = {"paused": bool, "pause_reasons": [str], "running": int, "queued": int,
                    "space_error"?: {"code","message"}, "skipped"?: str}, "youtube": {"logged_in": bool|null, "reason"?: str|null, "checked"?: iso,
                    "busy"?: "checking"|"launching"}, "out_dir": str,
          "engine": {"mode": "auto"|"local"|"krisp", "krisp_failure": "local"|"pause", "model": "auto"|"parakeet"|"tinyasr"|"gigaam" (настройка),
-                    "krisp_down_until": ISO|null (в `auto` после отказа Krisp новые задания до этого времени идут на Mac)}}
+                    "krisp_down_until": ISO|null (в `auto` после отказа Krisp новые задания до этого времени идут на Mac)},
+         "update": Update}
+Update = {"current": str (стоящая версия), "latest": str|null (последняя известная), "available": bool,
+          "url": str|null (описание релиза), "checked": ISO|null, "error": str|null (почему не узнали),
+          "state": "idle"|"running"|"done"|"failed"|"rolled_back", "message": str|null}
 ```
 
 `lang` в `add` — язык речи для Krisp: двухбуквенный код ISO 639-1 (`en`, `en-US` обрежется до `en`) или `auto`;
@@ -174,14 +182,14 @@ sha256 файла). `url` — нормализованная ссылка, у ф
    `caps` — необязательные возможности, которые клиент может проверить, не сравнивая версии пакета:
    `check` (`add` с `check` — сверка с реестром готовых), `decide` (операция `decide`), `again` (`add` с `again`),
    `keep_media` (`add` с `keep_media`), `lang` (`add` с `lang`), `space_cached` (`krisp_space` из кэша с
-   `checked`), `show` (операция `show`), `engine` (движки расшифровки), `hotwords` (термины в `add` и настройках). Возможности нет в списке — клиент её не предлагает. Неизвестную операцию служба отвечает
+   `checked`), `show` (операция `show`), `engine` (движки расшифровки), `hotwords` (термины в `add` и настройках), `update` (операции `update_check`, `update` и `queue.update`). Возможности нет в списке — клиент её не предлагает. Неизвестную операцию служба отвечает
    `UNSUPPORTED`, а не закрывает соединение.
 2. **`id`** — целое, уникальное в пределах соединения; ответы и события приходят вперемешку, ответ ищут по `id`.
 3. **`subscribe` не присылает снимок.** Клиент вызывает `subscribe`, и сразу за ним `status`: подписка первая,
    чтобы между снимком и событиями не было дыры. Всё, что пришло событием до ответа на `status`, снимок
    перекрывает. После переподключения подписку и снимок запрашивают заново.
 4. **`status`**: `jobs` — не больше 50 последних заданий; порядок не важен, клиент сортирует по `id`.
-5. **Причины паузы.** `pause_reasons` — множество строк: `user`, `power`, `thermal` или код системной ошибки
+5. **Причины паузы.** `pause_reasons` — множество строк: `user`, `power`, `thermal`, `update` (идёт обновление; снимает его само, оставшуюся от прерванного — служба) или код системной ошибки
    (`NOT_LOGGED_IN`, `SHAPE`, `KRISP_NO_SPACE`, `DISK_FULL`, `NO_BRIDGE`, `AMBIGUOUS_PROFILE`, `PROFILE_NOT_RUNNING`, `WRONG_PROFILE`). Очередь `paused`, пока множество не
    пусто. `pause` без `reason` — то же, что `reason:"user"`. `resume` с `reason` снимает только эту причину;
    `resume` без `reason` снимает все причины (ручное решение владельца; служба вправе поставить системную

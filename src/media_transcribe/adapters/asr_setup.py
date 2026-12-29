@@ -56,7 +56,7 @@ UV_PLACES: Final = (Path.home() / ".local/bin/uv", Path("/opt/homebrew/bin/uv"),
 type Say = Callable[[str], None]
 
 
-def _uv() -> str:
+def find_uv() -> str:
     found = shutil.which("uv") or next((str(p) for p in UV_PLACES if p.is_file()), None)
     if found is None:
         raise MTError(E.UNAVAILABLE, "нужен uv (https://docs.astral.sh/uv/): brew install uv, затем setup ещё раз")
@@ -153,14 +153,20 @@ def migrate(asr: MacAsr, model: str, say: Say) -> bool:
     return True
 
 
+def venv_current(asr: MacAsr) -> bool:
+    """Окружение стоит и собрано из закреплённых сейчас версий."""
+    stamp = asr.venv / ".mt-deps"
+    return asr.python.is_file() and stamp.is_file() and stamp.read_text(encoding="utf-8") == " ".join(DEPS)
+
+
 def _venv(asr: MacAsr, say: Say) -> None:
+    if venv_current(asr):
+        return
     stamp = asr.venv / ".mt-deps"
     deps = " ".join(DEPS)
-    if asr.python.is_file() and stamp.is_file() and stamp.read_text(encoding="utf-8") == deps:
-        return
     if _free(asr.root) < VENV_NEED:
         raise MTError(E.DISK_FULL, f"нужно {VENV_NEED / GB:.1f} ГБ на диске под окружение ({asr.root})")
-    uv = _uv()
+    uv = find_uv()
     say(f"Ставлю окружение Python {PYTHON} в {asr.venv}")
     _visible([uv, "venv", "--allow-existing", "--python", PYTHON, str(asr.venv)], INSTALL_TIMEOUT, "uv venv")
     _visible([uv, "pip", "install", "--python", str(asr.python), *DEPS], INSTALL_TIMEOUT, "uv pip install")

@@ -1,6 +1,6 @@
 [project]
 name = "media-transcribe"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Видео и звук по ссылке → расшифровка со временем слов (Krisp) и кадры; служба, CLI, строка меню"
 requires-python = ">=3.12"
 dependencies = [
@@ -16,6 +16,10 @@ media-transcribe = "media_transcribe.cli:main"
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
+
+# Версия — в одном месте: `__version__` пакета (её же читают bundle.sh и проверка тега релиза).
+[tool.hatch.version]
+path = "src/media_transcribe/__init__.py"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/media_transcribe"]

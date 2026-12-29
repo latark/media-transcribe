@@ -30,6 +30,7 @@ def test_get_defaults_and_roundtrip(home: Path) -> None:
                 "local_model": "auto",
                 "hotwords": [],
                 "krisp_vocabulary": "off",
+                "update_check": True,
                 "local_hint": "в этой службе нет расшифровки на Mac",
                 "known_sites": [
                     {"site": site, "title": jobkey.SITE_TITLES[site], "domains": list(domains)}
@@ -217,4 +218,4 @@ def test_cli_engine_settings(home: Path, capsys: pytest.CaptureFixture[str]) -> 
         assert "local_model — одно из: auto, parakeet, tinyasr, gigaam" in capsys.readouterr().err
         assert main(["settings", "--json"]) == 0
         got = json.loads(capsys.readouterr().out)
-        assert (got["contract"], got["settings"]["engine"]) == ("1.9", "auto")
+        assert (got["contract"], got["settings"]["engine"]) == ("1.10", "auto")

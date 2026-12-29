@@ -631,7 +631,6 @@ wheels = [
 
 [[package]]
 name = "media-transcribe"
-version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "numpy" },
@@ -655,7 +654,7 @@ requires-dist = [
     { name = "numpy", specifier = ">=2.5.4" },
     { name = "ocrmac", marker = "sys_platform == 'darwin'", specifier = ">=1.0.0" },
     { name = "pillow", specifier = ">=13.0.0" },
-    { name = "yt-dlp", extras = ["default", "curl-cffi"], specifier = ">=2026.12.12" },
+    { name = "yt-dlp", extras = ["curl-cffi", "default"], specifier = ">=2026.12.12" },
 ]
 
 [package.metadata.requires-dev]
