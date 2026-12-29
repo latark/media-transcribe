@@ -38,7 +38,8 @@
         "duration": null,
         "pause_reason": null,
         "duplicate": null,
-        "side": null
+        "side": null,
+        "kept_audio": null
       },
       "existing": false
     }

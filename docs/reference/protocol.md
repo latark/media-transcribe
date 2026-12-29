@@ -9,7 +9,7 @@
 `tests/test_protocol_fixtures.py` проверяет по ним службу, `app/Tests/.../ProtocolFixturesTests.swift` — приложение.
 Меняется протокол — меняются таблица ниже и фикстура вместе.
 
-Версия формы ответов для сторонних программ — `contract` (`core/protocol.CONTRACT`, сейчас `1.8`): она есть в
+Версия формы ответов для сторонних программ — `contract` (`core/protocol.CONTRACT`, сейчас `1.9`): она есть в
 `status` и в каждом `--json` CLI рядом со `schema`. Меняется вторая цифра — поля только добавились; первая — поле
 убрано или поменяло смысл. `1.1` (25.12.2026, ADR 0009) добавила движок расшифровки: `engine` в `add`, `Job`,
 `Queue`, `Result` и настройках. `1.2` (25.12.2026): `local_model` — ещё и `auto` (по умолчанию, выбор по
@@ -25,6 +25,7 @@
 `refilled` в `Result` и `quality.json`, `missing` в `quality.json`, поле `refill` у вклеенного слова в `words.json`.
 Задание с потерянной речью теперь `done` с `warnings`, а не `dead`.
 `1.8` (28.12.2026): `add` с `again` ставит заново и `dead`-задание, а не только `done`.
+`1.9` (29.12.2026, ADR 0011): `kept_audio` в `Job` — звук задания с `warnings` хранится 30 дней.
 
 ## Запросы клиента
 
@@ -74,7 +75,10 @@ Job   = {"id": int, "key": "youtube:abc", "title": str, "url": str|null, "source
          "engine": "krisp"|"local"|null (шаг звука ещё не выбрал), "model": "parakeet"|"tinyasr"|"gigaam"|"gigaam-multi"|null (у `local`: какую модель взяло задание; `gigaam-multi` — GigaAM Multilingual для языка не ru и не en),
          "engine_fallback": Fallback|null, "model_fallback": ModelFallback|null,
          "hotwords": [str] (термины задания из `add`; общие из настроек сюда не входят),
-         "warnings": [Warning] (из `quality.json`: что проверить в расшифровке; нет — [])}
+         "warnings": [Warning] (из `quality.json`: что проверить в расшифровке; нет — []),
+         "kept_audio": {"path": str, "until": ISO}|null (сохранённый звук задания с `warnings`: где лежит и когда служба
+         его удалит — через 30 дней после уборки; только у `done` и заменённого через `again` `cancelled`. null — не
+         хранится: предупреждений не было, срок вышел, задание кончилось субтитрами или не кончилось)}
 Warning = {"code": "missing_speech", "start": float, "end": float, "speech_seconds": float|null (null — детектор
          речи не запускался), "message": str («пропуск 0:20–0:45»)}
 ModelFallback = {"from": "parakeet"|"tinyasr", "to": "tinyasr"|"gigaam"|"gigaam-multi" (чем заменили; поле добавлено 28.12.2026, раньше всегда `gigaam` — без него читать `gigaam`), "reason": str (например «не хватило памяти»), "message": str, "at": ISO}

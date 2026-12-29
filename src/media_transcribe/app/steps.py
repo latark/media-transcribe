@@ -28,7 +28,7 @@ from ..core.errors import MTError, OutOfMemory, RateLimited, StepInterrupted
 from ..core.jobs import JSON, Job
 from ..core.states import State, next_state
 from . import jobfiles as F
-from . import result
+from . import kept_audio, result
 from .paths import Paths
 from .ports import LocalAsr, Ports
 
@@ -287,6 +287,11 @@ class Steps:
 
     def fetching(self, job: Job, d: Path, run: Run) -> None:
         if F.media(d) is not None:
+            return
+        # `add --again`, пока хранится звук прошлого раза: запись нужна только ради звука — не скачиваем.
+        meta = F.read_json_or_empty(d / "meta.json")
+        audio_only = not job.keep_media and not F.frames_on(job, meta)
+        if audio_only and kept_audio.reuse(self._host.paths.jobs, job.key, d, self._host.now()):
             return
         tmp = F.fresh_dir(d / "media.part")
         got = self._ports.fetcher.fetch(job.source, tmp, run, job.frames, job.keep_media)
@@ -769,5 +774,6 @@ class Steps:
                 m["trashed"] = True
                 F.write_meetings(d, total, meetings)  # каждая встреча — сразу: повтор не зовёт корзину заново
         out = Path(job.out) if job.out else result.result_dir(self._host.paths.out_root, job)
-        result.publish(job, d, out)
+        now = self._host.now()
+        result.publish(job, d, out, now, self._host.iso(now + kept_audio.KEEP_AUDIO_SECONDS))
         return Outcome(S.CLEANING, result_dir=str(out))
