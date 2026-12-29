@@ -22,7 +22,7 @@ from fakes import Fakes, FakeUpdates, wait_for
 from test_launchagent import Launchctl
 
 from media_transcribe import __version__, cli
-from media_transcribe.adapters import asr_setup, launchagent, selfupdate, store
+from media_transcribe.adapters import asr_setup, launchagent, proc, selfupdate, store
 from media_transcribe.adapters import releases as remote
 from media_transcribe.adapters.local_asr import MacAsr, asr_root
 from media_transcribe.adapters.socket_client import NotRunning
@@ -612,13 +612,19 @@ def test_second_half_passes_the_lock_to_a_real_process(world: World, tmp_path: P
         assert selfupdate._stream(cmd, 30, tmp_path, (fd,)) == 0  # pyright: ignore[reportPrivateUsage]
 
 
-def test_interrupting_second_half_stops_its_children(world: World, tmp_path: Path) -> None:
+@pytest.mark.parametrize("trap", ["", "trap \\'\\' TERM; "])
+def test_interrupting_second_half_stops_its_children(
+    world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, trap: str
+) -> None:
+    monkeypatch.setattr(proc, "GRACE", 1.0)  # вторую половину ждут втрое дольше, чем она — своих
     mark = tmp_path / "pid"
     script = tmp_path / "finish.py"
     script.write_text(
-        "import sys\nfrom pathlib import Path\nfrom media_transcribe.adapters import selfupdate\n"
+        "import sys\nfrom pathlib import Path\nfrom media_transcribe.adapters import proc, selfupdate\n"
+        "proc.GRACE = 1.0\n"
         "with selfupdate._interruptible():\n"
-        "    selfupdate._stream(['/bin/sh', '-c', f'echo $$ > {sys.argv[1]}; exec sleep 60'], 90, Path.cwd())\n"
+        "    child = f'{sys.argv[2]}echo $$ > {sys.argv[1]}; exec sleep 60'\n"
+        "    selfupdate._stream(['/bin/sh', '-c', child], 90, Path.cwd())\n"
     )
 
     def interrupt() -> None:
@@ -629,7 +635,9 @@ def test_interrupting_second_half_stops_its_children(world: World, tmp_path: Pat
     thread = threading.Thread(target=interrupt, daemon=True)
     with pytest.raises(KeyboardInterrupt), selfupdate._interruptible():  # pyright: ignore[reportPrivateUsage]
         thread.start()
-        selfupdate._stream([sys.executable, str(script), str(mark)], 90, tmp_path)  # pyright: ignore[reportPrivateUsage]
+        with selfupdate._lock(world.paths) as fd:  # pyright: ignore[reportPrivateUsage]
+            cmd = [sys.executable, str(script), str(mark), trap]
+            selfupdate._stream(cmd, 90, tmp_path, (fd,))  # pyright: ignore[reportPrivateUsage]
     grandchild = int(mark.read_text())
     deadline = time.monotonic() + 10
     while time.monotonic() < deadline:
@@ -639,6 +647,66 @@ def test_interrupting_second_half_stops_its_children(world: World, tmp_path: Pat
             return
         time.sleep(0.05)
     pytest.fail("внук пережил прерванное обновление")
+
+
+@pytest.mark.parametrize("swapped_before", [False, True])
+def test_unfinished_rollback_is_completed_in_the_same_direction(world: World, swapped_before: bool) -> None:
+    start = _head(world)
+    target = world.publish("0.99.0")
+    world.codes = {"--finish": 1} if swapped_before else {}
+    selfupdate.apply(world.env())  # с недоведённым обновлением откат тоже идёт назад
+    world.codes = {"--finish": 1}
+    assert selfupdate.rollback(world.env())["status"] == "failed" and _head(world) == start
+
+    state = selfupdate.rollback(world.env())
+
+    assert state["status"] == "rolled_back" and _head(world) == start
+    assert state["from"]["commit"] == target and state["to"]["commit"] == start
+    assert selfupdate.rollback(world.env())["status"] == "rolled_back" and _head(world) == target  # доведённый — назад
+
+
+def test_failed_rollback_of_unfinished_update_is_not_taken_for_done(world: World) -> None:
+    start = _head(world)
+    world.publish("0.99.0")
+    world.codes = {"--finish": 1}
+    selfupdate.apply(world.env())
+    world.codes = {"sync --frozen": 1}
+    with pytest.raises(MTError):
+        selfupdate.rollback(world.env())
+    assert selfupdate.rollback(world.env())["status"] == "rolled_back" and _head(world) == start
+
+
+def test_interrupted_second_half_does_not_leave_old_service_paused(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.publish("0.99.0")
+    world.link = Link(caps=())  # служба 0.1.0: пауза `user`, сама она её не снимет
+
+    def killed(env: selfupdate.Env, project: Path) -> None:
+        raise KeyboardInterrupt("SIGTERM")
+
+    monkeypatch.setattr(selfupdate, "_brew", killed)
+
+    def stream(cmd: list[str], timeout: float, cwd: Path, fds: tuple[int, ...]) -> int:
+        if "--finish" not in cmd:
+            return world.stream(cmd, timeout, cwd, fds)
+        with pytest.raises(KeyboardInterrupt):
+            selfupdate.finish(world.env(), fds[0])
+        return 130
+
+    assert selfupdate.apply(replace(world.env(), stream=stream))["status"] == "failed"
+    assert not world.link.reasons
+
+
+def test_cleanup_programs_do_not_inherit_ignored_signals(world: World, tmp_path: Path) -> None:
+    script = "kill -TERM $$; echo alive > alive"
+    with pytest.raises(KeyboardInterrupt), selfupdate._interruptible():  # pyright: ignore[reportPrivateUsage]
+        try:
+            os.kill(os.getpid(), signal.SIGTERM)
+        finally:
+            os.kill(os.getpid(), signal.SIGTERM)  # повторный уборку не рвёт
+            code = selfupdate._stream(["/bin/sh", "-c", script], 30, tmp_path)  # pyright: ignore[reportPrivateUsage]
+            assert code == -signal.SIGTERM and not (tmp_path / "alive").exists()
 
 
 def test_dirty_names_are_not_cut(world: World) -> None:

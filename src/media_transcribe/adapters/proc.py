@@ -176,16 +176,16 @@ def _text(f: IO[bytes]) -> str:
     return f.read().decode("utf-8", errors="replace")
 
 
-def stop(proc: Proc) -> None:
-    """`SIGTERM` группе процесса, через `GRACE` секунд — `SIGKILL` тем, кто в группе остался (и детям, если
-    главный процесс уже вышел)."""
+def stop(proc: Proc, grace: float | None = None) -> None:
+    """`SIGTERM` группе процесса, через `grace` (по умолчанию `GRACE`) секунд — `SIGKILL` тем, кто в группе остался
+    (и детям, если главный процесс уже вышел)."""
     for sig in (signal.SIGTERM, signal.SIGKILL):
         try:
             os.killpg(proc.pid, sig)
         except OSError:  # группы уже нет (ProcessLookupError) — все вышли
             return
         try:
-            proc.wait(GRACE)
+            proc.wait(GRACE if grace is None else grace)
         except subprocess.TimeoutExpired:
             continue
 

@@ -74,13 +74,16 @@ def _stream(cmd: list[str], timeout: float, cwd: Path, fds: tuple[int, ...] = ()
     """Программа с выводом в терминал или в `update.log`; не кончилась за `timeout` — код 124. `fds` — открытые файлы,
     которые она получает в наследство (замок обновления)."""
     p = proc.spawn(cmd, stdin=subprocess.DEVNULL, stdout=sys.stderr, stderr=sys.stderr, cwd=cwd, pass_fds=fds)
+    # вторая половина (ей и отдают файлы) гасит свои программы сама, в своих группах: ждём дольше, чем она, иначе
+    # SIGKILL застанет её раньше, чем она добьёт их
+    grace = proc.GRACE * 3 if fds else proc.GRACE
     try:
         return p.wait(timeout)
     except subprocess.TimeoutExpired:
-        proc.stop(p)
+        proc.stop(p, grace)
         return 124
     except BaseException:
-        proc.stop(p)
+        proc.stop(p, grace)
         raise
     finally:
         proc.release(p)
@@ -226,9 +229,14 @@ _SIGNALS = (signal.SIGTERM, signal.SIGHUP)
 def _interruptible() -> Generator[None]:
     """SIGTERM и SIGHUP — как Ctrl-C: дочерние программы гасятся, код возвращается, неудача записывается."""
 
+    def swallow(signum: int, frame: object) -> None:
+        pass
+
     def interrupt(signum: int, frame: object) -> None:
-        for s in _SIGNALS:  # повторный сигнал не рвёт уборку
-            signal.signal(s, signal.SIG_IGN)
+        # повторный сигнал не рвёт уборку. Не SIG_IGN: его унаследовали бы программы уборки, а обработчик при exec
+        # сбрасывается в умолчание
+        for s in _SIGNALS:
+            signal.signal(s, swallow)
         raise KeyboardInterrupt(signal.Signals(signum).name)
 
     old = [(s, signal.signal(s, interrupt)) for s in _SIGNALS]
@@ -378,7 +386,8 @@ def check(env: Env) -> JSON:
 # Что обновление помнит для отката: переносится из прошлого состояния, пока код не сменён.
 _POINT = ("from", "to", "db_backup", "db_schema")
 # `unfinished` — код или окружение менялись, а служба, приложение и модели ещё не приведены в соответствие.
-_KEPT = (*_POINT, "unfinished")
+# `rolled` — код уже переставлен откатом: `from` и `to` поменяны местами.
+_KEPT = (*_POINT, "unfinished", "rolled")
 
 
 def _begin(env: Env, *, rollback: bool) -> JSON:
@@ -460,6 +469,7 @@ def _move(env: Env, project: Path, state: JSON, head: str, step: tuple[str, str,
         _need(_git(env, project, *move), "git")
         _sync(env, project)
     except BaseException:  # новый код без своих зависимостей не оставляем — и после Ctrl-C или kill
+        _keep_output(env.paths)  # прервать могло и закрытие терминала
         if _head(env, project) != head:
             back = ("reset", "--keep", "--quiet", head) if branch else ("checkout", "--quiet", head)
             _need(_git(env, project, *back), "git (возврат)")
@@ -532,6 +542,7 @@ def _second_half(env: Env, project: Path, lock: int) -> JSON:
     if state.get("status") == "running":  # вторая половина не дошла до конца
         state |= {"status": "failed", "message": f"update --finish: код {code}", "finished": _now()}
         write_state(env.paths, state)
+    if code != 0:  # прерванная могла сама записать «failed», не сняв паузу
         resume(env, cast("str | None", state.get("pause")))
     return state
 
@@ -546,6 +557,7 @@ def _can_finish(env: Env, project: Path, old: JSON) -> None:
 
 def _undo_rollback(env: Env, project: Path, commit: str, branch: str, stopped: bool) -> None:
     """Откат не дошёл до конца: вернуть новый код и остановленную службу."""
+    _keep_output(env.paths)
     try:
         if _head(env, project) != commit:
             back = ("reset", "--keep", "--quiet", commit) if branch else ("checkout", "--quiet", commit)
@@ -554,6 +566,16 @@ def _undo_rollback(env: Env, project: Path, commit: str, branch: str, stopped: b
     finally:
         if stopped:
             _service(env, project)
+
+
+def _finish_rollback(env: Env, project: Path, lock: int, *, now: bool, wait: float) -> JSON:
+    """Откат переставил код, но не доведён: довести, направление не меняя."""
+    state = _begin(env, rollback=True)
+    with _recorded(env, state):
+        state["pause"] = drain(env, now=now, wait=wait)
+        write_state(env.paths, state)
+        _sync(env, project)
+        return _second_half(env, project, lock)
 
 
 def rollback(env: Env, *, yes: bool = False, now: bool = False, wait: float = WAIT) -> JSON:
@@ -565,6 +587,8 @@ def rollback(env: Env, *, yes: bool = False, now: bool = False, wait: float = WA
         if not old.get("commit") or old.get("commit") == new.get("commit"):
             raise MTError(E.NOT_FOUND, "откатывать нечего: обновлений на этом Mac не было")
         head = _head(env, project)
+        if last.get("rolled") and last.get("unfinished") and head == new.get("commit"):
+            return _finish_rollback(env, project, lock, now=now, wait=wait)
         halfway = head == old["commit"] and bool(last.get("unfinished"))  # откат прервали после смены кода
         if head != new.get("commit") and not halfway:
             raise MTError(E.BAD_REQUEST, f"код в {project} не тот, что поставило обновление: откатите вручную (git)")
@@ -603,7 +627,7 @@ def rollback(env: Env, *, yes: bool = False, now: bool = False, wait: float = WA
                 _undo_rollback(env, project, str(new["commit"]), branch, stopped)
                 state["unfinished"] = unfinished
                 raise
-            _replace_point(state, {"from": new, "to": old, "unfinished": True})
+            _replace_point(state, {"from": new, "to": old, "unfinished": True, "rolled": True})
             write_state(env.paths, state)
             return _second_half(env, project, lock)
 
