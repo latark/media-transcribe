@@ -9,7 +9,7 @@ import shutil
 import stat
 import subprocess
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -727,6 +727,16 @@ def test_command_only_in_project_venv_is_warn(world: World) -> None:
     c = world.checks()["command"]
     assert c.status == doctor.WARN
     assert "uv tool install -e" in str(c.fix)
+
+
+def test_command_under_uv_run_finds_uv_tool_copy(world: World) -> None:
+    """`uv run` ставит .venv проекта первым в PATH, копия uv tool — дальше: это не повод для warn."""
+    venv_bin = world.root / "proj" / ".venv" / "bin"
+    _exe(venv_bin / "media-transcribe")
+    env = replace(world.env(), path_env=os.pathsep.join([str(venv_bin), str(world.root / "agent-bin")]))
+    c = {x.name: x for x in doctor.run_checks(env)}["command"]
+    assert c.status == doctor.OK
+    assert c.detail == str(world.root / "agent-bin" / "media-transcribe")
 
 
 # --- расшифровка на Mac ---
