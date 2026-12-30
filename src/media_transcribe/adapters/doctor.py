@@ -572,13 +572,17 @@ def _app_build(env: Env) -> Outcome:
 
 
 def _command(env: Env) -> Outcome:
-    found = shutil.which("media-transcribe", path=env.path_env)
     fix = f"uv tool install -e {env.project or '<папка проекта>'} && uv tool update-shell"
-    # `uv run` кладёт .venv проекта в PATH: агенту в другой папке эта команда не видна
-    if found and "/.venv/" in str(Path(found).resolve()):
-        return WARN, f"найдена только {found} (venv проекта под uv run), а не копия uv tool", fix
+    # `uv run` кладёт .venv проекта в начало PATH: агенту в другой папке эта копия не видна, поэтому ищем дальше
+    # по PATH копию вне venv (uv tool) — она и есть та, что найдут агенты
+    found = [
+        hit for d in (env.path_env or "").split(os.pathsep) if d and (hit := shutil.which("media-transcribe", path=d))
+    ]
+    outside = [hit for hit in found if "/.venv/" not in str(Path(hit).resolve())]
+    if outside:
+        return OK, outside[0], None
     if found:
-        return OK, found, None
+        return WARN, f"найдена только {found[0]} (venv проекта под uv run), а не копия uv tool", fix
     return WARN, "команды media-transcribe нет в PATH: агенты её не найдут", fix
 
 
